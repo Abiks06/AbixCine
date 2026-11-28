@@ -64,6 +64,8 @@ export function useIdleChrome(wrap: RefObject<HTMLElement>, playing: boolean) {
   return { idle, poke, onPointerActivity, overChromeRef };
 }
 
+const SETTLE_MS = 500;
+
 /**
  * Fullscreen: in the desktop app the window itself goes fullscreen (WebView2's element
  * fullscreen only fills the webview); in a browser, the player element does.
@@ -91,7 +93,7 @@ export function useFullscreen(wrap: RefObject<HTMLElement>, mountedRef: MutableR
 
   const setFull = async (on: boolean) => {
     const seq = ++seqRef.current;
-    settlingUntilRef.current = performance.now() + 350;
+    settlingUntilRef.current = performance.now() + SETTLE_MS;
     clearTimeout(settleTimerRef.current);
     // Noted before the await, so a quick second press (F, then F again) toggles back instead of
     // repeating the same request off the not-yet-updated state.
@@ -99,6 +101,7 @@ export function useFullscreen(wrap: RefObject<HTMLElement>, mountedRef: MutableR
     try {
       if (!on && document.fullscreenElement) {
         await document.exitFullscreen().catch(() => {});
+        if (seq !== seqRef.current || !mountedRef.current) return;
       }
       if (win) {
         let actual = on;
@@ -110,7 +113,7 @@ export function useFullscreen(wrap: RefObject<HTMLElement>, mountedRef: MutableR
         }
         if (seq !== seqRef.current || !mountedRef.current) return;
         commitFull(actual || !!document.fullscreenElement);
-        settlingUntilRef.current = performance.now() + 350;
+        settlingUntilRef.current = performance.now() + SETTLE_MS;
         settleTimerRef.current = window.setTimeout(() => {
           if (seq !== seqRef.current || !mountedRef.current) return;
           void readTauriFull()
@@ -120,7 +123,7 @@ export function useFullscreen(wrap: RefObject<HTMLElement>, mountedRef: MutableR
               }
             })
             .catch(() => {});
-        }, 380);
+        }, SETTLE_MS + 40);
       } else if (on) {
         await wrap.current?.requestFullscreen();
       } else if (document.fullscreenElement) {

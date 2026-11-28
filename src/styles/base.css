@@ -6,13 +6,6 @@
 @property --l1 { syntax: "<color>"; inherits: false; initial-value: #2d2310; }
 @property --l2 { syntax: "<color>"; inherits: false; initial-value: #161028; }
 @property --sweep { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
-@property --tone { syntax: "<color>"; inherits: true; initial-value: oklch(0.84 0.16 78); }
-@property --tone-ink { syntax: "<color>"; inherits: true; initial-value: oklch(0.91 0.12 80); }
-@property --tone-deep { syntax: "<color>"; inherits: true; initial-value: oklch(0.24 0.05 78); }
-
-:root {
-  transition: --tone var(--base) var(--ease), --tone-ink var(--base) var(--ease), --tone-deep var(--base) var(--ease);
-}
 
 :root,
 :root[data-theme="noir"] {
@@ -86,13 +79,13 @@
   --frost-grain: none;
   --glass-size: 100% 100%, 100% 100%;
   --glass-repeat: no-repeat, no-repeat;
-  --glass-bg: rgb(16 17 24 / 0.62);
-  --glass-bg-strong: rgb(13 14 20 / 0.80);
+  --glass-bg: rgb(16 17 24 / 0.72);
+  --glass-bg-strong: rgb(13 14 20 / 0.86);
   --glass-bg-subtle: rgb(255 255 255 / 0.065);
-  --glass-bg-pane: rgb(16 17 24 / 0.54);
-  --glass-blur: blur(28px) saturate(1.85);
-  --glass-blur-sm: blur(18px) saturate(1.7);
-  --glass-blur-lg: blur(40px) saturate(1.95);
+  --glass-bg-pane: rgb(16 17 24 / 0.62);
+  --glass-blur: blur(16px) saturate(1.5);
+  --glass-blur-sm: blur(12px) saturate(1.4);
+  --glass-blur-lg: blur(20px) saturate(1.6);
   --glass-sheen:
     linear-gradient(180deg, rgb(255 255 255 / 0.09) 0%, rgb(255 255 255 / 0.02) 44%, transparent 100%);
   --glass-edge:
@@ -229,13 +222,13 @@
   --card-shadow: 0 14px 30px -18px rgb(24 22 20 / 0.22), 0 2px 6px rgb(24 22 20 / 0.08);
   --card-hover-shadow: 0 24px 48px -18px rgb(24 22 20 / 0.32), 0 10px 26px -16px color-mix(in oklab, var(--tone) 32%, transparent);
   --float: 0 24px 56px -18px rgb(24 22 20 / 0.28), 0 2px 8px rgb(24 22 20 / 0.08);
-  --glass-bg: rgb(255 253 250 / 0.74);
-  --glass-bg-strong: rgb(255 254 252 / 0.88);
-  --glass-bg-subtle: rgb(255 255 255 / 0.68);
-  --glass-bg-pane: rgb(255 253 250 / 0.76);
-  --glass-blur: blur(28px) saturate(1.7);
-  --glass-blur-sm: blur(18px) saturate(1.6);
-  --glass-blur-lg: blur(40px) saturate(1.8);
+  --glass-bg: rgb(255 253 250 / 0.80);
+  --glass-bg-strong: rgb(255 254 252 / 0.90);
+  --glass-bg-subtle: rgb(255 255 255 / 0.72);
+  --glass-bg-pane: rgb(255 253 250 / 0.80);
+  --glass-blur: blur(16px) saturate(1.45);
+  --glass-blur-sm: blur(12px) saturate(1.35);
+  --glass-blur-lg: blur(20px) saturate(1.55);
   --glass-sheen:
     linear-gradient(180deg, rgb(255 255 255 / 0.72) 0%, rgb(255 255 255 / 0.14) 48%, transparent 100%);
   --glass-edge: linear-gradient(160deg, rgb(255 255 255 / 0.92) 0%, rgb(24 22 20 / 0.08) 44%, rgb(24 22 20 / 0.12) 100%);
@@ -345,7 +338,7 @@ kbd { font: 500 10.5px/1.4 var(--f-mono); color: var(--fg2); padding: 1px 5px; b
 }
 .light::before, .light::after {
   content: ""; position: absolute; inset: -6%; background: center / cover no-repeat;
-  filter: blur(64px) contrast(0.84) saturate(1.35) brightness(0.56);
+  filter: blur(40px) contrast(0.84) saturate(1.35) brightness(0.56);
   opacity: 0; transition: opacity var(--amb) var(--ease); will-change: opacity;
 }
 .light::before { background-image: var(--art-a, none); }
@@ -357,7 +350,7 @@ kbd { font: 500 10.5px/1.4 var(--f-mono); color: var(--fg2); padding: 1px 5px; b
 :root[data-mode="light"] .light[data-art="a"]::before,
 :root[data-mode="light"] .light[data-art="b"]::after {
   opacity: 0.14;
-  filter: blur(56px) contrast(0.85) saturate(1.3) brightness(1.06);
+  filter: blur(36px) contrast(0.85) saturate(1.3) brightness(1.06);
 }
 .is-watching .light, .app.is-watching::after { display: none; }
 
@@ -395,6 +388,7 @@ kbd { font: 500 10.5px/1.4 var(--f-mono); color: var(--fg2); padding: 1px 5px; b
 }
 .rail::before {
   content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+  contain: layout style paint;
   background-color: var(--glass-bg);
   background-image: var(--glass-sheen);
   backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
@@ -490,6 +484,7 @@ kbd { font: 500 10.5px/1.4 var(--f-mono); color: var(--fg2); padding: 1px 5px; b
 }
 .topbar::before {
   content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+  contain: layout style paint;
   background-color: color-mix(in oklab, var(--bg) 56%, transparent);
   background-image: var(--glass-sheen);
   backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
@@ -513,7 +508,6 @@ kbd { font: 500 10.5px/1.4 var(--f-mono); color: var(--fg2); padding: 1px 5px; b
   display: inline-flex; align-items: center; gap: 10px; padding: 0 9px 0 12px;
   border-radius: 999px;
   background-color: var(--glass-bg-subtle); background-image: var(--glass-sheen);
-  backdrop-filter: var(--glass-blur-sm); -webkit-backdrop-filter: var(--glass-blur-sm);
   box-shadow: var(--glass-rim);
   color: var(--fg2); font: 500 12px var(--f-ui); white-space: nowrap;
   transition: box-shadow var(--base) var(--ease-ios), color var(--fast), background-color var(--fast), transform var(--fast);
@@ -532,7 +526,6 @@ kbd { font: 500 10.5px/1.4 var(--f-mono); color: var(--fg2); padding: 1px 5px; b
   height: 28px; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px;
   border-radius: 999px;
   background-color: var(--glass-bg-subtle); background-image: var(--glass-sheen);
-  backdrop-filter: var(--glass-blur-sm); -webkit-backdrop-filter: var(--glass-blur-sm);
   box-shadow: var(--glass-rim);
   color: var(--fg2); transition: box-shadow var(--base) var(--ease-ios), color var(--fast), background-color var(--fast);
 }
@@ -938,8 +931,6 @@ input[type="range"]:disabled::-webkit-slider-thumb { background: var(--fg3); tra
   border-radius: 999px;
   border: 1px solid color-mix(in oklab, var(--warn) 42%, var(--line-2));
   background: color-mix(in oklab, var(--warn) 12%, var(--glass-bg-subtle));
-  backdrop-filter: var(--glass-blur-sm);
-  -webkit-backdrop-filter: var(--glass-blur-sm);
   color: var(--warn);
   font: 700 9.5px/1 var(--f-mono);
   letter-spacing: 0.08em;
@@ -963,8 +954,6 @@ input[type="range"]:disabled::-webkit-slider-thumb { background: var(--fg3); tra
   gap: 6px;
   background-color: var(--glass-bg-subtle);
   background-image: var(--glass-sheen);
-  backdrop-filter: var(--glass-blur-sm);
-  -webkit-backdrop-filter: var(--glass-blur-sm);
   box-shadow: var(--glass-rim);
   color: var(--fg2);
   font: 600 11px/1 var(--f-mono);
@@ -1207,9 +1196,8 @@ input[type="range"]:disabled::-webkit-slider-thumb { background: var(--fg3); tra
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--art-ink);
-  background: rgb(12 12 18 / 0.68);
+  background: rgb(12 12 18 / 0.78);
   border: 1px solid rgb(255 255 255 / 0.16);
-  backdrop-filter: blur(8px);
 }
 .hp-pill.offline {
   color: #5eead4;

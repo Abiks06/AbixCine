@@ -2003,33 +2003,99 @@ fn cleanup_before_exit(app: &tauri::AppHandle) {
     let _ = pids;
 }
 
-static FULLSCREEN_WAS_MAXIMIZED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FullscreenState {
+    pub(crate) active: bool,
+    pub(crate) was_maximized: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FullscreenOp {
+    Noop(bool),
+    Enter,
+    Exit { restore_maximize: bool },
+}
+
+pub(crate) fn plan_fullscreen_transition(
+    state: &mut FullscreenState,
+    actual_full: bool,
+    want_full: bool,
+    is_currently_maximized: impl FnOnce() -> bool,
+) -> FullscreenOp {
+    state.active = actual_full;
+    if want_full == actual_full {
+        return FullscreenOp::Noop(actual_full);
+    }
+    if want_full {
+        state.was_maximized = is_currently_maximized();
+        state.active = true;
+        FullscreenOp::Enter
+    } else {
+        let restore_maximize = std::mem::take(&mut state.was_maximized);
+        state.active = false;
+        FullscreenOp::Exit { restore_maximize }
+    }
+}
+
+static FULLSCREEN_STATE: std::sync::Mutex<FullscreenState> =
+    std::sync::Mutex::new(FullscreenState {
+        active: false,
+        was_maximized: false,
+    });
 
 #[tauri::command]
-fn get_window_fullscreen(window: tauri::WebviewWindow) -> Result<bool, String> {
-    window.is_fullscreen().map_err(|e| e.to_string())
+async fn get_window_fullscreen(window: tauri::WebviewWindow) -> Result<bool, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let w = window.clone();
+    window
+        .run_on_main_thread(move || {
+            let res = w.is_fullscreen().map_err(|e| e.to_string());
+            if let Ok(full) = res {
+                if let Ok(mut st) = FULLSCREEN_STATE.lock() {
+                    st.active = full;
+                    if !full {
+                        st.was_maximized = false;
+                    }
+                }
+            }
+            let _ = tx.send(res);
+        })
+        .map_err(|e| e.to_string())?;
+    rx.await.map_err(|_| "window closed before fullscreen query".to_string())?
 }
 
 #[tauri::command]
-fn set_window_fullscreen(window: tauri::WebviewWindow, fullscreen: bool) -> Result<bool, String> {
-    let currently_full = window.is_fullscreen().unwrap_or(false);
-    if fullscreen {
-        if !currently_full {
-            let was_max = window.is_maximized().unwrap_or(false);
-            FULLSCREEN_WAS_MAXIMIZED.store(was_max, std::sync::atomic::Ordering::SeqCst);
-            if was_max {
-                let _ = window.unmaximize();
-            }
-        }
-        window.set_fullscreen(true).map_err(|e| e.to_string())?;
-    } else {
-        window.set_fullscreen(false).map_err(|e| e.to_string())?;
-        if FULLSCREEN_WAS_MAXIMIZED.swap(false, std::sync::atomic::Ordering::SeqCst) {
-            let _ = window.maximize();
-        }
-    }
-    window.is_fullscreen().map_err(|e| e.to_string())
+async fn set_window_fullscreen(window: tauri::WebviewWindow, fullscreen: bool) -> Result<bool, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let w = window.clone();
+    window
+        .run_on_main_thread(move || {
+            let op = {
+                let actual_full = w.is_fullscreen().unwrap_or(false);
+                let mut st = FULLSCREEN_STATE.lock().unwrap_or_else(|e| e.into_inner());
+                plan_fullscreen_transition(&mut st, actual_full, fullscreen, || {
+                    w.is_maximized().unwrap_or(false)
+                })
+            };
+            let res = match op {
+                FullscreenOp::Noop(active) => Ok(active),
+                FullscreenOp::Enter => w.set_fullscreen(true).map(|()| true).map_err(|e| e.to_string()),
+                FullscreenOp::Exit { restore_maximize } => {
+                    match w.set_fullscreen(false).map_err(|e| e.to_string()) {
+                        Ok(()) => {
+                            if restore_maximize && !w.is_maximized().unwrap_or(false) {
+                                let _ = w.maximize();
+                            }
+                            Ok(false)
+                        }
+                        Err(e) => Err(e),
+                    }
+                }
+            };
+            let _ = tx.send(res);
+        })
+        .map_err(|e| e.to_string())?;
+    rx.await.map_err(|_| "window closed during fullscreen change".to_string())?
 }
 
 #[tauri::command]
@@ -2263,6 +2329,55 @@ pub fn run() {
                 "The app window could not be created ({e}).\n\nIf this keeps happening, start AbixCine with \
                  --safe-mode, or update your graphics driver and the Microsoft Edge WebView2 Runtime."
             ),
+        );
+    }
+}
+
+#[cfg(test)]
+mod fullscreen_transition_tests {
+    use super::*;
+
+    #[test]
+    fn enter_and_exit_preserve_maximize_idempotently() {
+        let mut st = FullscreenState::default();
+
+        // Enter fullscreen while window is maximized -> remembers maximize without unmaximizing first.
+        assert_eq!(
+            plan_fullscreen_transition(&mut st, false, true, || true),
+            FullscreenOp::Enter
+        );
+        assert!(st.active);
+        assert!(st.was_maximized);
+
+        // Second enter call while already fullscreen is a no-op and must not wipe was_maximized.
+        assert_eq!(
+            plan_fullscreen_transition(&mut st, true, true, || false),
+            FullscreenOp::Noop(true)
+        );
+        assert!(st.was_maximized);
+
+        // Exit fullscreen restores maximize once and clears was_maximized.
+        assert_eq!(
+            plan_fullscreen_transition(&mut st, true, false, || false),
+            FullscreenOp::Exit { restore_maximize: true }
+        );
+        assert!(!st.active);
+        assert!(!st.was_maximized);
+
+        // Duplicate exit call (e.g. Player.leave + App route effect) is a no-op.
+        assert_eq!(
+            plan_fullscreen_transition(&mut st, false, false, || true),
+            FullscreenOp::Noop(false)
+        );
+
+        // Enter from non-maximized window -> exit does NOT maximize.
+        assert_eq!(
+            plan_fullscreen_transition(&mut st, false, true, || false),
+            FullscreenOp::Enter
+        );
+        assert_eq!(
+            plan_fullscreen_transition(&mut st, true, false, || false),
+            FullscreenOp::Exit { restore_maximize: false }
         );
     }
 }

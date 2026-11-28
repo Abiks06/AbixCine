@@ -11,13 +11,16 @@ import {
   loadSessionMute,
   loadingStage,
   nextSpeed,
+  pickNextServer,
   saveSessionMute,
   scrubPoint,
+  shouldHandlePlainVideoError,
   showsSpinner,
   upNextVisible,
   wheelVolumeSteps,
   type WheelState,
 } from "./playerControls";
+import type { StreamCandidate } from "../sources/types";
 
 const make = (html: string) => {
   const host = document.createElement("div");
@@ -215,5 +218,100 @@ describe("friendlyFailure", () => {
     expect(friendlyFailure("unsupported or unreachable stream")).toMatch(/format/);
     expect(friendlyFailure("manifestLoadError")).toMatch(/reached/);
     expect(friendlyFailure("something odd")).toBe("The stream wouldn't play.");
+  });
+});
+
+const mkCand = (overrides: Partial<StreamCandidate> & { url: string }): StreamCandidate => ({
+  providerId: overrides.providerId ?? "test",
+  providerName: overrides.providerName ?? "Test",
+  label: overrides.label ?? "Test",
+  kind: overrides.kind ?? "hls",
+  via: overrides.via ?? "direct",
+  ...overrides,
+});
+
+describe("pickNextServer", () => {
+  it("prefers verified direct over standby direct over standby embed over verified embed, and never loops to failed", () => {
+    const cur = mkCand({ url: "https://cdn.example/cur.m3u8", probe: { ok: true, latencyMs: 120 }, score: 80 });
+    const dead = mkCand({ url: "https://cdn.example/dead.m3u8", probe: { ok: false, latencyMs: 500, error: "HTTP 500" }, score: 90 });
+    const readyEmbed = mkCand({ url: "https://embed.example/1", pageUrl: "https://embed.example/1", kind: "embed", via: "embed", probe: { ok: true, latencyMs: 300 }, score: 70 });
+    const standbyEmbed = mkCand({ url: "https://embed.example/2", pageUrl: "https://embed.example/2", kind: "embed", via: "embed" });
+    const standbyDirect = mkCand({ url: "https://cdn.example/standby.m3u8", kind: "hls", via: "direct" });
+    const readyDirect = mkCand({ url: "https://cdn.example/ready.m3u8", kind: "hls", via: "direct", probe: { ok: true, latencyMs: 250 }, score: 50 });
+
+    const list = [cur, dead, readyEmbed, standbyEmbed, standbyDirect, readyDirect];
+    expect(pickNextServer(list, cur.url)?.url).toBe(readyDirect.url);
+    expect(pickNextServer(list, cur.url, new Set([readyDirect.url]))?.url).toBe(standbyDirect.url);
+    expect(pickNextServer(list, cur.url, new Set([readyDirect.url, standbyDirect.url]))?.url).toBe(standbyEmbed.url);
+    expect(pickNextServer(list, cur.url, new Set([readyDirect.url, standbyDirect.url, standbyEmbed.url]))?.url).toBe(readyEmbed.url);
+    expect(pickNextServer([cur, dead], cur.url)).toBeUndefined();
+  });
+
+  it("skips suspect title mismatches and expired tokens below clean backups", () => {
+    const cur = mkCand({ url: "https://cdn.example/a.m3u8", probe: { ok: true, latencyMs: 100 } });
+    const suspect = mkCand({
+      url: "https://cdn.example/suspect.m3u8",
+      probe: { ok: true, latencyMs: 50 },
+      score: 120,
+      identity: { status: "mismatch", expectedSec: 5400, durationSec: 1200, off: "short" },
+    });
+    const expired = mkCand({
+      url: "https://cdn.example/exp.m3u8?exp=1600000000",
+      pageUrl: "https://embed.example/exp",
+      via: "sniffed",
+      probe: { ok: true, latencyMs: 40 },
+      score: 110,
+    });
+    const cleanStandby = mkCand({ url: "https://cdn.example/clean.m3u8", kind: "hls", via: "direct" });
+
+    expect(pickNextServer([cur, suspect, expired, cleanStandby], cur.url)?.url).toBe(cleanStandby.url);
+  });
+});
+
+describe("shouldHandlePlainVideoError", () => {
+  it("ignores empty-src resets and async MSE loads, handles genuine plain-file errors", () => {
+    expect(
+      shouldHandlePlainVideoError({
+        plainMediaActive: false,
+        hasHls: false,
+        hasShaka: false,
+        srcAttr: null,
+        currentSrc: "",
+        kind: "hls",
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldHandlePlainVideoError({
+        plainMediaActive: true,
+        hasHls: false,
+        hasShaka: false,
+        srcAttr: null,
+        currentSrc: "",
+        kind: "file",
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldHandlePlainVideoError({
+        plainMediaActive: true,
+        hasHls: true,
+        hasShaka: false,
+        srcAttr: "blob:http://localhost/1",
+        currentSrc: "blob:http://localhost/1",
+        kind: "hls",
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldHandlePlainVideoError({
+        plainMediaActive: true,
+        hasHls: false,
+        hasShaka: false,
+        srcAttr: "http://127.0.0.1:5000/tok/p?u=x",
+        currentSrc: "http://127.0.0.1:5000/tok/p?u=x",
+        kind: "file",
+      }),
+    ).toBe(true);
   });
 });

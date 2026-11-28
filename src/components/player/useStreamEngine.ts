@@ -13,7 +13,8 @@ import { DashCueCollector } from "../../lib/dashCues";
 import { langLabel, preferredAudioTrackIndex } from "../../lib/subtitles";
 import { getSettings, type Audio } from "../../lib/settings";
 import type { StreamCandidate } from "../../sources/types";
-import { isUrlTokenExpired, native, playbackUrl, proxyUrl, unwrapProxyUrl } from "../../sources/native";
+import { shouldHandlePlainVideoError } from "../../lib/playerControls";
+import { disableStreamGateway, isUrlTokenExpired, native, playbackUrl, proxyUrl, streamGatewayActive, unwrapProxyUrl } from "../../sources/native";
 import type { SourceSession } from "../../sources/session";
 import { type UnifiedSubTrack } from "../SubtitleSheet";
 import { candKey, type TrackCueCache } from "./shared";
@@ -35,7 +36,7 @@ export interface StreamEngineContext {
   dashSubIdRef: React.MutableRefObject<string | null>;
   embedPos: React.MutableRefObject<{ time: number; duration: number; }>;
   evaluateCuesRef: React.MutableRefObject<() => void>;
-  failover: (why: string) => void;
+  failover: (why: string, forSession?: number) => void;
   flash: (msg: string) => void;
   hlsRef: React.MutableRefObject<Hls | null>;
   initPtsRef: React.MutableRefObject<number | null>;
@@ -157,13 +158,24 @@ export function useStreamEngine(ctx: StreamEngineContext) {
   } = ctx;
   /* ----------------------------------------------------------------- audio */
 
+  const plainMediaActiveRef = useRef(false);
+  const shakaDestroyRef = useRef<Promise<void> | null>(null);
+  const intentionallyPausedRef = useRef(false);
+  const gatewayFallbackKeyRef = useRef<string | null>(null);
+
   const destroyAttachedPlayers = () => {
+    plainMediaActiveRef.current = false;
     hlsRef.current?.destroy();
     hlsRef.current = null;
     const sp = shakaRef.current;
     shakaRef.current = null;
     dashHeightsRef.current = [];
-    if (sp) void sp.destroy().catch(() => {});
+    if (sp) {
+      const done = sp.destroy().catch(() => {});
+      shakaDestroyRef.current = done.then(() => {
+        if (shakaDestroyRef.current === done) shakaDestroyRef.current = null;
+      });
+    }
   };
   /**
    * Leaving the player (or moving to a web player, which drops the <video>): stop the element's own
@@ -172,6 +184,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
    */
   const releaseMediaIfUnmounted = (v: HTMLVideoElement) => {
     if (mountedRef.current && v.isConnected) return;
+    plainMediaActiveRef.current = false;
     try {
       v.pause();
       v.removeAttribute("src");
@@ -356,11 +369,15 @@ export function useStreamEngine(ctx: StreamEngineContext) {
   const armStall = useCallback(() => {
     clearStall();
     const v = video.current;
-    if (!v || (v.paused && started.current)) return;
+    if (!v || intentionallyPausedRef.current || (v.paused && started.current)) return;
+    const armedSession = activeSessionRef.current;
     stallTimer.current = window.setTimeout(() => {
+      if (armedSession !== activeSessionRef.current || intentionallyPausedRef.current) return;
       const vv = video.current;
       // Still not playing, not paused by the viewer, and no data arriving.
-      if (vv && !(vv.paused && started.current) && vv.readyState < 3) failover(started.current ? "stalled" : "didn't start");
+      if (vv && !(vv.paused && started.current) && vv.readyState < 3) {
+        failover(started.current ? "stalled" : "didn't start", armedSession);
+      }
     }, started.current ? STALL_TIMEOUT : START_TIMEOUT);
   }, [clearStall, failover]);
   const armStallRef = useRef(armStall);
@@ -391,7 +408,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
     localDirectPathRef.current = null;
     localRetryFnRef.current = null;
     let unlistenProgress: UnlistenFn | null = null;
-    activeSessionRef.current += 1;
+    const sessionNo = (activeSessionRef.current += 1);
     attachStartRef.current = performance.now();
     started.current = false;
     setHasStarted(false);
@@ -412,7 +429,9 @@ export function useStreamEngine(ctx: StreamEngineContext) {
       setSelectedAudioTrack(-1);
       manualAudio.current = false;
       keepPausedRef.current = false;
+      intentionallyPausedRef.current = false;
       localAudioRef.current = null;
+      gatewayFallbackKeyRef.current = null;
     }
     localAudioModeRef.current = false;
     setLevels([]);
@@ -445,12 +464,21 @@ export function useStreamEngine(ctx: StreamEngineContext) {
       pickAudioTrack();
       // A refreshed link for a paused video stays paused at the same spot.
       if (keepPausedRef.current) {
+        intentionallyPausedRef.current = true;
         keepPausedRef.current = false;
+        clearStall();
+        setWaiting(false);
         return;
       }
+      intentionallyPausedRef.current = false;
       v.play().catch(() => {});
     };
     let cancelled = false;
+    const isCurrentAttach = () => !cancelled && sessionNo === activeSessionRef.current;
+    const failCurrent = (why: string) => {
+      if (!isCurrentAttach()) return;
+      failover(why, sessionNo);
+    };
     const refreshExpiredStream = (
       target: StreamCandidate,
       fallbackMsg: string,
@@ -475,10 +503,10 @@ export function useStreamEngine(ctx: StreamEngineContext) {
       void session
         .refresh(targetId, refreshCtl.signal)
         .then((refreshed) => {
-          if (cancelled || refreshCtl.signal.aborted || !mountedRef.current) return;
+          if (!isCurrentAttach() || refreshCtl.signal.aborted || !mountedRef.current) return;
           if (refreshCtlRef.current === refreshCtl) refreshCtlRef.current = null;
           if (!refreshed?.probe?.ok) {
-            failover(refreshed?.probe?.error ?? (httpCode ? `HTTP ${httpCode}` : fallbackMsg));
+            failCurrent(refreshed?.probe?.error ?? (httpCode ? `HTTP ${httpCode}` : fallbackMsg));
             return;
           }
           if (refreshed.url === target.url) {
@@ -487,25 +515,28 @@ export function useStreamEngine(ctx: StreamEngineContext) {
           }
         })
         .catch((err: unknown) => {
-          if (cancelled || refreshCtl.signal.aborted || !mountedRef.current) return;
+          if (!isCurrentAttach() || refreshCtl.signal.aborted || !mountedRef.current) return;
           if (refreshCtlRef.current === refreshCtl) refreshCtlRef.current = null;
-          failover(err instanceof Error ? err.message : "stream token refresh failed");
+          failCurrent(err instanceof Error ? err.message : "stream token refresh failed");
         });
     };
     const loadFile = (url: string) => {
-      if (cancelled) return;
+      if (!isCurrentAttach()) return;
+      plainMediaActiveRef.current = true;
       v.crossOrigin = "anonymous";
       v.src = url;
       v.addEventListener("loadedmetadata", seekAndPlay, { once: true });
     };
     const attachHls = (H: typeof Hls, streamUrl: string, target: StreamCandidate) => {
-      if (cancelled) return;
+      if (!isCurrentAttach()) return;
       v.crossOrigin = "anonymous";
       if (!H.isSupported()) {
+        plainMediaActiveRef.current = true;
         v.src = streamUrl;
         v.addEventListener("loadedmetadata", seekAndPlay, { once: true });
         return;
       }
+      plainMediaActiveRef.current = false;
       const hls = new H({
         enableWorker: true,
         lowLatencyMode: false,
@@ -514,7 +545,11 @@ export function useStreamEngine(ctx: StreamEngineContext) {
         maxBufferLength: 60,
         maxMaxBufferLength: 120,
         backBufferLength: 30,
+        fragLoadingTimeOut: 20_000,
+        manifestLoadingTimeOut: 15_000,
+        levelLoadingTimeOut: 15_000,
         fragLoadingMaxRetry: 4,
+        fragLoadingRetryDelay: 700,
         manifestLoadingMaxRetry: 3,
         levelLoadingMaxRetry: 3,
         xhrSetup: (xhr) => {
@@ -524,15 +559,18 @@ export function useStreamEngine(ctx: StreamEngineContext) {
       hlsRef.current = hls;
       hls.subtitleDisplay = false;
       let recoveries = 0;
+      let netRecoveries = 0;
       let lastRecoveryAt = 0;
       let midStreamRefreshing = false;
       let lastNetErrCode: number | undefined;
+      const isLiveHls = () => isCurrentAttach() && hlsRef.current === hls;
       initPtsRef.current = null;
       hls.on(H.Events.INIT_PTS_FOUND, (_, d) => {
+        if (!isLiveHls()) return;
         if (initPtsRef.current == null && d.initPTS != null && d.timescale) initPtsRef.current = d.initPTS / d.timescale;
       });
       hls.on(H.Events.MANIFEST_PARSED, (_, d) => {
-        if (cancelled) return;
+        if (!isLiveHls()) return;
         lastNetErrCode = undefined;
         const pref = getSettings().preferredQuality;
         if (pref > 0 && d.levels.length > 1) {
@@ -561,15 +599,20 @@ export function useStreamEngine(ctx: StreamEngineContext) {
         seekAndPlay();
       });
       hls.on(H.Events.FRAG_LOADED, () => {
+        if (!isLiveHls()) return;
         lastNetErrCode = undefined;
+        netRecoveries = 0;
         // Repairs are for a burst of trouble: after 15 s of healthy playback the budget is restored,
         // so three isolated hiccups across a long film don't add up to a failover.
         if (recoveries && performance.now() - lastRecoveryAt > 15_000) recoveries = 0;
+        if (!started.current && stallTimer.current) armStallRef.current();
       });
       hls.on(H.Events.LEVEL_SWITCHED, (_, d) => {
+        if (!isLiveHls()) return;
         setActiveLevel(d.level);
       });
       hls.on(H.Events.AUDIO_TRACKS_UPDATED, (_, d) => {
+        if (!isLiveHls()) return;
         setAudioTracks((d.audioTracks ?? []).map((t, i) => ({
           id: i,
           label: t.name || t.lang || `Track ${i + 1}`,
@@ -578,8 +621,12 @@ export function useStreamEngine(ctx: StreamEngineContext) {
         setSelectedAudioTrack(hls.audioTrack);
         pickAudioTrack();
       });
-      hls.on(H.Events.AUDIO_TRACK_SWITCHED, (_, d) => setSelectedAudioTrack(d.id));
+      hls.on(H.Events.AUDIO_TRACK_SWITCHED, (_, d) => {
+        if (!isLiveHls()) return;
+        setSelectedAudioTrack(d.id);
+      });
       hls.on(H.Events.SUBTITLE_TRACKS_UPDATED, (_, d) => {
+        if (!isLiveHls()) return;
         setHlsSubs(
           (d.subtitleTracks ?? []).map((t, i) => ({
             id: `hls-${i}`,
@@ -593,10 +640,11 @@ export function useStreamEngine(ctx: StreamEngineContext) {
         );
       });
       hls.on(H.Events.SUBTITLE_FRAG_PROCESSED, () => {
+        if (!isLiveHls()) return;
         evaluateCuesRef.current();
       });
       hls.on(H.Events.ERROR, (_, d) => {
-        if (cancelled) return;
+        if (!isLiveHls()) return;
         const netStatus =
           d.networkDetails && typeof d.networkDetails === "object" && "status" in d.networkDetails
             ? Number((d.networkDetails as { status?: number }).status)
@@ -625,6 +673,35 @@ export function useStreamEngine(ctx: StreamEngineContext) {
         const targetId = candKey(target);
         const lastRefresh = lastRefreshedAtRef.current.get(targetId) ?? 0;
 
+        // If the loopback HTTP gateway failed (blocked by security software / closed socket), fall back to `abxs:` once.
+        if (
+          d.type === H.ErrorTypes.NETWORK_ERROR &&
+          streamGatewayActive() &&
+          (httpCode == null || httpCode === 0) &&
+          gatewayFallbackKeyRef.current !== targetId &&
+          unwrapProxyUrl(target.url).proxied
+        ) {
+          gatewayFallbackKeyRef.current = targetId;
+          disableStreamGateway();
+          if (hlsRef.current === hls) hlsRef.current = null;
+          hls.destroy();
+          attachHls(H, target.url, target);
+          armStallRef.current();
+          return;
+        }
+
+        // One transient network recovery before failing over to another server.
+        if (
+          d.type === H.ErrorTypes.NETWORK_ERROR &&
+          !isAuthOrExpired &&
+          netRecoveries < 1 &&
+          (httpCode == null || httpCode === 0 || httpCode >= 500 || httpCode === 429)
+        ) {
+          netRecoveries += 1;
+          hls.startLoad();
+          return;
+        }
+
         if (
           d.type === H.ErrorTypes.NETWORK_ERROR &&
           isAuthOrExpired &&
@@ -640,24 +717,25 @@ export function useStreamEngine(ctx: StreamEngineContext) {
           return;
         }
 
-        failover(httpCode ? `${d.details} (${httpCode})` : d.details);
+        failCurrent(httpCode ? `${d.details} (${httpCode})` : d.details);
       });
       hls.loadSource(streamUrl);
       hls.attachMedia(v);
     };
-    const attachDash = (shakaMod: typeof shaka, streamUrl: string, target: StreamCandidate) => {
-      if (cancelled) return;
+    const attachDash = (shakaMod: typeof shaka, streamUrl: string, target: StreamCandidate, rawProxyUrl: string) => {
+      if (!isCurrentAttach()) return;
+      plainMediaActiveRef.current = false;
       v.crossOrigin = "anonymous";
       shakaMod.polyfill?.installAll?.();
       if (!shakaMod.Player.isBrowserSupported()) {
-        failover("DASH playback is not supported in this browser");
+        failCurrent("DASH playback is not supported in this browser");
         return;
       }
       const player = new shakaMod.Player();
       shakaRef.current = player;
       const collector = new DashCueCollector((cues) => {
         const id = dashSubIdRef.current;
-        if (cancelled || !id || shakaRef.current !== player) return;
+        if (!isCurrentAttach() || !id || shakaRef.current !== player) return;
         patchTrackData(activeCurUrlRef.current, id, { cues, format: "vtt", loading: false });
       });
       dashCollectorRef.current = collector;
@@ -674,7 +752,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
       });
 
       const syncDashTracks = () => {
-        if (cancelled || shakaRef.current !== player) return;
+        if (!isCurrentAttach() || shakaRef.current !== player) return;
         const variants = player.getVariantTracks();
         const heights = Array.from(
           new Set(variants.map((t) => t.height ?? 0).filter((h) => h > 0)),
@@ -713,7 +791,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
         pickAudioTrack();
       });
       player.addEventListener("adaptation", () => {
-        if (cancelled || shakaRef.current !== player) return;
+        if (!isCurrentAttach() || shakaRef.current !== player) return;
         const activeVar = player.getVariantTracks().find((t) => t.active);
         const heights = dashHeightsRef.current;
         setActiveLevel(activeVar?.height ? heights.indexOf(activeVar.height) : -1);
@@ -721,7 +799,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
 
       let dashDead = false;
       const handleDashError = (rawErr: unknown, fromEvent: boolean) => {
-        if (cancelled || dashDead) return;
+        if (!isCurrentAttach() || dashDead || shakaRef.current !== player) return;
         const err = rawErr as Partial<shaka.util.Error> | undefined;
         const code = typeof err?.code === "number" ? err.code : undefined;
         if (code === shakaMod.util.Error.Code.LOAD_INTERRUPTED) return;
@@ -744,6 +822,29 @@ export function useStreamEngine(ctx: StreamEngineContext) {
 
         dashDead = true;
         if (
+          streamGatewayActive() &&
+          (httpCode == null || httpCode === 0) &&
+          gatewayFallbackKeyRef.current !== targetId &&
+          unwrapProxyUrl(rawProxyUrl).proxied
+        ) {
+          gatewayFallbackKeyRef.current = targetId;
+          disableStreamGateway();
+          if (shakaRef.current === player) {
+            shakaRef.current = null;
+            dashHeightsRef.current = [];
+          }
+          void player
+            .destroy()
+            .catch(() => {})
+            .then(() => {
+              if (isCurrentAttach()) {
+                attachDash(shakaMod, rawProxyUrl, target, rawProxyUrl);
+                armStallRef.current();
+              }
+            });
+          return;
+        }
+        if (
           isAuthOrExpired &&
           target.pageUrl &&
           Date.now() - lastRefresh >= 60_000
@@ -753,11 +854,14 @@ export function useStreamEngine(ctx: StreamEngineContext) {
               shakaRef.current = null;
               dashHeightsRef.current = [];
             }
-            void player.destroy().catch(() => {});
+            const done = player.destroy().catch(() => {});
+            shakaDestroyRef.current = done.then(() => {
+              if (shakaDestroyRef.current === done) shakaDestroyRef.current = null;
+            });
           });
           return;
         }
-        failover(httpCode ? `DASH error ${code ?? "network"} (${httpCode})` : `DASH error ${code ?? "playback"}`);
+        failCurrent(httpCode ? `DASH error ${code ?? "network"} (${httpCode})` : `DASH error ${code ?? "playback"}`);
       };
 
       player.addEventListener("error", (ev) => {
@@ -766,13 +870,18 @@ export function useStreamEngine(ctx: StreamEngineContext) {
 
       void (async () => {
         try {
+          if (shakaDestroyRef.current) await shakaDestroyRef.current;
+          if (!isCurrentAttach() || shakaRef.current !== player) {
+            await player.destroy().catch(() => {});
+            return;
+          }
           await player.attach(v);
-          if (cancelled || shakaRef.current !== player) {
+          if (!isCurrentAttach() || shakaRef.current !== player) {
             await player.destroy().catch(() => {});
             return;
           }
           await player.load(streamUrl);
-          if (cancelled || shakaRef.current !== player) return;
+          if (!isCurrentAttach() || shakaRef.current !== player) return;
           setHlsReady(true);
           syncDashTracks();
           seekAndPlay();
@@ -785,7 +894,14 @@ export function useStreamEngine(ctx: StreamEngineContext) {
       // hls.js (~600 kB) and shaka-player are dynamically loaded only for HLS / DASH streams.
       if (target.kind === "hls") {
         // playbackUrl: the zero-copy loopback gateway when reachable, else the abxs: proxy as-is.
-        import("hls.js").then((m) => attachHls(m.default, playbackUrl(target.url), target), () => !cancelled && failover("player failed to load"));
+        import("hls.js").then(
+          async (m) => {
+            if (shakaDestroyRef.current) await shakaDestroyRef.current;
+            if (!isCurrentAttach()) return;
+            attachHls(m.default, playbackUrl(target.url), target);
+          },
+          () => failCurrent("player failed to load"),
+        );
       } else if (target.kind === "dash") {
         const isAlreadyProxied = unwrapProxyUrl(target.url).proxied;
         const isLocalProxy = /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::|\/|$)/i.test(target.url);
@@ -794,14 +910,18 @@ export function useStreamEngine(ctx: StreamEngineContext) {
             ? proxyUrl(target.url, target.headers, target.pageUrl)
             : target.url;
         import("shaka-player").then(
-          (m) => attachDash(((m as { default?: typeof shaka }).default ?? m) as typeof shaka, playbackUrl(dashUrl), target),
-          () => !cancelled && failover("DASH player failed to load"),
+          async (m) => {
+            if (shakaDestroyRef.current) await shakaDestroyRef.current;
+            if (!isCurrentAttach()) return;
+            attachDash(((m as { default?: typeof shaka }).default ?? m) as typeof shaka, playbackUrl(dashUrl), target, dashUrl);
+          },
+          () => failCurrent("DASH player failed to load"),
         );
       } else if (/^magnet:/i.test(target.url.trim())) {
         const magnetUri = target.url.trim();
         if (!isTauri()) {
           setWaiting(false);
-          failover("torrent playback requires the desktop app");
+          failCurrent("torrent playback requires the desktop app");
           return;
         }
         setPreparingTorrent(true);
@@ -810,11 +930,11 @@ export function useStreamEngine(ctx: StreamEngineContext) {
         void (async () => {
           try {
             const supported = await invoke<boolean>("torrent_is_supported").catch(() => false);
-            if (cancelled) return;
+            if (!isCurrentAttach()) return;
             if (!supported) {
               setPreparingTorrent(false);
               setWaiting(false);
-              failover("torrent streaming is not enabled in this build");
+              failCurrent("torrent streaming is not enabled in this build");
               return;
             }
             const info = await invoke<unknown>("torrent_start_stream", {
@@ -833,7 +953,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
                     : typeof rec?.stream_url === "string"
                       ? rec.stream_url.trim()
                       : "";
-            if (cancelled) {
+            if (!isCurrentAttach()) {
               if (streamId != null) {
                 void invoke("torrent_stop", { id: streamId }).catch(() => {});
               }
@@ -845,17 +965,17 @@ export function useStreamEngine(ctx: StreamEngineContext) {
               }
               setPreparingTorrent(false);
               setWaiting(false);
-              failover("torrent stream returned an invalid URL");
+              failCurrent("torrent stream returned an invalid URL");
               return;
             }
             activeTorrentIdRef.current = streamId;
             setPreparingTorrent(false);
             loadFile(streamUrl);
           } catch (error: unknown) {
-            if (cancelled) return;
+            if (!isCurrentAttach()) return;
             setPreparingTorrent(false);
             setWaiting(false);
-            failover(`torrent stream failed: ${error instanceof Error ? error.message : String(error)}`);
+            failCurrent(`torrent stream failed: ${error instanceof Error ? error.message : String(error)}`);
           }
         })();
       } else if (target.localPath) {
@@ -871,7 +991,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
             { path: localPath },
           )
             .then((list) => {
-              if (cancelled || list.length < 2) return;
+              if (!isCurrentAttach() || list.length < 2) return;
               localAudioModeRef.current = true;
               const formatted = list.map((a) => {
                 const ch = a.channels === 6 ? " 5.1" : a.channels === 8 ? " 7.1" : a.channels === 1 ? " mono" : "";
@@ -903,13 +1023,13 @@ export function useStreamEngine(ctx: StreamEngineContext) {
           prepareActive = true;
           let activeUnlisten: UnlistenFn | null = null;
           void listen<{ path: string; percent: number }>("abx://local-prepare-progress", (e) => {
-            if (cancelled) return;
+            if (!isCurrentAttach()) return;
             if (e.payload?.path === localPath && Number.isFinite(e.payload.percent)) {
               setLocalPreparePct(e.payload.percent);
             }
           })
             .then((fn) => {
-              if (cancelled) {
+              if (!isCurrentAttach()) {
                 fn();
                 return;
               }
@@ -927,7 +1047,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
               prepareActive = false;
               activeUnlisten?.();
               if (unlistenProgress === activeUnlisten) unlistenProgress = null;
-              if (cancelled) return;
+              if (!isCurrentAttach()) return;
               setPreparingLocal(false);
               setLocalPreparePct(null);
               loadFile(convertFileSrc(preparedPath));
@@ -937,11 +1057,11 @@ export function useStreamEngine(ctx: StreamEngineContext) {
               prepareActive = false;
               activeUnlisten?.();
               if (unlistenProgress === activeUnlisten) unlistenProgress = null;
-              if (cancelled) return;
+              if (!isCurrentAttach()) return;
               setPreparingLocal(false);
               setLocalPreparePct(null);
               setWaiting(false);
-              failover(`audio conversion failed: ${error instanceof Error ? error.message : String(error)}`);
+              failCurrent(`audio conversion failed: ${error instanceof Error ? error.message : String(error)}`);
             });
           void prepareActive;
         };
@@ -974,10 +1094,10 @@ export function useStreamEngine(ctx: StreamEngineContext) {
       void session
         .refresh(candidateId, refreshCtl.signal)
         .then((refreshed) => {
-          if (cancelled || refreshCtl.signal.aborted || !mountedRef.current) return;
+          if (!isCurrentAttach() || refreshCtl.signal.aborted || !mountedRef.current) return;
           if (refreshCtlRef.current === refreshCtl) refreshCtlRef.current = null;
           if (!refreshed?.probe?.ok) {
-            failover(refreshed?.probe?.error ?? "expired stream");
+            failCurrent(refreshed?.probe?.error ?? "expired stream");
             return;
           }
           if (refreshed.url === c.url) {
@@ -985,13 +1105,14 @@ export function useStreamEngine(ctx: StreamEngineContext) {
           }
         })
         .catch((err: unknown) => {
-          if (cancelled || refreshCtl.signal.aborted || !mountedRef.current) return;
+          if (!isCurrentAttach() || refreshCtl.signal.aborted || !mountedRef.current) return;
           if (refreshCtlRef.current === refreshCtl) refreshCtlRef.current = null;
-          failover(err instanceof Error ? err.message : "expired stream refresh failed");
+          failCurrent(err instanceof Error ? err.message : "expired stream refresh failed");
         });
       return () => {
         cancelled = true;
-        if (c.kind === "file" && isTauri()) {
+        plainMediaActiveRef.current = false;
+        if (c.localPath && isTauri()) {
           void invoke("cancel_local_prepare").catch(() => {});
         }
         unlistenProgress?.();
@@ -1011,6 +1132,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
     attachStream(c);
     return () => {
       cancelled = true;
+      plainMediaActiveRef.current = false;
       if (c.localPath && isTauri()) {
         void invoke("cancel_local_prepare").catch(() => {});
       }
@@ -1041,6 +1163,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
     const v = video.current;
     if (v) {
       try {
+        plainMediaActiveRef.current = false;
         v.pause();
         v.removeAttribute("src");
         v.load();
@@ -1054,5 +1177,56 @@ export function useStreamEngine(ctx: StreamEngineContext) {
     return true;
   }, [started, video]);
 
-  return { armStall, chooseAudioTrack, handleLocalMediaError };
+  const onVideoError = useCallback(
+    (v: HTMLVideoElement) => {
+      if (handleLocalMediaError()) return;
+      if (
+        !shouldHandlePlainVideoError({
+          plainMediaActive: plainMediaActiveRef.current,
+          hasHls: Boolean(hlsRef.current),
+          hasShaka: Boolean(shakaRef.current),
+          srcAttr: v.getAttribute("src"),
+          currentSrc: v.currentSrc,
+          kind: curRef.current?.kind,
+          preparing: preparingLocal || preparingTorrent,
+        })
+      ) {
+        return;
+      }
+      const target = curRef.current;
+      const src = v.currentSrc || v.src || "";
+      // Loopback gateway fallback for plain progressively-streamed files
+      if (
+        target &&
+        streamGatewayActive() &&
+        /^http:\/\/127\.0\.0\.1:\d+\//i.test(src) &&
+        unwrapProxyUrl(target.url).proxied &&
+        gatewayFallbackKeyRef.current !== candKey(target)
+      ) {
+        gatewayFallbackKeyRef.current = candKey(target);
+        disableStreamGateway();
+        v.crossOrigin = "anonymous";
+        v.src = target.url;
+        v.load();
+        v.play().catch(() => {});
+        armStallRef.current();
+        return;
+      }
+      const code = v.error?.code;
+      const reason =
+        code === 3
+          ? "video format not supported"
+          : code === 2
+            ? "network error"
+            : "unsupported or unreachable stream";
+      failover(reason, activeSessionRef.current);
+    },
+    [handleLocalMediaError, hlsRef, shakaRef, curRef, preparingLocal, preparingTorrent, failover, activeSessionRef],
+  );
+
+  const clearIntentionalPause = useCallback(() => {
+    intentionallyPausedRef.current = false;
+  }, []);
+
+  return { armStall, chooseAudioTrack, handleLocalMediaError, onVideoError, clearIntentionalPause };
 }

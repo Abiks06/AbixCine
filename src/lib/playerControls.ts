@@ -1,3 +1,7 @@
+import { isUrlTokenExpired } from "../sources/native";
+import type { StreamCandidate } from "../sources/types";
+import { candKey } from "../components/player/shared";
+
 /**
  * Small, pure decisions the player makes on every key press, wheel tick and pointer move.
  * Kept out of components/Player.tsx so they can be tested on their own.
@@ -188,4 +192,52 @@ export function friendlyFailure(why: string): string {
   if (/unsupported|codec|decode|media_err|mediaerror|bufferappend|fragparsing/.test(w)) return "This stream's format can't be played here.";
   if (/network|manifest|levelload|fragload|unreachable|failed to fetch/.test(w)) return "The server couldn't be reached.";
   return "The stream wouldn't play.";
+}
+
+function nextServerTier(c: StreamCandidate): number {
+  const expired = isUrlTokenExpired(c.url);
+  const suspect = c.identity?.status === "mismatch";
+  const isEmbed = c.kind === "embed";
+  if (c.probe?.ok) {
+    if (!isEmbed && !suspect && !expired) return 0;
+    if (isEmbed && !suspect && !expired) return 3;
+    return 4; // refreshable expired token or suspect match
+  }
+  return isEmbed ? 2 : 1; // standby direct before standby embed
+}
+
+/**
+ * Pick the best fallback server to switch to when moving off `activeKey`.
+ * Skips already-failed candidates so manual "Next server" clicks never ping-pong between dead streams.
+ */
+export function pickNextServer(
+  candidates: readonly StreamCandidate[],
+  activeKey: string,
+  excludeKeys?: ReadonlySet<string>,
+): StreamCandidate | undefined {
+  const viable = candidates.filter((c) => {
+    const k = candKey(c);
+    if (k === activeKey || excludeKeys?.has(k)) return false;
+    return c.probe?.ok !== false;
+  });
+  if (!viable.length) return undefined;
+  return [...viable].sort((a, b) => nextServerTier(a) - nextServerTier(b) || (b.score ?? 0) - (a.score ?? 0))[0];
+}
+
+/**
+ * Guard `<video onError>` so an empty-src reset (`v.removeAttribute("src"); v.load()`) or an
+ * async dynamic `import()` for hls.js / Shaka never triggers a spurious failover.
+ */
+export function shouldHandlePlainVideoError(opts: {
+  plainMediaActive: boolean;
+  hasHls: boolean;
+  hasShaka: boolean;
+  srcAttr: string | null | undefined;
+  currentSrc: string | null | undefined;
+  kind?: string;
+  preparing?: boolean;
+}): boolean {
+  if (!opts.plainMediaActive || opts.hasHls || opts.hasShaka || opts.preparing) return false;
+  if (!opts.kind || opts.kind === "embed") return false;
+  return Boolean(opts.srcAttr || opts.currentSrc);
 }

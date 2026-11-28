@@ -483,6 +483,12 @@ pub(crate) fn resolve(base_url: &url::Url, reference: &str) -> String {
     base_url.join(reference.trim()).map(|u| u.to_string()).unwrap_or_else(|_| reference.trim().to_string())
 }
 
+fn is_already_proxied_uri(uri: &str, base: &str) -> bool {
+    uri.starts_with("http://abxs.localhost")
+        || uri.starts_with("abxs://localhost")
+        || (!base.is_empty() && uri.starts_with(base))
+}
+
 /// Point every URI in a playlist back at the proxy, with the same headers.
 fn rewrite_playlist(text: &str, playlist_url: &str, h: &Hdrs, base: &str) -> String {
     let Ok(pu) = url::Url::parse(playlist_url) else { return text.to_string() };
@@ -503,8 +509,7 @@ fn rewrite_playlist(text: &str, playlist_url: &str, h: &Hdrs, base: &str) -> Str
                 if let Some(len) = after_prefix.find('"') {
                     let uri = &after_prefix[..len];
                     if uri.is_empty()
-                        || uri.starts_with("http://abxs.localhost")
-                        || uri.starts_with("abxs://localhost")
+                        || is_already_proxied_uri(uri, base)
                         || is_unproxyable_uri(uri)
                     {
                         out.push_str(uri);
@@ -520,7 +525,7 @@ fn rewrite_playlist(text: &str, playlist_url: &str, h: &Hdrs, base: &str) -> Str
                 }
             }
             out.push_str(rest);
-        } else if l.starts_with("http://abxs.localhost") || l.starts_with("abxs://localhost") {
+        } else if is_already_proxied_uri(l, base) {
             out.push_str(l);
         } else {
             out.push_str(&proxied(base, &resolve(&pu, l), h));
@@ -544,7 +549,7 @@ fn rewrite_mpd_tag_attrs(tag_str: &str, effective_base: &url::Url, h: &Hdrs, bas
             let after_attr = &scan[start..];
             if let Some(end) = after_attr.find('"') {
                 let val = after_attr[..end].trim();
-                if !val.is_empty() && !val.starts_with("http://abxs.localhost") && !val.starts_with("abxs://localhost") {
+                if !val.is_empty() && !is_already_proxied_uri(val, base) {
                     next_out.push_str(&proxied_mpd_attr(base, effective_base, val, h));
                 } else {
                     next_out.push_str(val);
@@ -635,7 +640,7 @@ fn rewrite_mpd(text: &str, manifest_url: &str, h: &Hdrs, base: &str) -> String {
             }
             if let Some(close) = rest.find("</BaseURL>") {
                 let inner = rest[..close].trim();
-                if !inner.is_empty() && !inner.starts_with("http://abxs.localhost") && !inner.starts_with("abxs://localhost") {
+                if !inner.is_empty() && !is_already_proxied_uri(inner, base) {
                     let unescaped = xml_unescape(inner);
                     let scope = stack.last_mut().unwrap();
                     let resolved = resolve(&scope.parent_base, &unescaped);
@@ -693,12 +698,22 @@ pub(crate) fn app_origin() -> &'static str {
     }
 }
 
-pub(crate) fn cors_builder(b: tauri::http::response::Builder) -> tauri::http::response::Builder {
-    cors(b)
+/// Origins accepted by the loopback gateway & echoed back in `Access-Control-Allow-Origin`.
+pub(crate) fn is_allowed_app_origin(origin: &str) -> bool {
+    if cfg!(debug_assertions) {
+        matches!(origin, "http://localhost:1420" | "http://127.0.0.1:1420")
+    } else if cfg!(windows) {
+        matches!(origin, "http://tauri.localhost" | "https://tauri.localhost")
+    } else {
+        matches!(origin, "tauri://localhost" | "https://tauri.localhost")
+    }
 }
 
-fn cors(b: tauri::http::response::Builder) -> tauri::http::response::Builder {
-    b.header("Access-Control-Allow-Origin", app_origin())
+pub(crate) fn cors_for_origin(b: tauri::http::response::Builder, origin: Option<&str>) -> tauri::http::response::Builder {
+    let allow = origin
+        .filter(|o| is_allowed_app_origin(o))
+        .unwrap_or_else(|| app_origin());
+    b.header("Access-Control-Allow-Origin", allow)
         .header("Vary", "Origin")
         .header("Access-Control-Allow-Headers", "*")
         .header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
@@ -710,6 +725,10 @@ fn cors(b: tauri::http::response::Builder) -> tauri::http::response::Builder {
         // Whatever upstream sends, it is media to us: never sniffed into a document, never run.
         .header("X-Content-Type-Options", "nosniff")
         .header("Content-Security-Policy", "default-src 'none'; sandbox")
+}
+
+fn cors(b: tauri::http::response::Builder) -> tauri::http::response::Builder {
+    cors_for_origin(b, None)
 }
 
 /// Content types a browser would render or execute. The proxy forwards bytes for a media
@@ -2408,5 +2427,28 @@ mod hardening_tests {
         assert!(is_active_document_type("image/svg+xml"));
         assert!(!is_active_document_type("video/mp2t"));
         assert!(!is_active_document_type("application/vnd.apple.mpegurl"));
+    }
+
+    #[test]
+    fn allowed_app_origins_and_gateway_non_wrapping() {
+        assert!(is_allowed_app_origin(app_origin()));
+        assert!(!is_allowed_app_origin("https://evil.example"));
+        if cfg!(debug_assertions) {
+            assert!(is_allowed_app_origin("http://127.0.0.1:1420"));
+        } else {
+            assert!(is_allowed_app_origin("https://tauri.localhost"));
+        }
+
+        let gw_base = "http://127.0.0.1:45678/0123456789abcdef0123456789abcdef";
+        let m3u8 = format!("#EXTM3U\n#EXTINF:6,\n{gw_base}/p?u=abc\nseg.ts\n");
+        let h = Hdrs::default();
+        let rewritten = rewrite_playlist(&m3u8, "https://cdn.example/hls/master.m3u8", &h, gw_base);
+        let twice = rewrite_playlist(&rewritten, "https://cdn.example/hls/master.m3u8", &h, gw_base);
+        assert_eq!(twice, rewritten);
+
+        let mpd = "<MPD><Period><AdaptationSet><Representation><BaseURL>https://cdn.example/dash/</BaseURL><SegmentTemplate initialization=\"init.mp4\" media=\"seg-$Number$.m4s\"/></Representation></AdaptationSet></Period></MPD>";
+        let r1 = rewrite_mpd(mpd, "https://cdn.example/dash/manifest.mpd", &h, gw_base);
+        let r2 = rewrite_mpd(&r1, "https://cdn.example/dash/manifest.mpd", &h, gw_base);
+        assert_eq!(r2, r1);
     }
 }

@@ -9,9 +9,7 @@
   display: grid;
   place-items: center;
   padding: clamp(16px, 4vw, 56px);
-  background: rgb(4 4 8 / 0.72);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  background: rgb(4 4 8 / 0.78);
   animation: trailerScrimIn 200ms var(--ease) both;
 }
 .trailer-scrim.closing {

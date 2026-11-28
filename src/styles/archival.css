@@ -137,8 +137,6 @@ a.file:hover,
   .tp-servers-pop > .smart,
   .race-grid-wrap,
   .auth-card,
-  .pbot,
-  .psheet,
   .hover-preview
 ).lit {
   background-image:
@@ -206,7 +204,7 @@ a.file:hover,
 }
 
 /* ---------- command palette Spotlight vibrancy ---------- */
-@property --pal-tone { syntax: "<color>"; inherits: true; initial-value: transparent; }
+@property --pal-tone { syntax: "<color>"; inherits: false; initial-value: transparent; }
 .palette {
   --pal-tone: var(--tone);
   background-color: var(--glass-bg-strong);
@@ -223,14 +221,12 @@ a.file:hover,
   inset: 0;
   z-index: -1;
   pointer-events: none;
-  background: rgb(5 5 10 / 0.44);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  background: rgb(5 5 10 / 0.62);
 }
 :root[data-mode="light"] .palette-scrim::before,
 :root[data-mode="light"] .qd-scrim::before,
 :root[data-mode="light"] .dl-modal-scrim::before {
-  background: rgb(24 22 20 / 0.24);
+  background: rgb(24 22 20 / 0.34);
 }
 .pal-preview {
   background:

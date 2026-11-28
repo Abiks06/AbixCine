@@ -127,7 +127,7 @@ fn authorize<'a>(path_and_query: &'a str, host: Option<&str>, origin: Option<&st
         return Err(StatusCode::FORBIDDEN);
     }
     if let Some(o) = origin {
-        if o != stream::app_origin() {
+        if !stream::is_allowed_app_origin(o) {
             return Err(StatusCode::FORBIDDEN);
         }
     }
@@ -139,20 +139,31 @@ fn authorize<'a>(path_and_query: &'a str, host: Option<&str>, origin: Option<&st
     Ok(rest)
 }
 
+fn with_allowed_origin<T>(mut res: Response<T>, origin: Option<&str>) -> Response<T> {
+    if let Some(o) = origin.filter(|o| stream::is_allowed_app_origin(o)) {
+        if let Ok(val) = tauri::http::HeaderValue::from_str(o) {
+            res.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, val);
+        }
+    }
+    res
+}
+
 async fn route(req: Request<Incoming>) -> Result<Response<Body>, Infallible> {
     let Some(gw) = GATEWAY.get() else {
         return Ok(plain(StatusCode::SERVICE_UNAVAILABLE, "gateway not ready"));
     };
     let host = req.headers().get(header::HOST).and_then(|v| v.to_str().ok());
-    let origin = req.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok());
+    let origin = req.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok()).map(str::to_string);
     let pq = req.uri().path_and_query().map(|p| p.as_str()).unwrap_or("/");
-    let rest = match authorize(pq, host, origin, gw) {
+    let rest = match authorize(pq, host, origin.as_deref(), gw) {
         Ok(r) => r.to_string(),
         Err(code) => return Ok(plain(code, "forbidden")),
     };
 
     if rest == "/ping" {
-        let r = stream::cors_builder(Response::builder().status(StatusCode::NO_CONTENT)).body(Vec::new()).unwrap();
+        let r = stream::cors_for_origin(Response::builder().status(StatusCode::NO_CONTENT), origin.as_deref())
+            .body(Vec::new())
+            .unwrap();
         return Ok(full(r));
     }
     if !rest.starts_with("/p?") {
@@ -170,7 +181,7 @@ async fn route(req: Request<Incoming>) -> Result<Response<Body>, Infallible> {
     drop(req);
 
     Ok(match stream::handle_with(inner, &gw.base, true).await {
-        Proxied::Full(r) => full(r),
+        Proxied::Full(r) => full(with_allowed_origin(r, origin.as_deref())),
         Proxied::Stream { head, prefix, rest } => {
             let first = (!prefix.is_empty()).then(|| Ok::<_, std::io::Error>(Frame::data(Bytes::from(prefix))));
             let tail = futures_util::stream::unfold(Some(rest), |state| async move {
@@ -183,7 +194,7 @@ async fn route(req: Request<Incoming>) -> Result<Response<Body>, Infallible> {
             });
             let body = StreamBody::new(futures_util::stream::iter(first).chain(tail));
             match head.body(BodyExt::boxed(body)) {
-                Ok(r) => r,
+                Ok(r) => with_allowed_origin(r, origin.as_deref()),
                 Err(_) => plain(StatusCode::BAD_GATEWAY, "bad upstream headers"),
             }
         }
@@ -221,6 +232,14 @@ mod tests {
         let ok_path = format!("/{}/p?u=x", g.token);
         assert_eq!(authorize(&ok_path, Some("127.0.0.1:5555"), None, &g), Ok("/p?u=x"));
         assert_eq!(authorize(&ok_path, Some("127.0.0.1:5555"), Some(stream::app_origin()), &g), Ok("/p?u=x"));
+        let alt_origin = if cfg!(debug_assertions) {
+            "http://127.0.0.1:1420"
+        } else {
+            "https://tauri.localhost"
+        };
+        assert_eq!(authorize(&ok_path, Some("127.0.0.1:5555"), Some(alt_origin), &g), Ok("/p?u=x"));
+        let res = with_allowed_origin(Response::builder().status(StatusCode::NO_CONTENT).body(()).unwrap(), Some(alt_origin));
+        assert_eq!(res.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN).unwrap(), alt_origin);
         assert_eq!(authorize(&ok_path, Some("evil.example:5555"), None, &g), Err(StatusCode::FORBIDDEN));
         assert_eq!(authorize(&ok_path, None, None, &g), Err(StatusCode::FORBIDDEN));
         assert_eq!(authorize(&ok_path, Some("127.0.0.1:5555"), Some("https://evil.example"), &g), Err(StatusCode::FORBIDDEN));

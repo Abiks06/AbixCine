@@ -7,7 +7,7 @@ import { getSettings } from "./settings";
  */
 const MAGNETS = ":is(.hero, .tp-top) .btn.play:not(:disabled), .cc-btn.main";
 const GLASS =
-  ".topbar-search, .topbar-theme, .topbar-dl, .search-box, .btn.glass, .btn-glass, .hero-next, .palette, .theme-popover, .dl-queue-pop, .dl-pop, .dl-modal, .qd-drawer, .person-modal, .trailer-pane, .col-pick-pop, .tp-servers-pop > .smart, .race-grid-wrap, .tp-telemetry-card, .nw-spotlight, .lp-card, .spread-lead, .reel-lead, .top-hit, .pbot, .psheet, .hover-preview";
+  ".topbar-search, .topbar-theme, .topbar-dl, .search-box, .btn.glass, .btn-glass, .hero-next, .palette, .theme-popover, .dl-queue-pop, .dl-pop, .dl-modal, .qd-drawer, .person-modal, .trailer-pane, .col-pick-pop, .tp-servers-pop > .smart, .race-grid-wrap, .tp-telemetry-card, .nw-spotlight, .lp-card, .spread-lead, .reel-lead, .top-hit, .hover-preview";
 const MAGNET_PX = 4;
 
 export function installPointerLight() {
@@ -18,6 +18,8 @@ export function installPointerLight() {
   let magRect: DOMRect | null = null;
   let glass: HTMLElement | null = null;
   let glassRect: DOMRect | null = null;
+  let lastGx = "";
+  let lastGy = "";
 
   const invalidateRects = () => {
     magRect = null;
@@ -40,6 +42,8 @@ export function installPointerLight() {
     glass.classList.remove("lit");
     glass = null;
     glassRect = null;
+    lastGx = "";
+    lastGy = "";
   };
 
   const apply = () => {
@@ -72,6 +76,11 @@ export function installPointerLight() {
       }
     }
 
+    if (target?.closest?.(".player")) {
+      unglass();
+      return;
+    }
+
     const g = target?.closest?.<HTMLElement>(GLASS) ?? null;
     if (g !== glass) unglass();
     if (g) {
@@ -79,11 +88,17 @@ export function installPointerLight() {
       glassRect ??= g.getBoundingClientRect();
       const r = glassRect;
       if (r.width && r.height) {
-        const px = Math.max(0, Math.min(100, ((e.clientX - r.left) / r.width) * 100));
-        const py = Math.max(0, Math.min(100, ((e.clientY - r.top) / r.height) * 100));
-        g.style.setProperty("--gx", `${px.toFixed(1)}%`);
-        g.style.setProperty("--gy", `${py.toFixed(1)}%`);
-        g.classList.add("lit");
+        const px = `${Math.round(Math.max(0, Math.min(100, ((e.clientX - r.left) / r.width) * 100)))}%`;
+        const py = `${Math.round(Math.max(0, Math.min(100, ((e.clientY - r.top) / r.height) * 100)))}%`;
+        if (px !== lastGx) {
+          lastGx = px;
+          g.style.setProperty("--gx", px);
+        }
+        if (py !== lastGy) {
+          lastGy = py;
+          g.style.setProperty("--gy", py);
+        }
+        if (!g.classList.contains("lit")) g.classList.add("lit");
       }
     }
   };

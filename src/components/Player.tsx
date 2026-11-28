@@ -24,6 +24,7 @@ import {
   loadSessionMute,
   loadingStage,
   nextSpeed,
+  pickNextServer,
   saveSessionMute,
   scrubPoint,
   showsSpinner,
@@ -34,6 +35,7 @@ import {
 import { DashCueCollector } from "../lib/dashCues";
 import { langBase } from "../lib/subtitles";
 import { type Audio, updateSettings, useSettings } from "../lib/settings";
+import { isUrlTokenExpired } from "../sources/native";
 import type { StreamCandidate } from "../sources/types";
 import type { SourceSession } from "../sources/session";
 import { getDetail, peekDetail } from "../lib/catalog";
@@ -277,8 +279,9 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   const reported = useRef(new Set<string>());
 
   // The current stream died: tell the session, and play whatever it hands back at the same spot.
-  const failover = useCallback((why: string) => {
+  const failover = useCallback((why: string, forSession?: number) => {
     if (!mountedRef.current) return;
+    if (forSession != null && forSession !== activeSessionRef.current) return;
     if (failedSessionRef.current === activeSessionRef.current) return;
     failedSessionRef.current = activeSessionRef.current;
 
@@ -423,7 +426,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   }, [cur?.url, retrySeq]);
 
   // Stream engine (player/useStreamEngine.ts): attach, audio tracks, watchdog. One block, same hook order.
-  const { armStall, chooseAudioTrack, handleLocalMediaError } = useStreamEngine({
+  const { armStall, chooseAudioTrack, onVideoError, clearIntentionalPause } = useStreamEngine({
     activeCurUrlRef,
     activeSessionRef,
     activeTorrentIdRef,
@@ -740,11 +743,11 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
    * Play from another server. One the viewer picked by hand is remembered as this show's server
    * once it plays; `auto` is for moves the viewer didn't choose a server for.
    */
-  const switchTo = async (id: string, opts?: { demoteCurrent?: boolean; auto?: boolean }) => {
+  const switchTo = async (id: string, opts?: { demoteCurrent?: boolean; auto?: boolean }): Promise<boolean> => {
     let c = session.get(id);
-    if (!c) return;
+    if (!c) return false;
     const prevId = activeIdRef.current;
-    if (id === prevId && c.probe?.ok !== false) return;
+    if (id === prevId && c.probe?.ok !== false && !isUrlTokenExpired(c.url)) return false;
 
     verifyCtlRef.current?.abort();
     verifyCtlRef.current = null;
@@ -753,13 +756,27 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     const gen = ++verifyGenRef.current;
     if (!opts?.auto) session.choose(id);
 
-    // A server on standby, or one from a page whose check failed earlier, is checked first.
-    if ((!c.probe || !c.probe.ok) && (c.kind === "embed" || Boolean(c.pageUrl))) {
+    const expired = isUrlTokenExpired(c.url);
+    const needsVerify =
+      (!c.probe || !c.probe.ok || expired) &&
+      c.providerId !== "manual" &&
+      !/^magnet:/i.test(c.url);
+
+    // Check standby, failed, or token-expired servers before tearing down the current stream.
+    if (needsVerify) {
       const ctl = new AbortController();
       verifyCtlRef.current = ctl;
       setChecking(id);
-      const r = await session.verify(id, ctl.signal);
-      if (!mountedRef.current || ctl.signal.aborted || gen !== verifyGenRef.current) return;
+      let r: StreamCandidate | null = null;
+      if (c.probe?.ok && expired && c.pageUrl) {
+        r = await session.refresh(id, ctl.signal);
+        if (!r && !ctl.signal.aborted && gen === verifyGenRef.current && mountedRef.current) {
+          r = await session.verify(id, ctl.signal);
+        }
+      } else {
+        r = await session.verify(id, ctl.signal);
+      }
+      if (!mountedRef.current || ctl.signal.aborted || gen !== verifyGenRef.current) return false;
       if (verifyCtlRef.current === ctl) verifyCtlRef.current = null;
       setChecking(null);
       if (!r?.probe?.ok) {
@@ -768,15 +785,20 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
             ? `${c.providerName}: ${r.probe.error}`
             : `${c.providerName} doesn't have this one`,
         );
-        return;
+        return false;
       }
       c = r;
     } else {
       setChecking(null);
     }
-    if (!mountedRef.current || gen !== verifyGenRef.current) return;
+    if (!mountedRef.current || gen !== verifyGenRef.current) return false;
 
-    if (opts?.demoteCurrent && prevId && prevId !== id) {
+    const nextId = candKey(c);
+    // Advance session token & clear timers BEFORE switching state so late events from the outgoing stream are ignored.
+    clearStall();
+    activeSessionRef.current += 1;
+
+    if (opts?.demoteCurrent && prevId && prevId !== nextId) {
       reported.current.delete(prevId);
       session.report(prevId, false, { error: "wasn't playing right" });
     }
@@ -784,7 +806,6 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     saveNowRef.current();
     clearTimeout(bumpTimer.current);
     setBump(null);
-    failedSessionRef.current = -1;
     started.current = false;
     setHasStarted(false);
     setPlaying(false);
@@ -793,13 +814,14 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     setFatal(null);
     setRecovering(false);
 
-    if (id === activeIdRef.current) {
+    if (nextId === activeIdRef.current) {
       setRetrySeq((n) => n + 1);
     } else {
-      activeIdRef.current = id;
-      setActiveId(id);
+      activeIdRef.current = nextId;
+      setActiveId(nextId);
     }
     flash(`Now playing from ${c.providerName}${resumeAt.current > 5 ? ` at ${fmtTime(resumeAt.current)}` : ""}`);
+    return true;
   };
 
   const refreshServerList = useCallback(() => {
@@ -809,12 +831,23 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     onRetry();
   }, [onRetry]);
 
-  /** "Not playing right?": move to the next server (ready first, then standby, then any other). */
-  const nextServer = () => {
-    const others = candidates.filter((c) => candKey(c) !== activeKey);
-    const to = others.find((c) => c.probe?.ok) ?? others.find((c) => !c.probe) ?? others[0];
-    if (!to) return flash("No other server available");
-    void switchTo(candKey(to), { demoteCurrent: true, auto: true });
+  /** "Not playing right?": move to the next viable server (never ping-ponging back to failed ones). */
+  const nextServer = async () => {
+    const tried = new Set<string>();
+    const startGen = verifyGenRef.current;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const to = pickNextServer(session.getSnapshot().candidates, activeIdRef.current, tried);
+      if (!to) {
+        if (attempt === 0) flash("No other working server available — open Servers to retry or refresh");
+        return;
+      }
+      const key = candKey(to);
+      tried.add(key);
+      const ok = await switchTo(key, { demoteCurrent: attempt === 0, auto: true });
+      if (ok || !mountedRef.current) return;
+      // Stop cascading if the user triggered another manual verification/switch while we were checking.
+      if (verifyGenRef.current > startGen + attempt + 1) return;
+    }
   };
   const changeAudio = (a: Audio) => {
     saveNow();
@@ -1072,7 +1105,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   const preparing = preparingLocal || preparingTorrent;
   const spinner = showsSpinner({ waiting, failed: !!fatal, isEmbed, hasStarted, playing, preparing });
   const paused = !isEmbed && !playing && !spinner;
-  const hasOtherServer = candidates.some((c) => candKey(c) !== activeKey);
+  const hasOtherServer = Boolean(pickNextServer(candidates, activeKey));
   const stage = loadingStage({
     recovering,
     preparingTorrent,
@@ -1166,6 +1199,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
               crossOrigin="anonymous"
               className={enhancing === "on" ? "under" : ""}
               onPlay={() => {
+                clearIntentionalPause();
                 setPlaying(true);
                 setEnded(false);
                 resumeAudioFx();
@@ -1224,13 +1258,8 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
                 // "Keep watching" means stay here: don't auto-advance behind the viewer's back.
                 if (!upNextDismissedRef.current) onEnded?.();
               }}
-              onError={() => {
-                // Direct local files fast-path around FFmpeg; if the webview rejects the file on
-                // initial load, fall back once to forced FFmpeg remux before triggering failover.
-                if (handleLocalMediaError()) return;
-                // hls.js and Shaka report their own errors. A plain <video> (a file, or HLS played
-                // natively) has no one else to notice: without this it sat silent until a 20 s timeout.
-                if (cur && cur.kind !== "embed" && !hlsRef.current && !shakaRef.current) failover("unsupported or unreachable stream");
+              onError={(e) => {
+                onVideoError(e.currentTarget);
               }}
             />
             <canvas
