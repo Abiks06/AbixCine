@@ -176,11 +176,18 @@ export function selectMissingEpisodes(
     items: DownloadedEntry[];
     jobs: DownloadJob[];
     airedCount?: number;
+    airedCountAuthoritative?: boolean;
     seriesStatus?: string;
   },
 ): Episode[] {
   return episodes.filter((ep) => {
-    if (isUnairedEpisode(ep, { airedCount: opts.airedCount, seriesStatus: opts.seriesStatus })) {
+    if (
+      isUnairedEpisode(ep, {
+        airedCount: opts.airedCount,
+        airedCountAuthoritative: opts.airedCountAuthoritative,
+        seriesStatus: opts.seriesStatus,
+      })
+    ) {
       return false;
     }
     if (hasDownloadedEpisode(opts.canonicalKey, opts.season, ep.number, opts.audio, opts.items)) {
@@ -670,6 +677,7 @@ export async function queueSeasonDownloads(
   preferredQuality?: number,
   preferredFormat?: DownloadFormat,
   qualityPolicy?: DownloadQualityPolicy,
+  airedCountAuthoritative?: boolean,
 ): Promise<void> {
   if (!isTauri()) {
     toast("Offline downloads work in the AbixCine desktop app.", { icon: "info" });
@@ -689,9 +697,10 @@ export async function queueSeasonDownloads(
           items,
           jobs,
           airedCount,
+          airedCountAuthoritative,
           seriesStatus: detail.status,
         })
-      : episodes.filter((ep) => !isUnairedEpisode(ep, { airedCount, seriesStatus: detail.status }));
+      : episodes.filter((ep) => !isUnairedEpisode(ep, { airedCount, airedCountAuthoritative, seriesStatus: detail.status }));
 
   if (!missing.length) {
     toast(`Season ${season} is already saved or queued`, { icon: "check" });

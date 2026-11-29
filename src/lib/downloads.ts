@@ -1763,11 +1763,17 @@ export function computeSeasonDownloadProgress(
     items: DownloadedEntry[];
     jobs: DownloadJob[];
     airedCount?: number;
+    airedCountAuthoritative?: boolean;
     seriesStatus?: string;
   },
 ): SeasonDownloadProgress {
   const aired = episodes.filter(
-    (ep) => !isUnairedEpisode(ep, { airedCount: opts.airedCount, seriesStatus: opts.seriesStatus }),
+    (ep) =>
+      !isUnairedEpisode(ep, {
+        airedCount: opts.airedCount,
+        airedCountAuthoritative: opts.airedCountAuthoritative,
+        seriesStatus: opts.seriesStatus,
+      }),
   );
   const total = aired.length;
   let completed = 0;

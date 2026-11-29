@@ -174,16 +174,68 @@ export function isTheatricalOnly(
   return premiere.slice(0, 10) > cutoff;
 }
 
+/** Whether a `nextAiring` entry is still in the future (honoring `dateOnly` calendar day semantics). */
+export function isNextAiringInFuture(
+  nextAiring?: Pick<NonNullable<Media["nextAiring"]>, "at" | "dateOnly"> | null,
+  now = new Date(),
+): boolean {
+  if (!nextAiring) return false;
+  const atMs = nextAiring.at > 1e11 ? nextAiring.at : nextAiring.at * 1000;
+  if (nextAiring.dateOnly) {
+    return isFutureIsoDate(todayIso(new Date(atMs)), now);
+  }
+  return atMs > now.getTime();
+}
+
+function nextAiringMatchesSeason(
+  nextAiring?: Pick<NonNullable<Media["nextAiring"]>, "season"> | null,
+  seasonNumber?: number | null,
+): boolean {
+  return Boolean(nextAiring) && (nextAiring!.season == null || seasonNumber == null || nextAiring!.season === seasonNumber);
+}
+
+/**
+ * Compute how many episodes of a season/title have aired so far, promoting `episodeCount`
+ * when a live `nextAiring` or `nextEpisode` timestamp/date has already passed.
+ */
+export function effectiveAiredCount(
+  detail: Pick<MediaDetail, "episodeCount" | "nextAiring" | "nextEpisode"> | null | undefined,
+  targetSeason?: Pick<CanonicalSeason, "number" | "episodeCount" | "plannedEpisodeCount"> | null,
+  now = new Date(),
+): number {
+  let maxEps = targetSeason?.episodeCount ?? detail?.episodeCount ?? 0;
+  if (
+    detail?.nextAiring &&
+    nextAiringMatchesSeason(detail.nextAiring, targetSeason?.number) &&
+    !isNextAiringInFuture(detail.nextAiring, now)
+  ) {
+    maxEps = Math.max(maxEps, detail.nextAiring.episode);
+  }
+  if (
+    detail?.nextEpisode &&
+    (targetSeason == null || detail.nextEpisode.season === targetSeason.number) &&
+    detail.nextEpisode.airDate &&
+    !isFutureIsoDate(detail.nextEpisode.airDate, now)
+  ) {
+    maxEps = Math.max(maxEps, detail.nextEpisode.episode);
+  }
+  if (targetSeason?.plannedEpisodeCount && targetSeason.plannedEpisodeCount > 0) {
+    maxEps = Math.min(maxEps, targetSeason.plannedEpisodeCount);
+  }
+  return maxEps;
+}
+
 /** Whether a specific episode has not aired yet (future air date or past the aired episode count). */
 export function isUnairedEpisode(
   ep?: Pick<Episode, "airDate" | "number"> | null,
-  opts?: { airedCount?: number; seriesStatus?: string; now?: Date },
+  opts?: { airedCount?: number; airedCountAuthoritative?: boolean; seriesStatus?: string; now?: Date },
 ): boolean {
   if (!ep) return false;
-  if (isFutureIsoDate(ep.airDate, opts?.now)) return true;
-  if (typeof opts?.airedCount === "number" && opts.airedCount >= 0 && ep.number > opts.airedCount) {
-    return true;
+  if (typeof opts?.airedCount === "number" && opts.airedCount >= 0) {
+    if (ep.number > opts.airedCount) return true;
+    if (opts.airedCountAuthoritative) return false;
   }
+  if (isFutureIsoDate(ep.airDate, opts?.now)) return true;
   return false;
 }
 
@@ -520,7 +572,13 @@ export function reconcileAnimeSeasons(
       };
       prevSeason.cours = [...(prevSeason.cours ?? []), cour];
       prevSeason.episodeCount = endEpisode;
-      if (node.status === "RELEASING") prevSeason.status = "airing";
+      prevSeason.airedCountVerified = true;
+      if (node.status === "RELEASING") {
+        prevSeason.status = "airing";
+        if (typeof node.episodes === "number" && node.episodes > epCount) {
+          prevSeason.plannedEpisodeCount = startEpisode - 1 + node.episodes;
+        }
+      }
     } else {
       const seasonNumber = seasons.length + 1;
       const cour: SeasonCour = {
@@ -537,8 +595,12 @@ export function reconcileAnimeSeasons(
         number: seasonNumber,
         name: `Season ${seasonNumber}`,
         episodeCount: epCount,
+        ...(node.status === "RELEASING" && typeof node.episodes === "number" && node.episodes > epCount
+          ? { plannedEpisodeCount: node.episodes }
+          : {}),
         year,
         status: node.status === "RELEASING" ? "airing" : "aired",
+        airedCountVerified: true,
         key: `anilist:${node.id}`,
         anilistId: node.id,
         malId: nodeMalId,
@@ -867,25 +929,33 @@ export function checkEpisodeAvailability(
       }
     }
 
-    const maxEps = targetSeason?.episodeCount ?? detail.episodeCount ?? 0;
-    const nextAiringUnaired =
-      detail.nextAiring && detail.nextAiring.at > now.getTime() && effectiveEp >= detail.nextAiring.episode;
+    const maxEps = effectiveAiredCount(detail, targetSeason, now);
+    const nextAiringUnaired = Boolean(
+      detail.nextAiring &&
+        nextAiringMatchesSeason(detail.nextAiring, targetSeason?.number) &&
+        isNextAiringInFuture(detail.nextAiring, now) &&
+        effectiveEp >= detail.nextAiring.episode,
+    );
     if ((maxEps > 0 && effectiveEp > maxEps) || nextAiringUnaired) {
       if (
         detail.nextEpisode &&
         (targetSeason == null || detail.nextEpisode.season === targetSeason.number) &&
-        detail.nextEpisode.episode === effectiveEp
+        detail.nextEpisode.episode === effectiveEp &&
+        (!detail.nextEpisode.airDate || isFutureIsoDate(detail.nextEpisode.airDate, now))
       ) {
         return { playable: false, reason: "unaired_episode", airDate: detail.nextEpisode.airDate };
       }
-      if (detail.nextAiring && effectiveEp >= detail.nextAiring.episode) {
+      if (
+        detail.nextAiring &&
+        nextAiringMatchesSeason(detail.nextAiring, targetSeason?.number) &&
+        isNextAiringInFuture(detail.nextAiring, now) &&
+        effectiveEp >= detail.nextAiring.episode
+      ) {
+        const atMs = detail.nextAiring.at > 1e11 ? detail.nextAiring.at : detail.nextAiring.at * 1000;
         return {
           playable: false,
           reason: "unaired_episode",
-          airDate:
-            effectiveEp === detail.nextAiring.episode
-              ? new Date(detail.nextAiring.at).toISOString()
-              : undefined,
+          airDate: effectiveEp === detail.nextAiring.episode ? new Date(atMs).toISOString() : undefined,
         };
       }
       if (targetSeason?.plannedEpisodeCount && effectiveEp <= targetSeason.plannedEpisodeCount) {
@@ -909,6 +979,7 @@ export function resolvePlaybackRequest(
   requestedEpisode?: number | null,
   audio?: "sub" | "dub",
   now = new Date(),
+  opts?: { allowUnaired?: boolean },
 ): PlaybackRequest | null {
   if (!detail) return null;
 
@@ -933,7 +1004,15 @@ export function resolvePlaybackRequest(
       }
     }
   }
-  const targetEpisode = clampEpisode(targetSeason, effectiveRequestedEp, detail.episodeCount);
+  const liveMaxEps = effectiveAiredCount(detail, targetSeason, now);
+  const targetEpisode =
+    opts?.allowUnaired && effectiveRequestedEp != null && Number.isFinite(effectiveRequestedEp) && effectiveRequestedEp >= 1
+      ? Math.floor(effectiveRequestedEp)
+      : clampEpisode(
+          liveMaxEps > 0 ? { episodeCount: liveMaxEps } : targetSeason,
+          effectiveRequestedEp,
+          detail.episodeCount,
+        );
 
   // If a series/anime has no aired episodes yet, return null so the caller renders a safe empty state.
   if (!targetSeason && !targetEpisode) {
@@ -953,9 +1032,10 @@ export function resolvePlaybackRequest(
   }
 
   // Check if the target season has cour mappings (AniList multi-season or multi-cour).
+  const lastCour = targetSeason?.cours?.at(-1);
   const cour =
     targetSeason?.cours?.find((c) => epNum >= c.startEpisode && epNum <= c.endEpisode) ??
-    targetSeason?.cours?.[0];
+    (lastCour && epNum > lastCour.endEpisode ? lastCour : targetSeason?.cours?.[0]);
 
   if (cour) {
     const courEpisode = Math.max(1, epNum - cour.startEpisode + 1);
@@ -1054,9 +1134,15 @@ export function resolveNextEpisode(
   );
   if (allSeasons.length > 0 && currentSeason != null) {
     const cur = allSeasons.find((s) => s.number === currentSeason);
-    if (cur && currentEpisode < cur.episodeCount) {
+    const curMaxEps = cur ? effectiveAiredCount(detail, cur, now) : 0;
+    if (cur && currentEpisode < curMaxEps) {
       const nextEp = currentEpisode + 1;
-      if (detail.nextAiring && detail.nextAiring.at > now.getTime() && nextEp >= detail.nextAiring.episode) {
+      if (
+        detail.nextAiring &&
+        nextAiringMatchesSeason(detail.nextAiring, currentSeason) &&
+        isNextAiringInFuture(detail.nextAiring, now) &&
+        nextEp >= detail.nextAiring.episode
+      ) {
         return null;
       }
       if (
@@ -1098,9 +1184,15 @@ export function resolveNextEpisode(
     return null;
   }
 
-  if (detail.episodeCount && currentEpisode < detail.episodeCount) {
+  const standaloneMaxEps = effectiveAiredCount(detail, undefined, now);
+  if (standaloneMaxEps > 0 && currentEpisode < standaloneMaxEps) {
     const nextEp = currentEpisode + 1;
-    if (detail.nextAiring && detail.nextAiring.at > now.getTime() && nextEp >= detail.nextAiring.episode) {
+    if (
+      detail.nextAiring &&
+      nextAiringMatchesSeason(detail.nextAiring, currentSeason) &&
+      isNextAiringInFuture(detail.nextAiring, now) &&
+      nextEp >= detail.nextAiring.episode
+    ) {
       return null;
     }
     if (

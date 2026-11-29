@@ -29,11 +29,12 @@ export interface PlayerMedia {
 
 /** What the player needs to show the episode list and move between episodes. */
 export interface EpisodeNav {
-  seasons?: { number: number; name: string; episodeCount: number }[];
+  seasons?: { number: number; name: string; episodeCount: number; airedCountVerified?: boolean }[];
   season?: number;
   episode: number;
   /** Absolute episode count for anime (no seasons). */
   count?: number;
+  airedCountVerified?: boolean;
   loadSeason?: (season: number) => Promise<Episode[]>;
   /** Anime: titles/stills for the whole run (merged into the numbered list). */
   loadAll?: () => Promise<Episode[]>;

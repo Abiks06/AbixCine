@@ -1,7 +1,7 @@
 import { whenAnimeMappingsHydrated } from "./animeMapping";
 import { cached, peekCache } from "./cache";
 import { api, getAuth, isWakingError, whenServerAwake } from "./account";
-import { isFutureIsoDate, normalizeEpisodes, normalizeTmdbSeasons, tmdbReleaseWindows, todayIso, type RawTmdbSeason } from "./normalizer";
+import { isFutureIsoDate, isNextAiringInFuture, normalizeEpisodes, normalizeTmdbSeasons, tmdbReleaseWindows, todayIso, type RawTmdbSeason } from "./normalizer";
 import { getSettings } from "./settings";
 import type { Episode, Media, MediaDetail, PersonCredit, PersonDetail } from "./types";
 
@@ -249,120 +249,129 @@ export async function tmdbDetail(key: string): Promise<MediaDetail> {
   const [, kind, id] = key.split(":") as [string, "movie" | "tv", string];
   if ((kind !== "movie" && kind !== "tv") || !id) throw new Error(`Invalid TMDB key: ${key}`);
 
-  return cached(`tmdb:detail:v6:${kind}:${id}`, 3 * HOUR, async () => {
-    const extra = kind === "movie" ? "release_dates" : "content_ratings";
-    const r = await get<TmdbDetailPayload>(`/${kind}/${id}`, {
-      append_to_response: `videos,credits,recommendations,similar,images,external_ids,${extra}`,
-      include_image_language: "en,null",
-    });
-    const base = toMedia({ ...r, media_type: kind, genre_ids: r.genres?.map((g) => g.id) }, kind);
-    if (!base) throw new Error(`Invalid TMDB ${kind} payload for ${id}`);
-    const trailer =
-      r.videos?.results?.find((v) => v.site === "YouTube" && v.type === "Trailer" && v.official) ??
-      r.videos?.results?.find((v) => v.site === "YouTube" && v.type === "Trailer");
-    const reg = region();
-    const cert =
-      kind === "movie"
-        ? (["" + reg, "US"].map((c) => r.release_dates?.results?.find((x) => x.iso_3166_1 === c)?.release_dates?.find((d) => d.certification)?.certification).find(Boolean))
-        : ([reg, "US"].map((c) => r.content_ratings?.results?.find((x) => x.iso_3166_1 === c)?.rating).find(Boolean));
-    // Crew: one line per person, jobs merged ("Director, Writer"), ordered by importance.
-    const crewMap = new Map<string, { id?: number; name: string; job: string; photo?: string; rank: number }>();
-    const people = [
-      ...(r.created_by ?? []).map((c) => ({ ...c, job: "Creator" })),
-      ...(r.credits?.crew ?? []),
-    ];
-    for (const c of people) {
-      if (!c.name || !c.job) continue;
-      const rank = CREW_JOBS.indexOf(c.job);
-      if (rank < 0) continue;
-      const cur = crewMap.get(c.name);
-      if (cur) {
-        if (!cur.job.split(", ").includes(c.job)) cur.job += `, ${c.job}`;
-        cur.rank = Math.min(cur.rank, rank);
-        if (cur.id == null && c.id != null) cur.id = c.id;
-      } else crewMap.set(c.name, { id: c.id, name: c.name, job: c.job, photo: img(c.profile_path, "w185"), rank });
-    }
-    const ep = (e?: TmdbEpisodeSummaryRaw) =>
-      e && e.season_number != null && e.episode_number != null
-        ? { season: e.season_number, episode: e.episode_number, name: e.name ?? "", airDate: e.air_date }
-        : undefined;
-    const related = list(r.recommendations?.results ?? [], kind);
-    // Splitting seasons into cours reads the anime index: wait for it (briefly) so an early visit
-    // doesn't cache an unsplit season for three hours.
-    if (kind === "tv") await whenAnimeMappingsHydrated();
-    const lastEpisode = ep(r.last_episode_to_air);
-    const nextEpisode = ep(r.next_episode_to_air);
-    const nextAirMs = nextEpisode?.airDate ? new Date(`${nextEpisode.airDate}T12:00:00`).getTime() : NaN;
-    const synthesizedNextAiring =
-      nextEpisode && Number.isFinite(nextAirMs)
-        ? {
-            episode: nextEpisode.episode,
-            season: nextEpisode.season,
-            at: nextAirMs,
-            dateOnly: true as const,
-            ...(nextEpisode.name ? { title: nextEpisode.name } : {}),
-          }
-        : undefined;
-    const normalizedSeasons =
-      kind === "tv"
-        ? normalizeTmdbSeasons(r.seasons, base.key, Number(id), {
-            lastEpisode,
-            nextEpisode,
-            status: r.status,
-          })
-        : undefined;
+  return cached(
+    `tmdb:detail:v6:${kind}:${id}`,
+    3 * HOUR,
+    async () => {
+      const extra = kind === "movie" ? "release_dates" : "content_ratings";
+      const r = await get<TmdbDetailPayload>(`/${kind}/${id}`, {
+        append_to_response: `videos,credits,recommendations,similar,images,external_ids,${extra}`,
+        include_image_language: "en,null",
+      });
+      const base = toMedia({ ...r, media_type: kind, genre_ids: r.genres?.map((g) => g.id) }, kind);
+      if (!base) throw new Error(`Invalid TMDB ${kind} payload for ${id}`);
+      const trailer =
+        r.videos?.results?.find((v) => v.site === "YouTube" && v.type === "Trailer" && v.official) ??
+        r.videos?.results?.find((v) => v.site === "YouTube" && v.type === "Trailer");
+      const reg = region();
+      const cert =
+        kind === "movie"
+          ? (["" + reg, "US"].map((c) => r.release_dates?.results?.find((x) => x.iso_3166_1 === c)?.release_dates?.find((d) => d.certification)?.certification).find(Boolean))
+          : ([reg, "US"].map((c) => r.content_ratings?.results?.find((x) => x.iso_3166_1 === c)?.rating).find(Boolean));
+      // Crew: one line per person, jobs merged ("Director, Writer"), ordered by importance.
+      const crewMap = new Map<string, { id?: number; name: string; job: string; photo?: string; rank: number }>();
+      const people = [
+        ...(r.created_by ?? []).map((c) => ({ ...c, job: "Creator" })),
+        ...(r.credits?.crew ?? []),
+      ];
+      for (const c of people) {
+        if (!c.name || !c.job) continue;
+        const rank = CREW_JOBS.indexOf(c.job);
+        if (rank < 0) continue;
+        const cur = crewMap.get(c.name);
+        if (cur) {
+          if (!cur.job.split(", ").includes(c.job)) cur.job += `, ${c.job}`;
+          cur.rank = Math.min(cur.rank, rank);
+          if (cur.id == null && c.id != null) cur.id = c.id;
+        } else crewMap.set(c.name, { id: c.id, name: c.name, job: c.job, photo: img(c.profile_path, "w185"), rank });
+      }
+      const ep = (e?: TmdbEpisodeSummaryRaw) =>
+        e && e.season_number != null && e.episode_number != null
+          ? { season: e.season_number, episode: e.episode_number, name: e.name ?? "", airDate: e.air_date }
+          : undefined;
+      const related = list(r.recommendations?.results ?? [], kind);
+      // Splitting seasons into cours reads the anime index: wait for it (briefly) so an early visit
+      // doesn't cache an unsplit season for three hours.
+      if (kind === "tv") await whenAnimeMappingsHydrated();
+      const lastEpisode = ep(r.last_episode_to_air);
+      const nextEpisode = ep(r.next_episode_to_air);
+      const nextAirMs = nextEpisode?.airDate ? new Date(`${nextEpisode.airDate}T12:00:00`).getTime() : NaN;
+      const synthesizedNextAiring =
+        nextEpisode && Number.isFinite(nextAirMs)
+          ? {
+              episode: nextEpisode.episode,
+              season: nextEpisode.season,
+              at: nextAirMs,
+              dateOnly: true as const,
+              ...(nextEpisode.name ? { title: nextEpisode.name } : {}),
+            }
+          : undefined;
+      const normalizedSeasons =
+        kind === "tv"
+          ? normalizeTmdbSeasons(r.seasons, base.key, Number(id), {
+              lastEpisode,
+              nextEpisode,
+              status: r.status,
+            })
+          : undefined;
 
-    return {
-      ...base,
-      backdrop: img(r.backdrop_path, "original") ?? base.backdrop,
-      logo: img((r.images?.logos?.find((l) => l.iso_639_1 === "en") ?? r.images?.logos?.[0])?.file_path, "w500"),
-      // TMDB reports an unknown runtime as 0, which would read as "0m" and pass every "fits tonight" filter.
-      runtime: [r.runtime, r.episode_run_time?.[0], r.last_episode_to_air?.runtime].find((n) => typeof n === "number" && n > 0),
-      tagline: r.tagline || undefined,
-      status: r.status,
-      seasons: normalizedSeasons?.seasons.length ? normalizedSeasons.seasons : undefined,
-      specials: normalizedSeasons?.specials.length ? normalizedSeasons.specials : undefined,
-      upcomingSeasons: normalizedSeasons?.upcomingSeasons.length ? normalizedSeasons.upcomingSeasons : undefined,
-      canonicalKey: normalizedSeasons?.canonicalKey ?? base.key,
-      initialSeason: normalizedSeasons?.initialSeason,
-      trailerYouTubeId: trailer?.key,
-      cast: (r.credits?.cast ?? [])
-        .slice(0, 24)
-        .filter((c): c is typeof c & { name: string } => Boolean(c.name))
-        .map((c) => ({
-          ...(c.id != null ? { id: c.id } : {}),
-          source: "tmdb" as const,
-          name: c.name,
-          character: c.character,
-          photo: img(c.profile_path, "w185"),
-        })),
-      crew: [...crewMap.values()]
-        .sort((a, b) => a.rank - b.rank)
-        .slice(0, 12)
-        .map(({ rank: _r, ...c }) => ({ ...c, source: "tmdb" as const })),
-      related: (related.length ? related : list(r.similar?.results ?? [], kind)).slice(0, 18),
-      releaseDate: r.release_date || r.first_air_date || undefined,
-      ...(kind === "movie" ? releaseWindowFields(r.release_dates?.results) : {}),
-      endDate: kind === "tv" && (r.status === "Ended" || r.status === "Canceled") ? r.last_air_date : undefined,
-      budget: r.budget || undefined,
-      revenue: r.revenue || undefined,
-      originalLanguage: r.original_language,
-      certification: cert || undefined,
-      companies: (r.production_companies ?? []).slice(0, 4).map((c) => c.name).filter((n): n is string => Boolean(n)),
-      networks: (r.networks ?? []).slice(0, 3).map((n) => n.name).filter((n): n is string => Boolean(n)),
-      countries: (r.production_countries ?? []).map((c) => c.name).filter((n): n is string => Boolean(n)),
-      imdbId: r.imdb_id ?? r.external_ids?.imdb_id ?? undefined,
-      homepage: r.homepage || undefined,
-      voteCount: r.vote_count,
-      collection: r.belongs_to_collection?.name,
-      collectionId: r.belongs_to_collection?.id,
-      lastEpisode,
-      nextEpisode,
-      ...(synthesizedNextAiring ? { nextAiring: synthesizedNextAiring } : {}),
-      totalEpisodes: r.number_of_episodes,
-      fetchedAt: Date.now(),
-    };
-  });
+      return {
+        ...base,
+        backdrop: img(r.backdrop_path, "original") ?? base.backdrop,
+        logo: img((r.images?.logos?.find((l) => l.iso_639_1 === "en") ?? r.images?.logos?.[0])?.file_path, "w500"),
+        // TMDB reports an unknown runtime as 0, which would read as "0m" and pass every "fits tonight" filter.
+        runtime: [r.runtime, r.episode_run_time?.[0], r.last_episode_to_air?.runtime].find((n) => typeof n === "number" && n > 0),
+        tagline: r.tagline || undefined,
+        status: r.status,
+        seasons: normalizedSeasons?.seasons.length ? normalizedSeasons.seasons : undefined,
+        specials: normalizedSeasons?.specials.length ? normalizedSeasons.specials : undefined,
+        upcomingSeasons: normalizedSeasons?.upcomingSeasons.length ? normalizedSeasons.upcomingSeasons : undefined,
+        canonicalKey: normalizedSeasons?.canonicalKey ?? base.key,
+        initialSeason: normalizedSeasons?.initialSeason,
+        trailerYouTubeId: trailer?.key,
+        cast: (r.credits?.cast ?? [])
+          .slice(0, 24)
+          .filter((c): c is typeof c & { name: string } => Boolean(c.name))
+          .map((c) => ({
+            ...(c.id != null ? { id: c.id } : {}),
+            source: "tmdb" as const,
+            name: c.name,
+            character: c.character,
+            photo: img(c.profile_path, "w185"),
+          })),
+        crew: [...crewMap.values()]
+          .sort((a, b) => a.rank - b.rank)
+          .slice(0, 12)
+          .map(({ rank: _r, ...c }) => ({ ...c, source: "tmdb" as const })),
+        related: (related.length ? related : list(r.similar?.results ?? [], kind)).slice(0, 18),
+        releaseDate: r.release_date || r.first_air_date || undefined,
+        ...(kind === "movie" ? releaseWindowFields(r.release_dates?.results) : {}),
+        endDate: kind === "tv" && (r.status === "Ended" || r.status === "Canceled") ? r.last_air_date : undefined,
+        budget: r.budget || undefined,
+        revenue: r.revenue || undefined,
+        originalLanguage: r.original_language,
+        certification: cert || undefined,
+        companies: (r.production_companies ?? []).slice(0, 4).map((c) => c.name).filter((n): n is string => Boolean(n)),
+        networks: (r.networks ?? []).slice(0, 3).map((n) => n.name).filter((n): n is string => Boolean(n)),
+        countries: (r.production_countries ?? []).map((c) => c.name).filter((n): n is string => Boolean(n)),
+        imdbId: r.imdb_id ?? r.external_ids?.imdb_id ?? undefined,
+        homepage: r.homepage || undefined,
+        voteCount: r.vote_count,
+        collection: r.belongs_to_collection?.name,
+        collectionId: r.belongs_to_collection?.id,
+        lastEpisode,
+        nextEpisode,
+        ...(synthesizedNextAiring ? { nextAiring: synthesizedNextAiring } : {}),
+        totalEpisodes: r.number_of_episodes,
+        fetchedAt: Date.now(),
+      };
+    },
+    (det, cachedAt) => {
+      const now = Date.now();
+      if (now - cachedAt < 5 * 60_000) return false;
+      return Boolean(det.nextAiring && !isNextAiringInFuture(det.nextAiring, new Date(now)));
+    },
+  );
 }
 
 function releaseWindowFields(results: Parameters<typeof tmdbReleaseWindows>[0]) {

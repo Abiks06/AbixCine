@@ -80,6 +80,8 @@ export interface CanonicalSeason {
   year?: number;
   airDate?: string;
   status?: "aired" | "airing" | "upcoming" | "special";
+  /** True when `episodeCount` comes from a live airing authority (e.g. AniList) and should not be overridden by delayed per-episode broadcast dates. */
+  airedCountVerified?: boolean;
   /** Primary catalog key for this season (e.g. "anilist:154587" or "tmdb:tv:1399"). */
   key?: string;
   anilistId?: number;

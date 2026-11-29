@@ -200,11 +200,17 @@ export function seedCache<T>(key: string, value: T, at = Date.now()): void {
   writeEntry(key, value, at);
 }
 
-export async function cached<T>(key: string, ttlMs: number, fetcher: () => Promise<T>): Promise<T> {
+export async function cached<T>(
+  key: string,
+  ttlMs: number,
+  fetcher: () => Promise<T>,
+  isStale?: (value: T, cachedAt: number) => boolean,
+): Promise<T> {
   if (!ready && !mem.has(key)) await cacheReady();
   const now = Date.now();
   const hit = readEntry(key);
-  const fresh = hit && now - hit.at < ttlMs;
+  const staleByRule = Boolean(hit && isStale?.(hit.value as T, hit.at));
+  const fresh = hit && now - hit.at < ttlMs && !staleByRule;
   if (fresh) return hit.value as T;
 
   const run = () => {
@@ -243,10 +249,11 @@ export async function cached<T>(key: string, ttlMs: number, fetcher: () => Promi
     const bg = run();
     bg.catch(() => {});
     let timer = 0;
+    const waitMs = staleByRule ? 2000 : STALE_WAIT_MS;
     return Promise.race([
       bg,
       new Promise<T>((resolve) => {
-        timer = setTimeout(() => resolve(staleValue), STALE_WAIT_MS) as unknown as number;
+        timer = setTimeout(() => resolve(staleValue), waitMs) as unknown as number;
       }),
     ])
       .catch(() => staleValue)

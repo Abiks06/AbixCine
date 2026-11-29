@@ -2,6 +2,7 @@ import { whenAnimeMappingsHydrated } from "./animeMapping";
 import { cached, cacheReady, peekCache, seedCache } from "./cache";
 import { stripHtml } from "./format";
 import {
+  isNextAiringInFuture,
   isUnreleasedMedia,
   normalizeEpisodes,
   reconcileAnimeSeasons,
@@ -63,6 +64,17 @@ interface AniZipEpisode {
   runtime?: number;
   length?: number;
   airDate?: string;
+  airdate?: string;
+  airDateUtc?: string;
+}
+
+/** Pick the earliest valid `YYYY-MM-DD` date across multiple catalog date fields (e.g. AniDB vs delayed TVDB). */
+export function pickEarliestIsoDate(...dates: (string | null | undefined)[]): string | undefined {
+  const valid = dates
+    .map((d) => (typeof d === "string" ? d.trim().slice(0, 10) : ""))
+    .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+    .sort();
+  return valid[0];
 }
 
 async function gql<T = unknown>(query: string, variables: Record<string, unknown> = {}): Promise<T> {
@@ -309,6 +321,7 @@ const relQuery = (depth: number) => {
 
 const FRANCHISE_CACHE_PREFIX = "anilist:franchise:v3:";
 const STREAMING_EPS_CACHE_PREFIX = "anilist:streaming-eps:v1:";
+const AIRING_REFRESH_COOLDOWN_MS = 2 * 60_000;
 
 /**
  * Fetch raw franchise nodes for an AniList entry and seed the cache for every discovered
@@ -319,45 +332,51 @@ export async function animeFranchiseNodes(key: string): Promise<RawAnilistNode[]
   if (!start || !Number.isFinite(start)) return [];
 
   await cacheReady();
-  const cachedHit = peekCache<RawAnilistNode[]>(`${FRANCHISE_CACHE_PREFIX}${start}`, 24 * HOUR);
-  if (cachedHit) return cachedHit;
-
-  return cached(`${FRANCHISE_CACHE_PREFIX}${start}`, 24 * HOUR, async () => {
-    const ids = new Set<number>([start]);
-    let frontier = [start];
-    for (let round = 0; round < 6 && frontier.length; round++) {
-      const d = await gql<{ Page?: { media?: AnilistRelationNode[] } }>(
-        `query($ids:[Int]){ Page(perPage:50){ media(id_in:$ids,type:ANIME){ id format ${relQuery(4)} } } }`,
-        { ids: frontier },
-      );
-      const next: number[] = [];
-      const walk = (node: AnilistRelationNode) => {
-        for (const e of node.relations?.edges ?? []) {
-          if (!e.relationType || !e.node || !isSeasonLink(e.relationType, e.node.format)) continue;
-          if (!ids.has(e.node.id)) {
-            ids.add(e.node.id);
-            next.push(e.node.id);
+  return cached(
+    `${FRANCHISE_CACHE_PREFIX}${start}`,
+    24 * HOUR,
+    async () => {
+      const ids = new Set<number>([start]);
+      let frontier = [start];
+      for (let round = 0; round < 6 && frontier.length; round++) {
+        const d = await gql<{ Page?: { media?: AnilistRelationNode[] } }>(
+          `query($ids:[Int]){ Page(perPage:50){ media(id_in:$ids,type:ANIME){ id format ${relQuery(4)} } } }`,
+          { ids: frontier },
+        );
+        const next: number[] = [];
+        const walk = (node: AnilistRelationNode) => {
+          for (const e of node.relations?.edges ?? []) {
+            if (!e.relationType || !e.node || !isSeasonLink(e.relationType, e.node.format)) continue;
+            if (!ids.has(e.node.id)) {
+              ids.add(e.node.id);
+              next.push(e.node.id);
+            }
+            walk(e.node);
           }
-          walk(e.node);
-        }
-      };
-      for (const m of d.Page?.media ?? []) walk(m);
-      frontier = next;
-      if (ids.size > 40) break;
-    }
-    const d = await gql<{ Page?: { media?: RawAnilistNode[] } }>(
-      `query($ids:[Int]){ Page(perPage:50){ media(id_in:$ids,type:ANIME){ id idMal format status episodes duration seasonYear startDate { year month day } title { romaji english native } synonyms nextAiringEpisode { episode airingAt } } } }`,
-      { ids: [...ids] },
-    );
-    const nodes: RawAnilistNode[] = (d.Page?.media ?? []).filter(
-      (m) => (m.format && SEASON_FORMATS.has(m.format)) || m.id === start,
-    );
-    const now = Date.now();
-    for (const m of nodes) {
-      seedCache(`${FRANCHISE_CACHE_PREFIX}${m.id}`, nodes, now);
-    }
-    return nodes;
-  });
+        };
+        for (const m of d.Page?.media ?? []) walk(m);
+        frontier = next;
+        if (ids.size > 40) break;
+      }
+      const d = await gql<{ Page?: { media?: RawAnilistNode[] } }>(
+        `query($ids:[Int]){ Page(perPage:50){ media(id_in:$ids,type:ANIME){ id idMal format status episodes duration seasonYear startDate { year month day } title { romaji english native } synonyms nextAiringEpisode { episode airingAt } } } }`,
+        { ids: [...ids] },
+      );
+      const nodes: RawAnilistNode[] = (d.Page?.media ?? []).filter(
+        (m) => (m.format && SEASON_FORMATS.has(m.format)) || m.id === start,
+      );
+      const now = Date.now();
+      for (const m of nodes) {
+        seedCache(`${FRANCHISE_CACHE_PREFIX}${m.id}`, nodes, now);
+      }
+      return nodes;
+    },
+    (nodes, cachedAt) => {
+      const now = Date.now();
+      if (now - cachedAt < AIRING_REFRESH_COOLDOWN_MS) return false;
+      return nodes.some((n) => typeof n.nextAiringEpisode?.airingAt === "number" && n.nextAiringEpisode.airingAt * 1000 <= now);
+    },
+  );
 }
 
 export interface AnilistAiringBatchNode {
@@ -430,9 +449,12 @@ export async function anilistDetail(key: string): Promise<MediaDetail> {
   const id = Number(key.split(":")[1]);
   if (!id || !Number.isFinite(id)) throw new Error(`Invalid AniList key: ${key}`);
 
-  return cached(`anilist:detail:v6:${id}`, 3 * HOUR, async () => {
-    const d = await gql<{ Media?: AnilistDetailItem }>(
-      `query($id:Int){ Media(id:$id,type:ANIME){ ${FIELDS} nextAiringEpisode { episode airingAt }
+  return cached(
+    `anilist:detail:v6:${id}`,
+    3 * HOUR,
+    async () => {
+      const d = await gql<{ Media?: AnilistDetailItem }>(
+        `query($id:Int){ Media(id:$id,type:ANIME){ ${FIELDS} nextAiringEpisode { episode airingAt }
         trailer { id site }
         source season seasonYear endDate { year month day } popularity
         streamingEpisodes { title thumbnail }
@@ -440,60 +462,66 @@ export async function anilistDetail(key: string): Promise<MediaDetail> {
         staff(perPage:12,sort:RELEVANCE){ edges { role node { id name { full } image { medium } } } }
         characters(perPage:16,sort:[ROLE,RELEVANCE]){ edges { role node { name { full } image { medium } } voiceActors(language:JAPANESE,sort:RELEVANCE){ id name { full } } } }
         recommendations(perPage:14,sort:RATING_DESC){ nodes { mediaRecommendation { ${FIELDS} } } } } }`,
-      { id },
-    );
-    const m = d.Media;
-    if (!m) throw new Error(`AniList entry ${id} not found`);
+        { id },
+      );
+      const m = d.Media;
+      if (!m) throw new Error(`AniList entry ${id} not found`);
 
-    if (Array.isArray(m.streamingEpisodes)) {
-      seedCache(`${STREAMING_EPS_CACHE_PREFIX}${id}`, m.streamingEpisodes);
-    }
+      if (Array.isArray(m.streamingEpisodes)) {
+        seedCache(`${STREAMING_EPS_CACHE_PREFIX}${id}`, m.streamingEpisodes);
+      }
 
-    const epCount = resolveAnilistEpisodeCount(m);
+      const epCount = resolveAnilistEpisodeCount(m);
 
-    return {
-      ...toMedia(m),
-      runtime: m.duration ?? undefined,
-      status: m.status ?? undefined,
-      episodeCount: epCount > 0 ? epCount : undefined,
-      nextAiring:
-        m.nextAiringEpisode && typeof m.nextAiringEpisode.airingAt === "number"
-          ? { episode: m.nextAiringEpisode.episode, at: m.nextAiringEpisode.airingAt * 1000 }
-          : undefined,
-      trailerYouTubeId: m.trailer?.site === "youtube" ? m.trailer.id : undefined,
-      cast: (m.characters?.edges ?? [])
-        .filter((e): e is typeof e & { node: { name: { full: string }; image?: { medium?: string | null } | null } } => Boolean(e?.node?.name?.full))
-        .map((e) => ({
-          ...(e.voiceActors?.[0]?.id != null ? { id: e.voiceActors[0].id } : {}),
-          source: "anilist" as const,
-          name: e.node.name.full,
-          character: e.role ? e.role[0] + e.role.slice(1).toLowerCase() : undefined,
-          photo: e.node.image?.medium ?? undefined,
-          actor: e.voiceActors?.[0]?.name?.full ?? undefined,
-        })),
-      crew: (m.staff?.edges ?? [])
-        .filter((e): e is typeof e & { node: { id?: number | null; name: { full: string }; image?: { medium?: string | null } | null }; role: string } => Boolean(e?.node?.name?.full && e.role && STAFF_ROLE.test(e.role)))
-        .map((e) => ({
-          ...(e.node.id != null ? { id: e.node.id } : {}),
-          source: "anilist" as const,
-          name: e.node.name.full,
-          job: e.role.replace(/\s*\(.*\)$/, ""),
-          photo: e.node.image?.medium ?? undefined,
-        })),
-      companies: (m.studios?.nodes ?? []).map((n) => n.name).filter((n): n is string => Boolean(n)),
-      endDate: isoDate(m.endDate),
-      source: m.source ? titleCase(m.source) : undefined,
-      seasonLabel: m.season && m.seasonYear ? `${titleCase(m.season)} ${m.seasonYear}` : undefined,
-      format: m.format ? (m.format.length <= 3 ? m.format : titleCase(m.format)) : undefined,
-      originalLanguage: "ja",
-      voteCount: m.popularity ?? undefined,
-      fetchedAt: Date.now(),
-      related: (m.recommendations?.nodes ?? [])
-        .map((n) => n.mediaRecommendation)
-        .filter((r): r is AnilistMediaItem => Boolean(r))
-        .map(toMedia),
-    };
-  });
+      return {
+        ...toMedia(m),
+        runtime: m.duration ?? undefined,
+        status: m.status ?? undefined,
+        episodeCount: epCount > 0 ? epCount : undefined,
+        nextAiring:
+          m.nextAiringEpisode && typeof m.nextAiringEpisode.airingAt === "number"
+            ? { episode: m.nextAiringEpisode.episode, at: m.nextAiringEpisode.airingAt * 1000 }
+            : undefined,
+        trailerYouTubeId: m.trailer?.site === "youtube" ? m.trailer.id : undefined,
+        cast: (m.characters?.edges ?? [])
+          .filter((e): e is typeof e & { node: { name: { full: string }; image?: { medium?: string | null } | null } } => Boolean(e?.node?.name?.full))
+          .map((e) => ({
+            ...(e.voiceActors?.[0]?.id != null ? { id: e.voiceActors[0].id } : {}),
+            source: "anilist" as const,
+            name: e.node.name.full,
+            character: e.role ? e.role[0] + e.role.slice(1).toLowerCase() : undefined,
+            photo: e.node.image?.medium ?? undefined,
+            actor: e.voiceActors?.[0]?.name?.full ?? undefined,
+          })),
+        crew: (m.staff?.edges ?? [])
+          .filter((e): e is typeof e & { node: { id?: number | null; name: { full: string }; image?: { medium?: string | null } | null }; role: string } => Boolean(e?.node?.name?.full && e.role && STAFF_ROLE.test(e.role)))
+          .map((e) => ({
+            ...(e.node.id != null ? { id: e.node.id } : {}),
+            source: "anilist" as const,
+            name: e.node.name.full,
+            job: e.role.replace(/\s*\(.*\)$/, ""),
+            photo: e.node.image?.medium ?? undefined,
+          })),
+        companies: (m.studios?.nodes ?? []).map((n) => n.name).filter((n): n is string => Boolean(n)),
+        endDate: isoDate(m.endDate),
+        source: m.source ? titleCase(m.source) : undefined,
+        seasonLabel: m.season && m.seasonYear ? `${titleCase(m.season)} ${m.seasonYear}` : undefined,
+        format: m.format ? (m.format.length <= 3 ? m.format : titleCase(m.format)) : undefined,
+        originalLanguage: "ja",
+        voteCount: m.popularity ?? undefined,
+        fetchedAt: Date.now(),
+        related: (m.recommendations?.nodes ?? [])
+          .map((n) => n.mediaRecommendation)
+          .filter((r): r is AnilistMediaItem => Boolean(r))
+          .map(toMedia),
+      };
+    },
+    (det, cachedAt) => {
+      const now = Date.now();
+      if (now - cachedAt < AIRING_REFRESH_COOLDOWN_MS) return false;
+      return Boolean(det.nextAiring && !isNextAiringInFuture(det.nextAiring, new Date(now)));
+    },
+  );
 }
 
 /**
@@ -503,7 +531,7 @@ export async function anilistDetail(key: string): Promise<MediaDetail> {
 export async function animeEpisodes(key: string, seasonNumber = 1, expectedCount?: number, defaultRuntime?: number): Promise<Episode[]> {
   const id = Number(key.split(":")[1]);
   if (!id || !Number.isFinite(id)) return [];
-  const rawList = await cached(`anilist:episodes:v2:${id}`, 12 * HOUR, async () => {
+  const rawList = await cached(`anilist:episodes:v3:${id}`, 12 * HOUR, async () => {
     const byNo = new Map<number, Episode>();
     try {
       const res = await fetch(`https://api.ani.zip/mappings?anilist_id=${id}`);
@@ -519,7 +547,7 @@ export async function animeEpisodes(key: string, seasonNumber = 1, expectedCount
             overview: e.overview || e.summary || undefined,
             still: e.image || undefined,
             runtime: e.runtime || e.length || undefined,
-            airDate: e.airDate || undefined,
+            airDate: pickEarliestIsoDate(e.airdate, e.airDate, e.airDateUtc),
           });
         }
       }

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { fetchAnilistAiringBatch, type AnilistAiringBatchNode } from "./anilist";
 import { fmtAirBadge, fmtCountdown, fmtEpCode, toAiringMs } from "./format";
-import { resolveAnilistEpisodeCount } from "./normalizer";
+import { isNextAiringInFuture, resolveAnilistEpisodeCount } from "./normalizer";
 import { getEpisodesMap, isDone, isOngoingMedia, type ProgressEntry } from "./progress";
 import { hasTmdb, tmdbDetail } from "./tmdb";
 import { isFilm, type Media } from "./types";
@@ -127,7 +127,7 @@ function isFresh(snap: AiringSnapshot | undefined, key: string, nowMs = Date.now
   if (!snap) return false;
   if (snap.nextAiring) {
     const atMs = toAiringMs(snap.nextAiring.at);
-    if (atMs <= nowMs) return nowMs - snap.checkedAt < NEAR_TTL_MS;
+    if (!isNextAiringInFuture(snap.nextAiring, new Date(nowMs))) return nowMs - snap.checkedAt < NEAR_TTL_MS;
     if (atMs - nowMs <= NEAR_AIR_MS) return nowMs - snap.checkedAt < NEAR_TTL_MS;
   }
   if (!snap.ongoing && /finished|ended|canceled|cancelled/i.test(snap.status ?? "")) {
@@ -199,11 +199,9 @@ export function getTrackingState(
     return !best || isCompareNewer(c, best) ? c : best;
   }, entry?.season != null || entry?.episode != null ? { season: entry.season, episode: entry.episode ?? 1 } : undefined);
 
-  const nextAirMs = nextAiring ? toAiringMs(nextAiring.at) : undefined;
   const nextJustAired = Boolean(
     nextAiring &&
-      nextAirMs != null &&
-      nextAirMs <= nowMs &&
+      !isNextAiringInFuture(nextAiring, new Date(nowMs)) &&
       (!maxWatchedCursor ||
         isCompareNewer({ season: nextAiring.season ?? maxWatchedCursor.season, episode: nextAiring.episode }, maxWatchedCursor) ||
         (nextAiring.episode === maxWatchedCursor.episode && !entry?.caughtUp && watchedCount === 0)),
@@ -369,7 +367,10 @@ export async function refreshTrackedAiring(items: Media[]): Promise<void> {
         try {
           const det = await tmdbDetail(m.key);
           const ongoing = /returning|production|airing/i.test(det.status ?? "") || Boolean(det.nextAiring);
-          const airedCount = det.lastEpisode?.episode ?? det.totalEpisodes;
+          const airedCount =
+            det.nextAiring && !isNextAiringInFuture(det.nextAiring)
+              ? Math.max(det.lastEpisode?.episode ?? 0, det.nextAiring.episode)
+              : (det.lastEpisode?.episode ?? det.totalEpisodes);
           store = {
             ...store,
             [m.key]: {

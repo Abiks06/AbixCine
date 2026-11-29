@@ -94,13 +94,22 @@ export function Watch() {
   const prelimEpisode = rawEpisode ?? (isSeries || isEpisodicAnime ? (savedEntry?.episode ?? 1) : undefined);
   const audio = audioParam ?? (isAnime ? audioFor(canonicalKey, [key, d?.key, ...courKeys]) : undefined);
   const requestedSeason = rawSeason ?? (rawEpisode == null ? savedEntry?.season : undefined);
+  const [forceCheck, setForceCheck] = useState(false);
+  useEffect(() => {
+    setForceCheck(false);
+  }, [key, rawSeason, rawEpisode]);
   const availability = useMemo(
     () => (detail.data ? checkEpisodeAvailability(detail.data, rawSeason, rawEpisode) : { playable: true as const }),
     [detail.data, rawSeason, rawEpisode],
   );
+  const allowOverride = !availability.playable && forceCheck && availability.reason === "unaired_episode";
+  const effectivePlayable = availability.playable || allowOverride;
   const resolvedReq = useMemo(
-    () => (d && availability.playable ? resolvePlaybackRequest(d, requestedSeason, prelimEpisode, audio) : null),
-    [d, availability.playable, requestedSeason, prelimEpisode, audio],
+    () =>
+      d && effectivePlayable
+        ? resolvePlaybackRequest(d, requestedSeason, prelimEpisode, audio, undefined, { allowUnaired: allowOverride })
+        : null,
+    [d, effectivePlayable, requestedSeason, prelimEpisode, audio, allowOverride],
   );
   const season = resolvedReq ? resolvedReq.season : prelimSeason;
   const episode = resolvedReq ? resolvedReq.episode : prelimEpisode;
@@ -315,6 +324,7 @@ export function Watch() {
       mediaKey: canonicalKey,
       aliasKeys: [key, d.key, ...courKeys].filter((k): k is string => Boolean(k)),
       nextAiring: d.nextAiring,
+      airedCountVerified: Boolean(activeSeasonObj?.airedCountVerified || d.key.startsWith("anilist:")),
     };
   }, [d, key, canonicalKey, courKeys, season, episode, next, goEp]);
 
@@ -384,7 +394,7 @@ export function Watch() {
     );
   }
 
-  if (detail.data && !availability.playable) {
+  if (detail.data && !effectivePlayable) {
     const airWhen = availability.airDate ? fmtDate(availability.airDate) : "";
     const reasonHeading =
       availability.reason === "unreleased_film"
@@ -428,6 +438,11 @@ export function Watch() {
               <p>{reasonBody}</p>
               <div className="acts">
                 <button className="btn play" onClick={openInfo} autoFocus><Icon name="info" size={16} /> Open title details</button>
+                {availability.reason === "unaired_episode" && (
+                  <button className="btn glass" onClick={() => setForceCheck(true)}>
+                    <Icon name="refresh" size={16} /> Check servers anyway
+                  </button>
+                )}
                 {latestAired && (
                   <button
                     className="btn glass"

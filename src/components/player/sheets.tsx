@@ -3,7 +3,7 @@
  * Split out of Player.tsx (PERF-06); behaviour is unchanged.
  */
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { isUnairedEpisode } from "../../lib/catalog";
+import { isNextAiringInFuture, isUnairedEpisode } from "../../lib/catalog";
 import { fmtAirBadge } from "../../lib/format";
 import { UP_NEXT_AT } from "../../lib/playerControls";
 import { getEpisodeProgress, getResumePosition, isEpisodeWatched, useProgressStore } from "../../lib/progress";
@@ -89,6 +89,7 @@ export const EpisodeSheet = memo(function EpisodeSheet({ nav, onPick }: { nav: E
   }, [validSeasons, nav.season]);
 
   const [season, setSeason] = useState(initialSeason);
+  const activeSeasonObj = useMemo(() => validSeasons.find((s) => s.number === season), [validSeasons, season]);
   const [eps, setEps] = useState<Episode[] | null>(null);
   const curRef = useRef<HTMLButtonElement>(null);
   const scrolledSeasonRef = useRef<number | undefined>(undefined);
@@ -162,7 +163,10 @@ export const EpisodeSheet = memo(function EpisodeSheet({ nav, onPick }: { nav: E
         {season != null && eps && list.length === 0 && <p className="ps-note">No episodes available for this season.</p>}
         {list.map((e, i) => {
           const isCur = e.number === safeNavEp && (season ?? undefined) === nav.season;
-          const unaired = isUnairedEpisode(e);
+          const unaired = isUnairedEpisode(e, {
+            airedCount: activeSeasonObj?.episodeCount ?? nav.count,
+            airedCountAuthoritative: Boolean(activeSeasonObj?.airedCountVerified ?? nav.airedCountVerified),
+          });
           const still = e.still ?? nav.fallbackStill;
           const epProg = nav.mediaKey ? getEpisodeProgress(nav.mediaKey, season, e.number, nav.aliasKeys) : undefined;
           const watched = nav.mediaKey ? isEpisodeWatched(nav.mediaKey, season, e.number, nav.aliasKeys) : false;
@@ -196,7 +200,10 @@ export const EpisodeSheet = memo(function EpisodeSheet({ nav, onPick }: { nav: E
             </button>
           );
         })}
-        {nav.nextAiring && (season == null || nav.nextAiring.season == null || nav.nextAiring.season === season) && (
+        {nav.nextAiring &&
+          isNextAiringInFuture(nav.nextAiring) &&
+          (season == null || nav.nextAiring.season == null || nav.nextAiring.season === season) &&
+          !fullList.some((e) => e.number === nav.nextAiring!.episode) && (
           <div className="ep-row unaired ep-airing-row" aria-disabled="true">
             <span className="ep-th">
               <b>{nav.nextAiring.episode}</b>

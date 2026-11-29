@@ -1,10 +1,12 @@
-import { anilistDetail, animeEpisodes, animeFranchiseNodes } from "./anilist";
+import { anilistDetail, animeEpisodes, animeFranchiseNodes, fetchAnilistAiringBatch } from "./anilist";
 import { findOfflineDetail, findOfflineSeasonEpisodes } from "./downloads";
 import {
   checkEpisodeAvailability,
   clampEpisode,
   clampSeason,
+  effectiveAiredCount,
   isFutureIsoDate,
+  isNextAiringInFuture,
   isTheatricalOnly,
   isUnairedEpisode,
   isUnreleasedMedia,
@@ -12,6 +14,7 @@ import {
   normalizeTmdbSeasons,
   parseSeasonEpisodeParams,
   reconcileAnimeSeasons,
+  resolveAnilistEpisodeCount,
   resolveNextEpisode,
   resolvePlaybackRequest,
   stitchCourEpisodes,
@@ -21,14 +24,16 @@ import {
   type RawAnilistNode,
 } from "./normalizer";
 import { tmdbDetail, tmdbSeason } from "./tmdb";
-import type { CanonicalSeason, Episode, MediaDetail } from "./types";
+import type { CanonicalSeason, Episode, Media, MediaDetail } from "./types";
 import { isFilm } from "./types";
 
 export {
   checkEpisodeAvailability,
   clampEpisode,
   clampSeason,
+  effectiveAiredCount,
   isFutureIsoDate,
+  isNextAiringInFuture,
   isTheatricalOnly,
   isUnairedEpisode,
   isUnreleasedMedia,
@@ -67,6 +72,181 @@ function rememberDetail(key: string, detail: MediaDetail) {
     if (oldest.done) break;
     detailMem.delete(oldest.value);
   }
+}
+
+function mergeFresherBaseNode(nodes: RawAnilistNode[], base: MediaDetail): RawAnilistNode[] {
+  if (base.anilistId == null) return nodes;
+  const nowMs = Date.now();
+  return nodes.map((n) => {
+    if (n.id !== base.anilistId) return n;
+    const baseNextAtSec = base.nextAiring ? Math.floor(base.nextAiring.at / 1000) : undefined;
+    const nodeNext = n.nextAiringEpisode;
+    const nodeNextPassed = Boolean(nodeNext && typeof nodeNext.airingAt === "number" && nodeNext.airingAt * 1000 <= nowMs);
+    const baseStrictlyNewer = Boolean(
+      base.nextAiring &&
+        (!nodeNext ||
+          base.nextAiring.episode > nodeNext.episode ||
+          (baseNextAtSec != null && (nodeNext.airingAt ?? 0) < baseNextAtSec)),
+    );
+    const baseFinishedWhileNodeStale = Boolean(base.status === "FINISHED" && (n.status !== "FINISHED" || nodeNextPassed));
+    if (!baseStrictlyNewer && !nodeNextPassed && !baseFinishedWhileNodeStale) return n;
+
+    return {
+      ...n,
+      ...(base.status ? { status: base.status } : {}),
+      ...(base.nextAiring
+        ? { nextAiringEpisode: { episode: base.nextAiring.episode, airingAt: baseNextAtSec } }
+        : baseFinishedWhileNodeStale || (nodeNextPassed && !base.nextAiring)
+          ? { nextAiringEpisode: null }
+          : {}),
+    };
+  });
+}
+
+async function reconcileTmdbAnimeAiring(det: MediaDetail): Promise<MediaDetail> {
+  if (det.kind !== "anime" || !det.seasons?.length) return det;
+  const candidateSeasons = det.seasons.filter(
+    (s) =>
+      (s.anilistId != null || s.cours?.some((c) => c.anilistId != null)) &&
+      (s.status === "airing" ||
+        s.plannedEpisodeCount != null ||
+        Boolean(det.nextEpisode && det.nextEpisode.season === s.number) ||
+        /returning|production|airing/i.test(det.status ?? "")),
+  );
+  if (!candidateSeasons.length) return det;
+
+  const ids = [
+    ...new Set(
+      candidateSeasons.flatMap((s) => [
+        ...(s.anilistId != null ? [s.anilistId] : []),
+        ...(s.cours?.map((c) => c.anilistId).filter((id): id is number => id != null) ?? []),
+      ]),
+    ),
+  ];
+  if (!ids.length) return det;
+
+  const nodes = await fetchAnilistAiringBatch(ids).catch(() => []);
+  if (!nodes.length) return det;
+
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const now = new Date();
+  const nowMs = now.getTime();
+  let nextAiringFromAnilist: Media["nextAiring"] | undefined;
+  let updatedAny = false;
+
+  const updatedSeasons = det.seasons.map((s) => {
+    if (!candidateSeasons.some((cs) => cs.number === s.number)) return s;
+
+    let anilistAired = 0;
+    let seasonNextAiring: Media["nextAiring"] | undefined;
+    let updatedCours = s.cours;
+
+    if (s.cours?.length) {
+      let running = 0;
+      updatedCours = s.cours.map((c) => {
+        const node = c.anilistId != null ? byId.get(c.anilistId) : undefined;
+        const cAired = node
+          ? resolveAnilistEpisodeCount(
+              {
+                id: node.id,
+                status: node.status,
+                episodes: node.episodes,
+                nextAiringEpisode: node.nextAiringEpisode ?? undefined,
+              },
+              now,
+            )
+          : c.episodeCount;
+        const effectiveCourCount = Math.max(c.episodeCount, cAired);
+        const startEpisode = running + 1;
+        const endEpisode = running + effectiveCourCount;
+        running = endEpisode;
+        if (
+          node?.nextAiringEpisode &&
+          typeof node.nextAiringEpisode.airingAt === "number" &&
+          node.nextAiringEpisode.airingAt * 1000 > nowMs &&
+          !seasonNextAiring
+        ) {
+          seasonNextAiring = {
+            season: s.number,
+            episode: startEpisode + node.nextAiringEpisode.episode - 1,
+            at: node.nextAiringEpisode.airingAt * 1000,
+            dateOnly: false,
+          };
+        }
+        return { ...c, startEpisode, endEpisode, episodeCount: effectiveCourCount };
+      });
+      anilistAired = running;
+    } else if (s.anilistId != null) {
+      const node = byId.get(s.anilistId);
+      if (node) {
+        anilistAired = resolveAnilistEpisodeCount(
+          {
+            id: node.id,
+            status: node.status,
+            episodes: node.episodes,
+            nextAiringEpisode: node.nextAiringEpisode ?? undefined,
+          },
+          now,
+        );
+        if (
+          node.nextAiringEpisode &&
+          typeof node.nextAiringEpisode.airingAt === "number" &&
+          node.nextAiringEpisode.airingAt * 1000 > nowMs
+        ) {
+          seasonNextAiring = {
+            season: s.number,
+            episode: node.nextAiringEpisode.episode,
+            at: node.nextAiringEpisode.airingAt * 1000,
+            dateOnly: false,
+          };
+        }
+      }
+    }
+
+    if (seasonNextAiring && (!nextAiringFromAnilist || seasonNextAiring.at < nextAiringFromAnilist.at)) {
+      nextAiringFromAnilist = seasonNextAiring;
+    }
+
+    if (anilistAired <= 0) return s;
+
+    const promotedCount = Math.max(s.episodeCount, anilistAired);
+    if (promotedCount !== s.episodeCount || !s.airedCountVerified) {
+      updatedAny = true;
+    }
+    return {
+      ...s,
+      episodeCount: promotedCount,
+      ...(s.plannedEpisodeCount != null && promotedCount < s.plannedEpisodeCount
+        ? { plannedEpisodeCount: s.plannedEpisodeCount }
+        : { plannedEpisodeCount: undefined }),
+      airedCountVerified: true,
+      ...(updatedCours ? { cours: updatedCours } : {}),
+    };
+  });
+
+  if (!updatedAny && !nextAiringFromAnilist) return det;
+
+  const activeSeason = updatedSeasons.find((s) => s.number === (det.initialSeason ?? updatedSeasons[0]?.number));
+  const clearedStaleNextEp =
+    det.nextEpisode &&
+    updatedSeasons.some((s) => s.number === det.nextEpisode!.season && det.nextEpisode!.episode <= s.episodeCount)
+      ? undefined
+      : det.nextEpisode;
+  const staleExistingNextAiring =
+    det.nextAiring &&
+    updatedSeasons.some(
+      (s) =>
+        (det.nextAiring!.season == null || det.nextAiring!.season === s.number) &&
+        det.nextAiring!.episode <= s.episodeCount,
+    );
+
+  return {
+    ...det,
+    seasons: updatedSeasons,
+    ...(activeSeason ? { episodeCount: activeSeason.episodeCount } : {}),
+    nextEpisode: clearedStaleNextEp,
+    nextAiring: nextAiringFromAnilist ?? (staleExistingNextAiring ? undefined : det.nextAiring),
+  };
 }
 
 /**
@@ -111,7 +291,7 @@ export function getDetail(key: string): Promise<MediaDetail> {
         title: { english: base.title, romaji: base.originalTitle ?? base.title },
       };
 
-      const nodes = franchiseNodes.length > 0 ? franchiseNodes : [fallbackNode];
+      const nodes = franchiseNodes.length > 0 ? mergeFresherBaseNode(franchiseNodes, base) : [fallbackNode];
       const reconciled = reconcileAnimeSeasons(nodes, cleanKey);
       const totalMainlineEps = reconciled.seasons.reduce((sum, s) => sum + s.episodeCount, 0);
       const activeSeason = clampSeason(
@@ -123,11 +303,13 @@ export function getDetail(key: string): Promise<MediaDetail> {
         reconciled.initialSeason,
       );
 
-      // Propagate live airing node (even from a sequel season/cour when opened on canonical S1).
+      const nowMs = Date.now();
+      // Propagate live future airing node (even from a sequel season/cour when opened on canonical S1).
       const airingNode = nodes
-        .filter((n) => n.nextAiringEpisode && typeof n.nextAiringEpisode.airingAt === "number")
+        .filter((n) => n.nextAiringEpisode && typeof n.nextAiringEpisode.airingAt === "number" && n.nextAiringEpisode.airingAt * 1000 > nowMs)
         .sort((a, b) => (a.nextAiringEpisode!.airingAt ?? 0) - (b.nextAiringEpisode!.airingAt ?? 0))[0];
-      let propagatedNextAiring = base.nextAiring;
+      let propagatedNextAiring =
+        base.nextAiring && isNextAiringInFuture(base.nextAiring, new Date(nowMs)) ? base.nextAiring : undefined;
       if (airingNode?.nextAiringEpisode && typeof airingNode.nextAiringEpisode.airingAt === "number") {
         const mappedSeason = reconciled.seasons.find(
           (s) =>
@@ -150,7 +332,7 @@ export function getDetail(key: string): Promise<MediaDetail> {
 
       return {
         ...base,
-        ...(propagatedNextAiring ? { nextAiring: propagatedNextAiring } : {}),
+        nextAiring: propagatedNextAiring,
         ...(releasingNode?.status ? { status: releasingNode.status } : {}),
         seasons: reconciled.seasons.length > 0 ? reconciled.seasons : undefined,
         specials: reconciled.specials.length > 0 ? reconciled.specials : undefined,
@@ -162,7 +344,8 @@ export function getDetail(key: string): Promise<MediaDetail> {
       };
     }
 
-    return tmdbDetail(cleanKey);
+    const det = await tmdbDetail(cleanKey);
+    return reconcileTmdbAnimeAiring(det);
   })()
     .then((res) => {
       rememberDetail(cleanKey, res);

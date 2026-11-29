@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { pickEarliestIsoDate } from "../lib/anilist";
 import { clearAnimeMappingCache, seedAnimeMappings } from "../lib/animeMapping";
 import { episodeMatches, parseEpisode, titleMatches } from "../sources/local";
 import { parseName } from "../lib/library";
@@ -640,6 +641,110 @@ describe("unreleased titles and unaired episodes gating", () => {
       related: [],
     };
     expect(checkEpisodeAvailability(unstartedShow, 1, 1, fixedNow)).toMatchObject({ playable: false, reason: "unreleased_series" });
+  });
+
+  it("prefers AniDB premiere airdate over delayed TVDB broadcast airDate and honors authoritative airedCount", () => {
+    const overgearedNow = new Date(2026, 10, 29, 22, 0, 0); // 2026-11-29
+    // ani.zip has TVDB airDate "2026-12-04" alongside AniDB airdate "2026-11-29"
+    expect(pickEarliestIsoDate("2026-11-29", "2026-12-04", "2026-12-04T14:30:00Z")).toBe("2026-11-29");
+
+    // Authoritative airedCount (e.g., AniList says 10 aired) unlocks Ep 10 even if TVDB airDate is still 2026-12-04
+    expect(
+      isUnairedEpisode({ number: 10, airDate: "2026-12-04" }, { airedCount: 10, airedCountAuthoritative: true, now: overgearedNow }),
+    ).toBe(false);
+    expect(
+      isUnairedEpisode({ number: 11, airDate: "2026-12-11" }, { airedCount: 10, airedCountAuthoritative: true, now: overgearedNow }),
+    ).toBe(true);
+    // Non-authoritative mode still respects future airDate
+    expect(
+      isUnairedEpisode({ number: 10, airDate: "2026-12-04" }, { airedCount: 10, now: overgearedNow }),
+    ).toBe(true);
+  });
+
+  it("promotes playback once nextAiring has passed, respects dateOnly release days, scopes nextAiring to its season, and allows allowUnaired override", () => {
+    const overgearedAt15Utc = new Date(Date.UTC(2026, 10, 29, 15, 0, 0)); // after 14:30 UTC airtime
+    const staleDetail: MediaDetail = {
+      key: "anilist:212888",
+      kind: "anime",
+      title: "Overgeared",
+      overview: "",
+      genres: [],
+      status: "RELEASING",
+      nextAiring: { episode: 10, season: 1, at: Date.UTC(2026, 10, 29, 14, 30, 0) },
+      seasons: [
+        {
+          number: 1,
+          name: "Season 1",
+          episodeCount: 9,
+          plannedEpisodeCount: 12,
+          status: "airing",
+          airedCountVerified: true,
+        },
+      ],
+      cast: [],
+      crew: [],
+      related: [],
+    };
+    expect(checkEpisodeAvailability(staleDetail, 1, 10, overgearedAt15Utc)).toEqual({ playable: true });
+    expect(resolvePlaybackRequest(staleDetail, 1, 10, "sub", overgearedAt15Utc)?.episode).toBe(10);
+    expect(resolveNextEpisode(staleDetail, 1, 9, "sub", overgearedAt15Utc)?.e).toBe(10);
+
+    // dateOnly TMDB nextAiring is playable on the release calendar day even before noon local time
+    const morningReleaseDay = new Date(2026, 10, 29, 8, 0, 0);
+    const tmdbReleaseDay: MediaDetail = {
+      key: "tmdb:tv:324502",
+      kind: "anime",
+      title: "Overgeared",
+      overview: "",
+      genres: [],
+      status: "Returning Series",
+      nextEpisode: { season: 1, episode: 10, airDate: "2026-11-29" },
+      nextAiring: { season: 1, episode: 10, at: new Date("2026-11-29T12:00:00").getTime(), dateOnly: true },
+      seasons: [{ number: 1, name: "Season 1", episodeCount: 9, plannedEpisodeCount: 12, status: "airing" }],
+      cast: [],
+      crew: [],
+      related: [],
+    };
+    expect(checkEpisodeAvailability(tmdbReleaseDay, 1, 10, morningReleaseDay)).toEqual({ playable: true });
+    expect(resolvePlaybackRequest(tmdbReleaseDay, 1, 10, "sub", morningReleaseDay)?.episode).toBe(10);
+
+    // Upcoming Season 2 E1 nextAiring must never block Season 1 episodes
+    const multiSeasonShow: MediaDetail = {
+      key: "tmdb:tv:500",
+      kind: "tv",
+      title: "Multi",
+      overview: "",
+      genres: [],
+      status: "Returning Series",
+      nextAiring: { season: 2, episode: 1, at: overgearedAt15Utc.getTime() + 7 * 86_400_000 },
+      seasons: [
+        { number: 1, name: "Season 1", episodeCount: 12, status: "aired" },
+        { number: 2, name: "Season 2", episodeCount: 2, plannedEpisodeCount: 10, status: "airing" },
+      ],
+      cast: [],
+      crew: [],
+      related: [],
+    };
+    expect(checkEpisodeAvailability(multiSeasonShow, 1, 5, overgearedAt15Utc)).toEqual({ playable: true });
+    expect(resolveNextEpisode(multiSeasonShow, 1, 4, undefined, overgearedAt15Utc)?.e).toBe(5);
+
+    // allowUnaired lets "Check servers anyway" target Ep 10 without clamping to 9
+    const gatedShow: MediaDetail = {
+      key: "tmdb:tv:324502",
+      kind: "anime",
+      title: "Overgeared",
+      overview: "",
+      genres: [],
+      status: "Returning Series",
+      nextEpisode: { season: 1, episode: 10, airDate: "2026-12-04" },
+      nextAiring: { season: 1, episode: 10, at: new Date("2026-12-04T12:00:00").getTime(), dateOnly: true },
+      seasons: [{ number: 1, name: "Season 1", episodeCount: 9, plannedEpisodeCount: 12, status: "airing" }],
+      cast: [],
+      crew: [],
+      related: [],
+    };
+    expect(checkEpisodeAvailability(gatedShow, 1, 10, morningReleaseDay)).toMatchObject({ playable: false, reason: "unaired_episode" });
+    expect(resolvePlaybackRequest(gatedShow, 1, 10, "sub", morningReleaseDay, { allowUnaired: true })?.episode).toBe(10);
   });
 });
 

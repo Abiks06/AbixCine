@@ -149,4 +149,36 @@ describe("getTrackingState caught-up and new-episode transitions", () => {
     expect(state.kind).toBe("new-episode");
     expect(state.nextPlay).toEqual({ season: undefined, episode: 11 });
   });
+
+  it("promotes a caught-up dateOnly show to new-episode on release day even before noon local time", () => {
+    const morningLocal = new Date(2026, 10, 29, 8, 0, 0).getTime();
+    const noonLocal = new Date(2026, 10, 29, 12, 0, 0).getTime();
+    const entry: ProgressEntry = {
+      media: ongoingShow,
+      season: 1,
+      episode: 9,
+      position: 0,
+      duration: 1440,
+      updatedAt: morningLocal - 86_400_000,
+      caughtUp: true,
+      episodes: {
+        "s1:e9": { season: 1, episode: 9, position: 1440, duration: 1440, completed: true, updatedAt: morningLocal - 86_400_000 },
+      },
+      schemaVersion: 2,
+    };
+
+    const state = getTrackingState(
+      ongoingShow,
+      entry,
+      {
+        key: ongoingShow.key,
+        ongoing: true,
+        nextAiring: { season: 1, episode: 10, at: noonLocal, dateOnly: true },
+        checkedAt: morningLocal - 3600_000,
+      },
+      morningLocal,
+    );
+    expect(state.kind).toBe("new-episode");
+    expect(state.nextPlay).toEqual({ season: 1, episode: 10 });
+  });
 });

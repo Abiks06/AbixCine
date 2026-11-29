@@ -33,10 +33,12 @@ import {
   clampEpisode,
   clampSeason,
   decodeKey,
+  effectiveAiredCount,
   encodeKey,
   getDetail,
   getSeasonEpisodes,
   isFutureIsoDate,
+  isNextAiringInFuture,
   isTheatricalOnly,
   isUnairedEpisode,
   isUnreleasedMedia,
@@ -290,6 +292,15 @@ export function Title() {
     nav(`/watch/${encodeKey(targetKey)}${qs.size ? `?${qs}` : ""}`, { viewTransition: true, state: { from: "app" } });
   };
 
+  const watchDirect = (s?: number, e?: number) => {
+    const qs = new URLSearchParams({
+      ...(s != null ? { s: String(s) } : {}),
+      ...(e != null ? { e: String(e) } : {}),
+      ...(audio ? { a: audio } : {}),
+    });
+    nav(`/watch/${encodeKey(canonicalKey)}${qs.size ? `?${qs}` : ""}`, { viewTransition: true, state: { from: "app" } });
+  };
+
   const epTag =
     validProgress && startE != null
       ? `${startS != null && (d.seasons?.length ?? 0) > 1 ? `S${startS} · ` : startS === 0 ? "Specials · " : ""}E${startE}`
@@ -355,7 +366,16 @@ export function Title() {
   };
 
   const epList: Episode[] = eps.data ?? [];
-  const airedCount = activeSeasonObj?.episodeCount ?? (isSeries ? d.episodeCount : undefined);
+  const liveAiredCount = isSeries ? effectiveAiredCount(d, activeSeasonObj, new Date(nowMs)) : 0;
+  const radarSnap = airingMap[canonicalKey] ?? airingMap[d.key];
+  const radarAiredBoost =
+    d.key.startsWith("anilist:") && (d.seasons?.length ?? 0) <= 1 && radarSnap?.airedCount
+      ? radarSnap.airedCount
+      : 0;
+  const airedCount = isSeries
+    ? Math.max(liveAiredCount, radarAiredBoost) || activeSeasonObj?.episodeCount || d.episodeCount
+    : undefined;
+  const airedCountAuthoritative = Boolean(activeSeasonObj?.airedCountVerified || d.key.startsWith("anilist:"));
   const hasMultipleSelectors =
     mainlineCount > 1 ||
     (mainlineCount >= 1 && (d.specials?.length ?? 0) > 0) ||
@@ -481,9 +501,13 @@ export function Title() {
             )}
 
             <div className="acts">
-              {canPlay ? (
-                <button className="btn play" onClick={() => watch(startS, startE)}><Icon name="play" size={16} /> {playLabel}</button>
-              ) : !ready ? (
+              {canPlay ? (() => {
+                const playTargetS = tracking?.kind === "new-episode" && tracking.nextPlay ? (tracking.nextPlay.season ?? startS) : startS;
+                const playTargetE = tracking?.kind === "new-episode" && tracking.nextPlay ? tracking.nextPlay.episode : startE;
+                return (
+                  <button className="btn play" onClick={() => watch(playTargetS, playTargetE)}><Icon name="play" size={16} /> {playLabel}</button>
+                );
+              })() : !ready ? (
                 <button className="btn play" disabled><span className="mini-spin" /> Loading</button>
               ) : null}
               {req && <DownloadMenu req={req} detail={d} what={what} />}
@@ -538,6 +562,7 @@ export function Title() {
                 items: dl.items,
                 jobs: dl.jobs,
                 airedCount,
+                airedCountAuthoritative,
                 seriesStatus: d.status,
               })
             : [];
@@ -550,6 +575,7 @@ export function Title() {
                 items: dl.items,
                 jobs: dl.jobs,
                 airedCount,
+                airedCountAuthoritative,
                 seriesStatus: d.status,
               })
             : null;
@@ -599,7 +625,7 @@ export function Title() {
                     <button className={view === "grid" ? "on" : ""} aria-pressed={view === "grid"} title="Compact grid" aria-label="Compact grid" onClick={() => chooseView("grid")}><Icon name="grid" size={15} /></button>
                   </div>
                   {epList.length > 0 && (() => {
-                    const airedList = epList.filter((ep) => !isUnairedEpisode(ep, { airedCount, seriesStatus: d.status }));
+                    const airedList = epList.filter((ep) => !isUnairedEpisode(ep, { airedCount, airedCountAuthoritative, seriesStatus: d.status }));
                     const allWatched = airedList.length > 0 && airedList.every((ep) => isEpisodeWatched(canonicalKey, season, ep.number, [d.key, ...progressKeys]));
                     return (
                       <button
@@ -718,6 +744,7 @@ export function Title() {
                               dlTargetQuality,
                               dlTargetFormat,
                               dlPrefs.policy,
+                              airedCountAuthoritative,
                             )
                           }
                           title={`Queue ${missingEps.length} episode${missingEps.length === 1 ? "" : "s"} in ${dlQualityLabel} ${dlFormatLabel} for offline download`}
@@ -876,7 +903,7 @@ export function Title() {
                   <div className={`ep-grid swap ${swap ? "out" : ""} ${layout}`} key={`${season}-${audio}-${safePage}`}>
                     {waiting && Array.from({ length: 6 }, (_, i) => <div key={i} className="ep-card skeleton" />)}
                     {!waiting && shown.map((e, i) => {
-                      const unaired = isUnairedEpisode(e, { airedCount, seriesStatus: d.status });
+                      const unaired = isUnairedEpisode(e, { airedCount, airedCountAuthoritative, seriesStatus: d.status });
                       const still = e.still ?? sized(d.backdrop, "w780");
                       const fallback = e.airDate
                         ? new Date(`${e.airDate}T12:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })
@@ -889,23 +916,33 @@ export function Title() {
                           <div
                             key={e.number}
                             className="ep-slot unaired"
-                            aria-disabled="true"
                             style={{ ["--i" as string]: Math.min(i, 8) }}
-                            title={e.airDate ? `Episode ${e.number} airs ${fmtDate(e.airDate)}` : `Episode ${e.number} hasn't aired yet`}
+                            title={
+                              e.airDate
+                                ? `Episode ${e.number} airs ${fmtDate(e.airDate)} · Click to check servers anyway`
+                                : `Episode ${e.number} hasn't aired yet · Click to check servers anyway`
+                            }
                           >
                             <div className="ep-thumb-wrap">
-                              <div className="ep-thumb-hit">
+                              <button
+                                type="button"
+                                className="ep-thumb-hit"
+                                onClick={() => watchDirect(season, e.number)}
+                                aria-label={`Check Episode ${e.number}: ${e.title}`}
+                              >
                                 <div className="ec-th">
                                   {still && <img src={still} alt="" loading="lazy" decoding="async" className="dim" />}
                                   <span className="ec-num">{e.number}</span>
                                   <span className="ec-ribbon muted">{airLabel}</span>
                                   {e.runtime ? <span className="ec-rt">{e.runtime}m</span> : null}
                                 </div>
-                              </div>
+                              </button>
                             </div>
                             <div className="ep-card-body">
                               <div className="ep-card-head">
-                                <span className="ec-t">{e.title}</span>
+                                <button type="button" className="ec-t" onClick={() => watchDirect(season, e.number)}>
+                                  {e.title}
+                                </button>
                               </div>
                               <div className="ec-d">{e.overview || fallback}</div>
                             </div>
@@ -1019,20 +1056,34 @@ export function Title() {
                         </div>
                       );
                     })}
-                    {d.nextAiring && (d.nextAiring.season == null || d.nextAiring.season === season) && !shown.some((e) => e.number === d.nextAiring!.episode) && (
-                      <div className="ep-slot unaired" aria-disabled="true">
+                    {d.nextAiring &&
+                      isNextAiringInFuture(d.nextAiring, new Date(nowMs)) &&
+                      (d.nextAiring.season == null || d.nextAiring.season === season) &&
+                      !shown.some((e) => e.number === d.nextAiring!.episode) && (
+                      <div className="ep-slot unaired">
                         <div className="ep-thumb-wrap">
-                          <div className="ep-thumb-hit">
+                          <button
+                            type="button"
+                            className="ep-thumb-hit"
+                            onClick={() => watchDirect(d.nextAiring!.season ?? season, d.nextAiring!.episode)}
+                            aria-label={`Check Episode ${d.nextAiring.episode}`}
+                          >
                             <div className="ec-th">
                               {d.backdrop && <img src={sized(d.backdrop, "w780")} alt="" loading="lazy" decoding="async" className="dim" />}
                               <span className="ec-num">{d.nextAiring.episode}</span>
                               <span className="ec-ribbon muted">{fmtAirBadge(d.nextAiring, nowMs)}</span>
                             </div>
-                          </div>
+                          </button>
                         </div>
                         <div className="ep-card-body">
                           <div className="ep-card-head">
-                            <span className="ec-t">{d.nextAiring.title || `Episode ${d.nextAiring.episode}`} · Coming next</span>
+                            <button
+                              type="button"
+                              className="ec-t"
+                              onClick={() => watchDirect(d.nextAiring!.season ?? season, d.nextAiring!.episode)}
+                            >
+                              {d.nextAiring.title || `Episode ${d.nextAiring.episode}`} · Coming next
+                            </button>
                           </div>
                           <div className="ec-d">Airs {fmtAirBadge(d.nextAiring, nowMs)}</div>
                         </div>
