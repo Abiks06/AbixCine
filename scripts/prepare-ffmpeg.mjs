@@ -30,6 +30,7 @@ async function sha256(file) {
 }
 
 const licenseCache = path.join(cacheDir, "COPYING.LGPLv3");
+const vendoredLicense = path.join(root, "scripts", "COPYING.LGPLv3");
 const stampPath = path.join(targetDir, ".prepared");
 const stamp = `${archiveSha256}\n`;
 
@@ -92,28 +93,61 @@ try {
   const executables = [ffmpeg, ffprobe];
   const libraries = allFiles.filter((file) => path.dirname(file) === binDir && path.extname(file).toLowerCase() === ".dll");
 
-  // Everything that can fail (the license download included) happens before the working copy
+  // Everything that can fail (the license check/download included) happens before the working copy
   // is touched: running this offline used to delete a good FFmpeg and then fail to replace it.
   let licenseOk = false;
   try {
-    licenseOk = (await sha256(licenseCache)) === licenseSha256;
+    const buf = await readFile(vendoredLicense);
+    if (createHash("sha256").update(buf).digest("hex") === licenseSha256) {
+      await writeFile(licenseCache, buf);
+      licenseOk = true;
+    } else {
+      const normalized = Buffer.from(buf.toString("utf8").replace(/\r\n/g, "\n"), "utf8");
+      if (createHash("sha256").update(normalized).digest("hex") === licenseSha256) {
+        await writeFile(licenseCache, normalized);
+        licenseOk = true;
+      }
+    }
   } catch {
-    /* not cached yet */
+    /* vendored license missing or unreadable */
   }
   if (!licenseOk) {
-    const licenseUrl = "https://www.gnu.org/licenses/lgpl-3.0.txt";
-    const pending = `${licenseCache}.download`;
-    execFileSync(
-      "curl.exe",
-      ["--fail", "--location", "--retry", "5", "--retry-all-errors", "--retry-delay", "2", "--connect-timeout", "30", "--output", pending, licenseUrl],
-      { stdio: "inherit" },
-    );
-    if ((await sha256(pending)) !== licenseSha256) {
-      await rm(pending, { force: true });
-      throw new Error("The LGPLv3 text checksum did not match the pinned license.");
+    try {
+      licenseOk = (await sha256(licenseCache)) === licenseSha256;
+    } catch {
+      /* not cached yet */
     }
-    await rm(licenseCache, { force: true });
-    await rename(pending, licenseCache);
+  }
+  if (!licenseOk) {
+    const licenseUrls = [
+      "https://raw.githubusercontent.com/FFmpeg/FFmpeg/n8.1.3/COPYING.LGPLv3",
+      "https://www.gnu.org/licenses/lgpl-3.0.txt",
+    ];
+    const pending = `${licenseCache}.download`;
+    let lastError;
+    for (const licenseUrl of licenseUrls) {
+      try {
+        execFileSync(
+          "curl.exe",
+          ["--fail", "--location", "--retry", "5", "--retry-all-errors", "--retry-delay", "2", "--connect-timeout", "30", "--output", pending, licenseUrl],
+          { stdio: "inherit" },
+        );
+        if ((await sha256(pending)) !== licenseSha256) {
+          await rm(pending, { force: true });
+          throw new Error(`The LGPLv3 text checksum from ${licenseUrl} did not match the pinned license.`);
+        }
+        await rm(licenseCache, { force: true });
+        await rename(pending, licenseCache);
+        licenseOk = true;
+        break;
+      } catch (err) {
+        lastError = err;
+        await rm(pending, { force: true });
+      }
+    }
+    if (!licenseOk) {
+      throw lastError ?? new Error("Failed to obtain the pinned LGPLv3 license text.");
+    }
   }
 
   // Assemble the new folder next to the old one, then swap them.
