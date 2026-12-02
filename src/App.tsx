@@ -227,6 +227,15 @@ function Shell() {
         setPalette((p) => !p);
         return;
       }
+      // Route F11 outside the player through our synchronized Win32 fullscreen handler so
+      // WebView2 never enters unmanaged native fullscreen that desyncs maximize/restore state.
+      if (e.key === "F11" && !e.defaultPrevented && !e.repeat && isTauri() && !location.hash.startsWith("#/watch/")) {
+        e.preventDefault();
+        void invoke<boolean>("get_window_fullscreen")
+          .then((full) => invoke("set_window_fullscreen", { fullscreen: !full }))
+          .catch(() => {});
+        return;
+      }
       // "/" opens search from anywhere you aren't typing (the player has its own keys).
       const t = e.target as HTMLElement | null;
       const typing = !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);

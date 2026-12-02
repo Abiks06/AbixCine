@@ -1164,6 +1164,26 @@ mod win {
         }
     }
 
+    /// Keep OS window fullscreen synchronized whenever an embed iframe or HTML element
+    /// enters or exits DOM fullscreen inside the main WebView2.
+    pub fn install_fullscreen_sync(pw: &tauri::webview::PlatformWebview, window: tauri::WebviewWindow) {
+        unsafe {
+            let Ok(core) = pw.controller().CoreWebView2() else { return };
+            let mut token = Default::default();
+            let _ = core.add_ContainsFullScreenElementChanged(
+                &ContainsFullScreenElementChangedEventHandler::create(Box::new(move |sender, _| {
+                    let Some(core) = sender else { return Ok(()) };
+                    let mut contains = BOOL::from(false);
+                    if core.ContainsFullScreenElement(&mut contains).is_ok() {
+                        crate::sync_webview_fullscreen(&window, contains.as_bool());
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            );
+        }
+    }
+
     /// Install the shield (always) and the sniffer (when `sniff` is given) on one webview.
     pub fn install(pw: &tauri::webview::PlatformWebview, main: bool, sniff: Option<UnboundedSender<Found>>) {
         let opts = sniff.map(|tx| SniffInstallOptions {
@@ -1495,7 +1515,7 @@ mod win {
 }
 
 #[cfg(windows)]
-pub use win::{cdp, install, install_with_options, navigate_with_referer};
+pub use win::{cdp, install, install_fullscreen_sync, install_with_options, navigate_with_referer};
 
 /// Only plain web links may leave the app: `http(s)` with a host, re-serialized by the URL parser
 /// so nothing odd (spaces, quotes, `file:`, custom OS handlers) reaches the shell.
@@ -1543,6 +1563,9 @@ pub fn open_external(url: String) -> Result<(), String> {
 
 #[cfg(not(windows))]
 pub fn cdp(_pw: &tauri::webview::PlatformWebview, _method: &str, _params: &str) {}
+
+#[cfg(not(windows))]
+pub fn install_fullscreen_sync(_pw: &tauri::webview::PlatformWebview, _window: tauri::WebviewWindow) {}
 
 #[cfg(not(windows))]
 pub fn install(_pw: &tauri::webview::PlatformWebview, _main: bool, _sniff: Option<UnboundedSender<Found>>) {}

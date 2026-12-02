@@ -4,6 +4,7 @@
  * Split out of Player.tsx (PERF-06); behaviour is unchanged.
  */
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useMemo, useRef, useState, type MouseEvent, type MutableRefObject, type RefObject } from "react";
 import { isKeyboardFocused } from "../../lib/playerControls";
@@ -64,21 +65,29 @@ export function useIdleChrome(wrap: RefObject<HTMLElement>, playing: boolean) {
   return { idle, poke, onPointerActivity, overChromeRef };
 }
 
-const SETTLE_MS = 500;
+const SETTLE_MS = 450;
+
+/**
+ * Shared last-known fullscreen state across `<Player>` remounts (e.g. Next Episode),
+ * so pressing F or Esc in the first milliseconds of a new episode acts on the true state.
+ */
+let lastKnownFull = false;
 
 /**
  * Fullscreen: in the desktop app the window itself goes fullscreen (WebView2's element
  * fullscreen only fills the webview); in a browser, the player element does.
  */
 export function useFullscreen(wrap: RefObject<HTMLElement>, mountedRef: MutableRefObject<boolean>) {
-  const [isFull, setIsFull] = useState(false);
-  const isFullRef = useRef(false);
-  const seqRef = useRef(0);
+  const [isFull, setIsFull] = useState(lastKnownFull);
+  const isFullRef = useRef(lastKnownFull);
+  const inFlightRef = useRef(false);
+  const pendingWantRef = useRef<boolean | null>(null);
   const settlingUntilRef = useRef(0);
   const settleTimerRef = useRef<number>();
   const win = useMemo(() => (isTauri() ? getCurrentWindow() : null), []);
 
   const commitFull = (next: boolean) => {
+    lastKnownFull = next;
     isFullRef.current = next;
     if (mountedRef.current) setIsFull(next);
   };
@@ -91,17 +100,14 @@ export function useFullscreen(wrap: RefObject<HTMLElement>, mountedRef: MutableR
     }
   };
 
-  const setFull = async (on: boolean) => {
-    const seq = ++seqRef.current;
+  const applyOne = async (on: boolean) => {
     settlingUntilRef.current = performance.now() + SETTLE_MS;
     clearTimeout(settleTimerRef.current);
-    // Noted before the await, so a quick second press (F, then F again) toggles back instead of
-    // repeating the same request off the not-yet-updated state.
     commitFull(on);
     try {
       if (!on && document.fullscreenElement) {
         await document.exitFullscreen().catch(() => {});
-        if (seq !== seqRef.current || !mountedRef.current) return;
+        if (!mountedRef.current) return;
       }
       if (win) {
         let actual = on;
@@ -111,14 +117,14 @@ export function useFullscreen(wrap: RefObject<HTMLElement>, mountedRef: MutableR
           await win.setFullscreen(on);
           actual = await win.isFullscreen();
         }
-        if (seq !== seqRef.current || !mountedRef.current) return;
+        if (!mountedRef.current) return;
         commitFull(actual || !!document.fullscreenElement);
         settlingUntilRef.current = performance.now() + SETTLE_MS;
         settleTimerRef.current = window.setTimeout(() => {
-          if (seq !== seqRef.current || !mountedRef.current) return;
+          if (!mountedRef.current || inFlightRef.current) return;
           void readTauriFull()
             .then((f) => {
-              if (seq === seqRef.current && mountedRef.current) {
+              if (mountedRef.current && !inFlightRef.current) {
                 commitFull(f || !!document.fullscreenElement);
               }
             })
@@ -130,11 +136,11 @@ export function useFullscreen(wrap: RefObject<HTMLElement>, mountedRef: MutableR
         await document.exitFullscreen();
       }
     } catch {
-      if (seq !== seqRef.current || !mountedRef.current) return;
+      if (!mountedRef.current) return;
       if (win) {
         void readTauriFull()
           .then((f) => {
-            if (seq === seqRef.current && mountedRef.current) {
+            if (mountedRef.current && !inFlightRef.current) {
               commitFull(f || !!document.fullscreenElement);
             }
           })
@@ -145,6 +151,28 @@ export function useFullscreen(wrap: RefObject<HTMLElement>, mountedRef: MutableR
     }
   };
 
+  // Serialize fullscreen toggles (latest-wins) so rapid F / F11 / double-click presses never
+  // overlap Win32 SetWindowPos / SetWindowPlacement calls on the main thread.
+  const setFull = async (on: boolean) => {
+    commitFull(on);
+    if (inFlightRef.current) {
+      pendingWantRef.current = on;
+      return;
+    }
+    inFlightRef.current = true;
+    try {
+      let target: boolean | null = on;
+      while (target !== null) {
+        const curTarget = target;
+        pendingWantRef.current = null;
+        await applyOne(curTarget);
+        target = pendingWantRef.current;
+      }
+    } finally {
+      inFlightRef.current = false;
+    }
+  };
+
   const toggleFull = () => void setFull(!isFullRef.current);
 
   useEffect(() => {
@@ -152,11 +180,15 @@ export function useFullscreen(wrap: RefObject<HTMLElement>, mountedRef: MutableR
       if (document.fullscreenElement) {
         commitFull(true);
       } else if (win) {
-        void readTauriFull()
-          .then((full) => {
-            if (mountedRef.current) commitFull(full);
-          })
-          .catch(() => {});
+        // Defer briefly so WebView2's ContainsFullScreenElementChanged handler finishes syncing the window.
+        window.setTimeout(() => {
+          if (!mountedRef.current || inFlightRef.current) return;
+          void readTauriFull()
+            .then((full) => {
+              if (mountedRef.current && !inFlightRef.current) commitFull(full);
+            })
+            .catch(() => {});
+        }, 60);
       } else {
         commitFull(false);
       }
@@ -170,34 +202,45 @@ export function useFullscreen(wrap: RefObject<HTMLElement>, mountedRef: MutableR
   useEffect(() => {
     if (!win) return;
     let live = true;
-    let off: (() => void) | undefined;
+    let offResize: (() => void) | undefined;
+    let offEvent: UnlistenFn | undefined;
     let resizeTimer: number | undefined;
     const sync = () => {
-      if (performance.now() < settlingUntilRef.current) return;
+      if (inFlightRef.current || performance.now() < settlingUntilRef.current) return;
       void readTauriFull()
         .then((f) => {
-          if (live && performance.now() >= settlingUntilRef.current) {
+          if (live && !inFlightRef.current && performance.now() >= settlingUntilRef.current) {
             commitFull(f || !!document.fullscreenElement);
           }
         })
         .catch(() => {});
     };
     void readTauriFull()
-      .then((f) => live && commitFull(f || !!document.fullscreenElement))
+      .then((f) => live && !inFlightRef.current && commitFull(f || !!document.fullscreenElement))
       .catch(() => {});
-    // Fullscreen can change without us (F11, a snap layout, another screen): follow the window.
+    // Direct notification from Rust on window fullscreen changes & WebView2 embed fullscreen events.
+    void listen<boolean>("abx://fullscreen-changed", (e) => {
+      if (!live || inFlightRef.current) return;
+      if (typeof e.payload === "boolean") {
+        commitFull(e.payload || !!document.fullscreenElement);
+      }
+    })
+      .then((un) => (live ? (offEvent = un) : un()))
+      .catch(() => {});
+    // Fullscreen can also change via OS snap layouts or moving screens: follow the window.
     win
       .onResized(() => {
         clearTimeout(resizeTimer);
-        resizeTimer = window.setTimeout(sync, 80);
+        resizeTimer = window.setTimeout(sync, 120);
       })
-      .then((un) => (live ? (off = un) : un()))
+      .then((un) => (live ? (offResize = un) : un()))
       .catch(() => {});
     return () => {
       live = false;
       clearTimeout(resizeTimer);
       clearTimeout(settleTimerRef.current);
-      off?.();
+      offResize?.();
+      offEvent?.();
     };
   }, [win]); // eslint-disable-line react-hooks/exhaustive-deps
 

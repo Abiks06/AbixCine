@@ -169,11 +169,32 @@ async fn route(req: Request<Incoming>) -> Result<Response<Body>, Infallible> {
     if rest.starts_with("/local?") {
         let range_hdr = req.headers().get(header::RANGE).and_then(|v| v.to_str().ok()).map(str::to_string);
         let is_head = req.method() == hyper::Method::HEAD;
+        if req.method() == hyper::Method::OPTIONS {
+            let r = stream::cors_for_origin(Response::builder().status(StatusCode::NO_CONTENT), origin.as_deref())
+                .body(Vec::new())
+                .unwrap();
+            return Ok(full(r));
+        }
         if !is_head && req.method() != hyper::Method::GET {
             return Ok(with_allowed_origin(plain(StatusCode::METHOD_NOT_ALLOWED, "method not allowed"), origin.as_deref()));
         }
         drop(req);
         return Ok(serve_local_file(&rest, range_hdr.as_deref(), is_head, origin.as_deref()).await);
+    }
+    if rest.starts_with("/local-hls/") {
+        let range_hdr = req.headers().get(header::RANGE).and_then(|v| v.to_str().ok()).map(str::to_string);
+        let is_head = req.method() == hyper::Method::HEAD;
+        if req.method() == hyper::Method::OPTIONS {
+            let r = stream::cors_for_origin(Response::builder().status(StatusCode::NO_CONTENT), origin.as_deref())
+                .body(Vec::new())
+                .unwrap();
+            return Ok(full(r));
+        }
+        if !is_head && req.method() != hyper::Method::GET {
+            return Ok(with_allowed_origin(plain(StatusCode::METHOD_NOT_ALLOWED, "method not allowed"), origin.as_deref()));
+        }
+        drop(req);
+        return Ok(serve_local_hls_asset(&rest, range_hdr.as_deref(), is_head, origin.as_deref()).await);
     }
     if !rest.starts_with("/p?") {
         return Ok(plain(StatusCode::NOT_FOUND, "not found"));
@@ -223,7 +244,7 @@ const LOCAL_CHUNK_BYTES: usize = 256 * 1024;
 
 fn local_mime_type(path: &Path) -> &'static str {
     match path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
-        "mp4" | "m4v" => "video/mp4",
+        "mp4" | "m4v" | "m4s" => "video/mp4",
         "mkv" => "video/x-matroska",
         "webm" => "video/webm",
         "mov" => "video/quicktime",
@@ -234,6 +255,39 @@ fn local_mime_type(path: &Path) -> &'static str {
         "srt" | "ass" | "ssa" => "text/plain; charset=utf-8",
         _ => "application/octet-stream",
     }
+}
+
+/// Build the loopback gateway URL for a live local-HLS transmux asset, or `None` if gateway isn't running.
+pub fn local_hls_url(dir_name: &str, file_name: &str) -> Option<String> {
+    GATEWAY.get().map(|g| format!("{}/local-hls/{dir_name}/{file_name}", g.base))
+}
+
+fn parse_local_hls_parts(rest: &str) -> Option<(&str, &str)> {
+    let path_only = rest.split('?').next().unwrap_or(rest);
+    let tail = path_only.strip_prefix("/local-hls/")?;
+    let (dir, file) = tail.split_once('/')?;
+    if file.contains('/') || file.contains('\\') || dir.contains('\\') {
+        return None;
+    }
+    if !dir.starts_with("hls-")
+        || dir.len() > 64
+        || !dir.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return None;
+    }
+    if file.is_empty()
+        || file.len() > 64
+        || file.starts_with('.')
+        || file.contains("..")
+        || !file.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+    {
+        return None;
+    }
+    let ext = Path::new(file).extension().and_then(|e| e.to_str())?.to_ascii_lowercase();
+    if !matches!(ext.as_str(), "m3u8" | "mp4" | "m4s" | "ts") {
+        return None;
+    }
+    Some((dir, file))
 }
 
 /// Parse a single HTTP `Range: bytes=...` spec against `file_len`.
@@ -292,6 +346,82 @@ async fn serve_local_file(
         Ok(Ok(p)) => p,
         _ => return with_allowed_origin(plain(StatusCode::FORBIDDEN, "forbidden path"), origin),
     };
+    serve_local_canonical_file(canonical, range_hdr, is_head, origin, "no-store").await
+}
+
+async fn serve_local_hls_asset(
+    rest: &str,
+    range_hdr: Option<&str>,
+    is_head: bool,
+    origin: Option<&str>,
+) -> Response<Body> {
+    let Some((dir, file)) = parse_local_hls_parts(rest) else {
+        return with_allowed_origin(plain(StatusCode::BAD_REQUEST, "invalid local hls path"), origin);
+    };
+    let Some(cache_root) = crate::local_media_cache_root() else {
+        return with_allowed_origin(plain(StatusCode::NOT_FOUND, "cache not ready"), origin);
+    };
+    let target = cache_root.join(dir).join(file);
+    let target_check = target.clone();
+    let canonical = match tokio::task::spawn_blocking(move || crate::ensure_in_library_roots(&target_check)).await {
+        Ok(Ok(p)) => p,
+        _ => return with_allowed_origin(plain(StatusCode::NOT_FOUND, "not found"), origin),
+    };
+
+    // EVENT playlists are updated in place by FFmpeg on Windows: retry briefly if caught mid-write.
+    if file.ends_with(".m3u8") {
+        let mut last_bytes: Option<Vec<u8>> = None;
+        for attempt in 0..8 {
+            if let Ok(bytes) = tokio::fs::read(&canonical).await {
+                if bytes.starts_with(b"#EXTM3U") {
+                    let res = Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")
+                        .header(header::CONTENT_LENGTH, bytes.len().to_string())
+                        .header(header::CACHE_CONTROL, "no-store")
+                        .body(
+                            Full::new(if is_head { Bytes::new() } else { Bytes::from(bytes) })
+                                .map_err(|e| match e {})
+                                .boxed(),
+                        )
+                        .unwrap();
+                    return with_allowed_origin(res, origin);
+                }
+                if !bytes.is_empty() {
+                    last_bytes = Some(bytes);
+                }
+            }
+            if attempt < 7 {
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        }
+        if let Some(bytes) = last_bytes {
+            let res = Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")
+                .header(header::CONTENT_LENGTH, bytes.len().to_string())
+                .header(header::CACHE_CONTROL, "no-store")
+                .body(
+                    Full::new(if is_head { Bytes::new() } else { Bytes::from(bytes) })
+                        .map_err(|e| match e {})
+                        .boxed(),
+                )
+                .unwrap();
+            return with_allowed_origin(res, origin);
+        }
+        return with_allowed_origin(plain(StatusCode::NOT_FOUND, "playlist not ready"), origin);
+    }
+
+    serve_local_canonical_file(canonical, range_hdr, is_head, origin, "public, max-age=3600").await
+}
+
+async fn serve_local_canonical_file(
+    canonical: PathBuf,
+    range_hdr: Option<&str>,
+    is_head: bool,
+    origin: Option<&str>,
+    cache_control: &'static str,
+) -> Response<Body> {
     let mut file = match tokio::fs::File::open(&canonical).await {
         Ok(f) => f,
         Err(_) => return with_allowed_origin(plain(StatusCode::NOT_FOUND, "not found"), origin),
@@ -321,7 +451,7 @@ async fn serve_local_file(
         .header(header::CONTENT_TYPE, mime)
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CONTENT_LENGTH, len.to_string())
-        .header(header::CACHE_CONTROL, "no-store");
+        .header(header::CACHE_CONTROL, cache_control);
     if status == StatusCode::PARTIAL_CONTENT {
         builder = builder.header(
             header::CONTENT_RANGE,
@@ -427,8 +557,26 @@ mod tests {
     #[test]
     fn local_mime_detects_video_and_subtitle_exts() {
         assert_eq!(local_mime_type(Path::new("movie.mp4")), "video/mp4");
+        assert_eq!(local_mime_type(Path::new("seg_00000.m4s")), "video/mp4");
         assert_eq!(local_mime_type(Path::new("episode.MKV")), "video/x-matroska");
         assert_eq!(local_mime_type(Path::new("clip.webm")), "video/webm");
+        assert_eq!(local_mime_type(Path::new("playlist.m3u8")), "application/vnd.apple.mpegurl");
         assert_eq!(local_mime_type(Path::new("subs.vtt")), "text/vtt; charset=utf-8");
+    }
+
+    #[test]
+    fn local_hls_path_validation_blocks_traversal_and_unknown_exts() {
+        assert_eq!(
+            parse_local_hls_parts("/local-hls/hls-0123456789abcdef/playlist.m3u8"),
+            Some(("hls-0123456789abcdef", "playlist.m3u8"))
+        );
+        assert_eq!(
+            parse_local_hls_parts("/local-hls/hls-deadbeef/seg_00001.m4s?x=1"),
+            Some(("hls-deadbeef", "seg_00001.m4s"))
+        );
+        assert_eq!(parse_local_hls_parts("/local-hls/../secret/playlist.m3u8"), None);
+        assert_eq!(parse_local_hls_parts("/local-hls/other-dir/playlist.m3u8"), None);
+        assert_eq!(parse_local_hls_parts("/local-hls/hls-abc/../../etc.m3u8"), None);
+        assert_eq!(parse_local_hls_parts("/local-hls/hls-abc/secret.json"), None);
     }
 }

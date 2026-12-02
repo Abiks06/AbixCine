@@ -41,6 +41,7 @@ export interface StreamEngineContext {
   hlsRef: React.MutableRefObject<Hls | null>;
   initPtsRef: React.MutableRefObject<number | null>;
   keepPausedRef: React.MutableRefObject<boolean>;
+  knownDurationRef: React.MutableRefObject<number>;
   localAudioModeRef: React.MutableRefObject<boolean>;
   localAudioRef: React.MutableRefObject<number | null>;
   manualAudio: React.MutableRefObject<boolean>;
@@ -110,6 +111,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
     hlsRef,
     initPtsRef,
     keepPausedRef,
+    knownDurationRef,
     localAudioModeRef,
     localAudioRef,
     manualAudio,
@@ -440,6 +442,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
     setVideoHeight(undefined);
     setTime(0);
     setDur(0);
+    knownDurationRef.current = 0;
     destroyAttachedPlayers();
     refreshCtlRef.current?.abort();
     refreshCtlRef.current = null;
@@ -460,7 +463,20 @@ export function useStreamEngine(ctx: StreamEngineContext) {
     v.load();
 
     const seekAndPlay = () => {
-      if (resumeAt.current > 0 && resumeAt.current < (v.duration || Infinity) - 5) v.currentTime = resumeAt.current;
+      // If WebView2 opened a direct local file's audio but failed to decode its video track
+      // (e.g. picky MKV container), fall back immediately to streaming fMP4 HLS remux.
+      if (localDirectPathRef.current && v.videoWidth === 0 && v.duration > 0 && localRetryFnRef.current && !localRemuxAttemptedRef.current) {
+        plainMediaActiveRef.current = false;
+        v.pause();
+        v.removeAttribute("src");
+        v.load();
+        const retry = localRetryFnRef.current;
+        localRetryFnRef.current = null;
+        retry();
+        return;
+      }
+      const knownDur = Math.max(Number.isFinite(v.duration) ? v.duration : 0, knownDurationRef.current || 0);
+      if (resumeAt.current > 0 && resumeAt.current < (knownDur || Infinity) - 5) v.currentTime = resumeAt.current;
       pickAudioTrack();
       // A refreshed link for a paused video stays paused at the same spot.
       if (keepPausedRef.current) {
@@ -527,8 +543,17 @@ export function useStreamEngine(ctx: StreamEngineContext) {
       v.src = url;
       v.addEventListener("loadedmetadata", seekAndPlay, { once: true });
     };
-    const attachHls = (H: typeof Hls, streamUrl: string, target: StreamCandidate) => {
+    const attachHls = (
+      H: typeof Hls,
+      streamUrl: string,
+      target: StreamCandidate,
+      opts?: { startPosition?: number; isLocalTransmux?: boolean; knownDurationSec?: number },
+    ) => {
       if (!isCurrentAttach()) return;
+      if (opts?.knownDurationSec && Number.isFinite(opts.knownDurationSec) && opts.knownDurationSec > 0) {
+        knownDurationRef.current = opts.knownDurationSec;
+        setDur(opts.knownDurationSec);
+      }
       v.crossOrigin = "anonymous";
       if (!H.isSupported()) {
         plainMediaActiveRef.current = true;
@@ -537,21 +562,23 @@ export function useStreamEngine(ctx: StreamEngineContext) {
         return;
       }
       plainMediaActiveRef.current = false;
+      const isLocal = Boolean(opts?.isLocalTransmux);
       const hls = new H({
         enableWorker: true,
         lowLatencyMode: false,
         startFragPrefetch: true,
         capLevelToPlayerSize: false,
+        ...(opts?.startPosition != null ? { startPosition: opts.startPosition } : {}),
         maxBufferLength: 60,
         maxMaxBufferLength: 120,
         backBufferLength: 30,
         fragLoadingTimeOut: 20_000,
         manifestLoadingTimeOut: 15_000,
         levelLoadingTimeOut: 15_000,
-        fragLoadingMaxRetry: 4,
-        fragLoadingRetryDelay: 700,
-        manifestLoadingMaxRetry: 3,
-        levelLoadingMaxRetry: 3,
+        fragLoadingMaxRetry: isLocal ? 8 : 4,
+        fragLoadingRetryDelay: isLocal ? 400 : 700,
+        manifestLoadingMaxRetry: isLocal ? 8 : 3,
+        levelLoadingMaxRetry: isLocal ? 8 : 3,
         xhrSetup: (xhr) => {
           xhr.withCredentials = false;
         },
@@ -1038,20 +1065,49 @@ export function useStreamEngine(ctx: StreamEngineContext) {
             })
             .catch(() => {});
 
-          invoke<string>("prepare_local_media", {
+          type PreparedResult = string | { url: string; isHls?: boolean; durationSec?: number | null };
+          const startAtSec = resumeAt.current > 4 ? resumeAt.current : undefined;
+          invoke<PreparedResult>("prepare_local_media", {
             path: localPath,
             ...(audioIndex != null ? { audioIndex } : {}),
             ...(forceRemux ? { forceRemux: true } : {}),
+            ...(startAtSec != null ? { startAt: startAtSec } : {}),
           })
-            .then((preparedPath) => {
+            .then((raw) => {
               prepareActive = false;
               activeUnlisten?.();
               if (unlistenProgress === activeUnlisten) unlistenProgress = null;
               if (!isCurrentAttach()) return;
               setPreparingLocal(false);
               setLocalPreparePct(null);
-              loadFile(localFileUrl(preparedPath));
-              loadLocalAudioTracks();
+              const preparedUrl = typeof raw === "string" ? raw : raw.url;
+              const preparedIsHls = typeof raw !== "string" && Boolean(raw.isHls);
+              const knownDurationSec =
+                typeof raw !== "string" && typeof raw.durationSec === "number" && Number.isFinite(raw.durationSec) && raw.durationSec > 0
+                  ? raw.durationSec
+                  : undefined;
+              if (knownDurationSec) {
+                knownDurationRef.current = knownDurationSec;
+                setDur(knownDurationSec);
+              }
+              if (preparedIsHls) {
+                import("hls.js").then(
+                  async (m) => {
+                    if (shakaDestroyRef.current) await shakaDestroyRef.current;
+                    if (!isCurrentAttach()) return;
+                    attachHls(m.default, preparedUrl, target, {
+                      startPosition: resumeAt.current > 0 ? resumeAt.current : 0,
+                      isLocalTransmux: true,
+                      knownDurationSec,
+                    });
+                    loadLocalAudioTracks();
+                  },
+                  () => failCurrent("player failed to load"),
+                );
+              } else {
+                loadFile(localFileUrl(preparedUrl));
+                loadLocalAudioTracks();
+              }
             })
             .catch((error: unknown) => {
               prepareActive = false;

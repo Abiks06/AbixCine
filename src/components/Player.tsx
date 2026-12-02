@@ -123,6 +123,8 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   const playhead = useMemo(() => createPlayhead(), []);
   const setTime = playhead.set;
   const [dur, setDur] = useState(0);
+  /** Full media duration known from ffprobe for live-growing local HLS transmuxes. */
+  const knownDurationRef = useRef(0);
   const setBuffered = playhead.setBuffered;
   // Never start nearly silent: a saved volume under 15% (or an unreadable one) resets to 100%,
   // preventing accidental trackpad wheel drains from keeping every future launch quiet.
@@ -260,7 +262,12 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   const position = () => {
     const v = video.current;
     if (curRef.current?.kind === "embed") return embedPos.current;
-    return { time: v?.currentTime ?? 0, duration: v?.duration || 0 };
+    const rawDur = v?.duration ?? 0;
+    const duration =
+      Number.isFinite(rawDur) && rawDur > 0
+        ? Math.max(rawDur, knownDurationRef.current)
+        : knownDurationRef.current;
+    return { time: v?.currentTime ?? 0, duration };
   };
   /** Save the playhead now (before switching source or audio) so the next stream resumes there. */
   const saveNow = () => {
@@ -447,6 +454,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     hlsRef,
     initPtsRef,
     keepPausedRef,
+    knownDurationRef,
     localAudioModeRef,
     localAudioRef,
     manualAudio,
@@ -1168,8 +1176,11 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
           if (e.detail > 1) return;
           clickTimer.current = window.setTimeout(toggle, 220);
         }}
-        onDoubleClick={() => {
-          if (isEmbed) return;
+        onDoubleClick={(e) => {
+          if (isEmbed || sheet) return;
+          if ((e.target as HTMLElement | null)?.closest?.("button, a, input, select, textarea, .pbar, .ptop, .pbot, .psheet, .pnext, .pload-card")) {
+            return;
+          }
           clearTimeout(clickTimer.current);
           toggleFull();
         }}
@@ -1245,7 +1256,10 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
                 setVideoHeight(h);
               }}
               onProgress={(e) => setBuffered(bufferedAhead(e.currentTarget))}
-              onDurationChange={(e) => setDur(e.currentTarget.duration)}
+              onDurationChange={(e) => {
+                const raw = e.currentTarget.duration;
+                setDur(Number.isFinite(raw) && raw > 0 ? Math.max(raw, knownDurationRef.current) : knownDurationRef.current);
+              }}
               onSeeking={() => setEnded(false)}
               onEnded={() => {
                 const v = video.current;

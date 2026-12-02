@@ -542,6 +542,14 @@ fn register_local_media_cache_root(dir: &Path) {
     }
 }
 
+pub(crate) fn local_media_cache_root() -> Option<PathBuf> {
+    LOCAL_MEDIA_CACHE_ROOT
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+}
+
 fn all_allowed_roots() -> Result<Vec<PathBuf>, String> {
     let mut allowed_roots = LIBRARY_ROOTS
         .get_or_init(|| Mutex::new(Vec::new()))
@@ -644,16 +652,6 @@ fn is_text_sub_codec(codec: &str) -> bool {
     )
 }
 
-fn has_multichannel_audio(probe: &serde_json::Value) -> bool {
-    probe
-        .get("streams")
-        .and_then(serde_json::Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter(|s| s.get("codec_type").and_then(serde_json::Value::as_str) == Some("audio"))
-        .any(|s| s.get("channels").and_then(serde_json::Value::as_u64).is_some_and(|ch| ch > 2))
-}
-
 fn audio_downmix_filter(channels: Option<u64>) -> Option<&'static str> {
     if channels.unwrap_or(2) > 2 {
         Some("pan=stereo|FL=0.5*FL+0.707*FC+0.35*BL+0.35*SL+0.35*LFE|FR=0.5*FR+0.707*FC+0.35*BR+0.35*SR+0.35*LFE")
@@ -662,10 +660,30 @@ fn audio_downmix_filter(channels: Option<u64>) -> Option<&'static str> {
     }
 }
 
+fn is_attached_pic_stream(s: &serde_json::Value) -> bool {
+    s.get("disposition")
+        .and_then(|d| d.get("attached_pic"))
+        .and_then(serde_json::Value::as_u64)
+        == Some(1)
+}
+
+fn primary_video_codec(probe: &serde_json::Value) -> Option<String> {
+    let streams = probe
+        .get("streams")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten();
+    streams
+        .filter(|s| {
+            s.get("codec_type").and_then(serde_json::Value::as_str) == Some("video")
+                && !is_attached_pic_stream(s)
+        })
+        .filter_map(|s| s.get("codec_name").and_then(serde_json::Value::as_str))
+        .map(|s| s.trim().to_ascii_lowercase())
+        .next()
+}
+
 fn media_needs_audio_conversion(path: &Path, probe: &serde_json::Value) -> bool {
-    if has_multichannel_audio(probe) {
-        return true;
-    }
     let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let streams = probe
         .get("streams")
@@ -673,9 +691,13 @@ fn media_needs_audio_conversion(path: &Path, probe: &serde_json::Value) -> bool 
         .into_iter()
         .flatten()
         .collect::<Vec<_>>();
+    // Ignore embedded cover-art streams (`attached_pic == 1`, e.g. mjpeg/png in MKVs).
     let video_codecs: Vec<String> = streams
         .iter()
-        .filter(|s| s.get("codec_type").and_then(serde_json::Value::as_str) == Some("video"))
+        .filter(|s| {
+            s.get("codec_type").and_then(serde_json::Value::as_str) == Some("video")
+                && !is_attached_pic_stream(s)
+        })
         .filter_map(|s| s.get("codec_name").and_then(serde_json::Value::as_str))
         .map(|s| s.trim().to_ascii_lowercase())
         .collect();
@@ -685,16 +707,22 @@ fn media_needs_audio_conversion(path: &Path, probe: &serde_json::Value) -> bool 
         .filter_map(|s| s.get("codec_name").and_then(serde_json::Value::as_str))
         .map(|s| s.trim().to_ascii_lowercase())
         .collect();
+    // Chromium/WebView2 natively decodes & downmixes multichannel AAC/Opus/FLAC/MP3; only audio
+    // codecs WebView2 cannot decode (AC3, EAC3, DTS, TrueHD, PCM, WMA, etc.) require conversion.
     match extension.as_str() {
-        "mp4" | "m4v" | "mov" => audio_codecs.iter().any(|c| !["aac", "mp3"].contains(&c.as_str())),
+        "mp4" | "m4v" | "mov" => {
+            audio_codecs
+                .iter()
+                .any(|c| !["aac", "mp3", "opus", "flac"].contains(&c.as_str()))
+        }
         "mkv" => {
             video_codecs.is_empty()
                 || video_codecs
                     .iter()
-                    .any(|c| !["h264", "avc1", "vp8", "vp9", "av1"].contains(&c.as_str()))
+                    .any(|c| !["h264", "avc1", "hevc", "h265", "vp8", "vp9", "av1"].contains(&c.as_str()))
                 || audio_codecs
                     .iter()
-                    .any(|c| !["aac", "mp3", "opus", "vorbis"].contains(&c.as_str()))
+                    .any(|c| !["aac", "mp3", "opus", "vorbis", "flac"].contains(&c.as_str()))
         }
         "webm" => audio_codecs.iter().any(|c| !["opus", "vorbis"].contains(&c.as_str())),
         _ => true,
@@ -714,12 +742,8 @@ fn stable_hash(parts: &[&[u8]]) -> u64 {
     h
 }
 
-/// The stereo audio codecs a browser plays natively inside MP4 (these can be copied instead of
-/// downmixed/normalized; 5.1/7.1 streams are re-encoded with dialogue-focused stereo matrices).
+/// Audio codecs that can be stream-copied directly into MP4/fMP4 without re-encoding.
 fn mp4_audio_compatible(probe: &serde_json::Value) -> bool {
-    if has_multichannel_audio(probe) {
-        return false;
-    }
     let codecs: Vec<&str> = probe
         .get("streams")
         .and_then(serde_json::Value::as_array)
@@ -728,16 +752,63 @@ fn mp4_audio_compatible(probe: &serde_json::Value) -> bool {
         .filter(|s| s.get("codec_type").and_then(serde_json::Value::as_str) == Some("audio"))
         .filter_map(|s| s.get("codec_name").and_then(serde_json::Value::as_str))
         .collect();
-    !codecs.is_empty() && codecs.iter().all(|c| ["aac", "mp3"].contains(c))
+    !codecs.is_empty() && codecs.iter().all(|c| ["aac", "mp3", "opus", "flac"].contains(c))
+}
+
+fn dir_size_bytes(dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    entries
+        .flatten()
+        .filter_map(|e| e.metadata().ok())
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+        .fold(0u64, u64::saturating_add)
+}
+
+fn hls_playlist_complete(text: &str) -> bool {
+    text.contains("#EXT-X-ENDLIST")
+}
+
+fn hls_playlist_duration(text: &str) -> f64 {
+    let mut total = 0.0_f64;
+    for line in text.lines() {
+        if let Some(rest) = line.trim().strip_prefix("#EXTINF:") {
+            let num = rest.split(',').next().unwrap_or("").trim();
+            if let Ok(sec) = num.parse::<f64>() {
+                if sec.is_finite() && sec > 0.0 {
+                    total += sec;
+                }
+            }
+        }
+    }
+    total
+}
+
+fn hls_playlist_segment_count(text: &str) -> usize {
+    text.lines()
+        .filter(|l| {
+            let t = l.trim();
+            !t.is_empty() && !t.starts_with('#')
+        })
+        .count()
 }
 
 /// Remove conversions that never finished (the app was closed mid-way).
 fn sweep_partials(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for e in entries.flatten() {
-        let name = e.file_name();
-        if name.to_string_lossy().contains(".partial.") {
-            let _ = std::fs::remove_file(e.path());
+        let path = e.path();
+        let name = e.file_name().to_string_lossy().into_owned();
+        if path.is_file() && name.contains(".partial.") {
+            let _ = std::fs::remove_file(&path);
+        } else if path.is_dir() && name.starts_with("hls-") {
+            let playlist = path.join("playlist.m3u8");
+            let complete = std::fs::read_to_string(&playlist)
+                .map(|t| hls_playlist_complete(&t))
+                .unwrap_or(false);
+            if !complete {
+                let _ = std::fs::remove_dir_all(&path);
+            }
         }
     }
 }
@@ -745,35 +816,43 @@ fn sweep_partials(dir: &Path) {
 /// Evict oldest completed conversions in `local-media` once total size exceeds `max_bytes`.
 fn prune_local_media_cache(cache_dir: &Path, max_bytes: u64, preserve: Option<&Path>) {
     let Ok(entries) = std::fs::read_dir(cache_dir) else { return };
-    let mut files: Vec<(PathBuf, u64, std::time::SystemTime)> = Vec::new();
+    let mut items: Vec<(PathBuf, bool, u64, std::time::SystemTime)> = Vec::new();
     let mut total: u64 = 0;
     for ent in entries.flatten() {
         let path = ent.path();
-        if !path.is_file() {
-            continue;
-        }
         let name = ent.file_name().to_string_lossy().into_owned();
-        if name.contains(".partial.") || !name.to_ascii_lowercase().ends_with(".mp4") {
-            continue;
-        }
         let Ok(meta) = ent.metadata() else { continue };
-        let len = meta.len();
+        let (is_dir, len) = if path.is_file() {
+            if name.contains(".partial.") || !name.to_ascii_lowercase().ends_with(".mp4") {
+                continue;
+            }
+            (false, meta.len())
+        } else if path.is_dir() && name.starts_with("hls-") {
+            (true, dir_size_bytes(&path))
+        } else {
+            continue;
+        };
         total = total.saturating_add(len);
         if preserve.is_some_and(|p| p == path) {
             continue;
         }
         let modified = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
-        files.push((path, len, modified));
+        items.push((path, is_dir, len, modified));
     }
     if total <= max_bytes {
         return;
     }
-    files.sort_by_key(|(_, _, modified)| *modified);
-    for (path, len, _) in files {
+    items.sort_by_key(|(_, _, _, modified)| *modified);
+    for (path, is_dir, len, _) in items {
         if total <= max_bytes {
             break;
         }
-        if std::fs::remove_file(&path).is_ok() {
+        let ok = if is_dir {
+            std::fs::remove_dir_all(&path).is_ok()
+        } else {
+            std::fs::remove_file(&path).is_ok()
+        };
+        if ok {
             total = total.saturating_sub(len);
         }
     }
@@ -817,16 +896,20 @@ mod local_media_tests {
         ));
         assert!(media_needs_audio_conversion(
             Path::new("Film.mkv"),
-            &probe(&[("video", "h264"), ("audio", "ac3")]),
+            &probe(&[("video", "h264"), ("audio", "eac3")]),
         ));
         assert!(media_needs_audio_conversion(
             Path::new("Film.mkv"),
-            &probe(&[("video", "hevc"), ("audio", "aac")]),
+            &probe(&[("video", "h264"), ("audio", "dts")]),
+        ));
+        assert!(media_needs_audio_conversion(
+            Path::new("Film.mkv"),
+            &probe(&[("video", "mpeg4"), ("audio", "aac")]),
         ));
     }
 
     #[test]
-    fn leaves_supported_mp4_and_webm_audio_alone() {
+    fn leaves_supported_mp4_mkv_and_webm_media_alone_including_cover_art_and_surround_aac() {
         assert!(!media_needs_audio_conversion(
             Path::new("Film.mp4"),
             &probe(&[("video", "h264"), ("audio", "aac")]),
@@ -837,28 +920,47 @@ mod local_media_tests {
         ));
         assert!(!media_needs_audio_conversion(
             Path::new("Film.mkv"),
+            &probe(&[("video", "hevc"), ("audio", "aac")]),
+        ));
+        assert!(!media_needs_audio_conversion(
+            Path::new("Film.mkv"),
             &probe(&[("video", "vp9"), ("audio", "opus")]),
         ));
         assert!(!media_needs_audio_conversion(
             Path::new("Clip.webm"),
             &probe(&[("video", "vp9"), ("audio", "opus")]),
         ));
-    }
-
-    #[test]
-    fn downmixes_multichannel_mp4_audio_with_center_dialogue_matrix() {
-        let surround = serde_json::json!({
+        // MKVs with embedded JPEG cover art (`attached_pic: 1`) must NOT trigger remux.
+        let mkv_with_cover = serde_json::json!({
+            "streams": [
+                { "index": 0, "codec_type": "video", "codec_name": "h264" },
+                { "index": 1, "codec_type": "audio", "codec_name": "aac", "channels": 2 },
+                { "index": 2, "codec_type": "video", "codec_name": "mjpeg", "disposition": { "attached_pic": 1 } }
+            ]
+        });
+        assert!(!media_needs_audio_conversion(Path::new("Show.mkv"), &mkv_with_cover));
+        // Multichannel AAC/Opus plays natively in Chromium/WebView2 without watch-time conversion.
+        let surround_aac = serde_json::json!({
             "streams": [
                 { "index": 0, "codec_type": "video", "codec_name": "h264" },
                 { "index": 1, "codec_type": "audio", "codec_name": "aac", "channels": 6 }
             ]
         });
-        assert!(has_multichannel_audio(&surround));
-        assert!(!mp4_audio_compatible(&surround));
-        assert!(media_needs_audio_conversion(Path::new("Film.mp4"), &surround));
-        assert!(media_needs_audio_conversion(Path::new("Film.mkv"), &surround));
+        assert!(mp4_audio_compatible(&surround_aac));
+        assert!(!media_needs_audio_conversion(Path::new("Film.mp4"), &surround_aac));
+        assert!(!media_needs_audio_conversion(Path::new("Film.mkv"), &surround_aac));
         assert!(audio_downmix_filter(Some(6)).is_some_and(|f| f.contains("pan=stereo")));
         assert!(audio_downmix_filter(Some(2)).is_none());
+    }
+
+    #[test]
+    fn hls_playlist_helpers_sum_durations_and_detect_endlist() {
+        let partial = "#EXTM3U\n#EXT-X-VERSION:7\n#EXTINF:4.004,\nseg_00000.m4s\n#EXTINF:3.996,\nseg_00001.m4s\n";
+        assert!(!hls_playlist_complete(partial));
+        assert_eq!(hls_playlist_segment_count(partial), 2);
+        assert!((hls_playlist_duration(partial) - 8.0).abs() < 0.01);
+        let done = format!("{partial}#EXT-X-ENDLIST\n");
+        assert!(hls_playlist_complete(&done));
     }
 
     #[test]
@@ -1262,6 +1364,15 @@ struct LocalPrepareProgress {
     percent: f64,
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PreparedLocalMedia {
+    /// Local file path (when `is_hls == false`) or loopback gateway `.m3u8` URL (when `is_hls == true`).
+    url: String,
+    is_hls: bool,
+    duration_sec: Option<f64>,
+}
+
 fn is_prepare_superseded(expected_gen: Option<u64>) -> bool {
     expected_gen.is_some_and(|g| LOCAL_PREPARE_GEN.load(Ordering::SeqCst) != g)
 }
@@ -1275,10 +1386,13 @@ fn prepare_local_media_file(
     ffprobe: PathBuf,
     audio_index: Option<u32>,
     force_remux: bool,
+    start_at_sec: Option<f64>,
     expected_gen: Option<u64>,
-) -> Result<String, String> {
+) -> Result<PreparedLocalMedia, String> {
     use std::io::{BufRead, BufReader, Read};
     use std::process::Stdio;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
 
     if is_prepare_superseded(expected_gen) {
         return Err("cancelled".into());
@@ -1296,6 +1410,16 @@ fn prepare_local_media_file(
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|time| time.as_nanos())
         .unwrap_or_default();
+    let hls_dir_name_for = |chosen: Option<u32>| {
+        let key = stable_hash(&[
+            canonical.to_string_lossy().as_bytes(),
+            &metadata.len().to_le_bytes(),
+            &modified.to_le_bytes(),
+            b"abixcine-local-hls-v1",
+            &chosen.map(|i| i.to_le_bytes()).unwrap_or([0xff; 4]),
+        ]);
+        format!("hls-{key:016x}")
+    };
     let cache_path_for = |chosen: Option<u32>| {
         let key = stable_hash(&[
             canonical.to_string_lossy().as_bytes(),
@@ -1306,10 +1430,29 @@ fn prepare_local_media_file(
         ]);
         cache_dir.join(format!("{key:016x}.mp4"))
     };
-    // Instant cache hit before spawning ffprobe.exe on repeat plays of already-prepared files.
+
+    // Instant cache hit BEFORE spawning ffprobe.exe on repeat plays of already-prepared files.
+    let fast_hls_name = hls_dir_name_for(audio_index);
+    if let Some(hls_url) = gateway::local_hls_url(&fast_hls_name, "playlist.m3u8") {
+        let pl = cache_dir.join(&fast_hls_name).join("playlist.m3u8");
+        if let Ok(text) = std::fs::read_to_string(&pl) {
+            if hls_playlist_complete(&text) && hls_playlist_segment_count(&text) > 0 {
+                let dur = hls_playlist_duration(&text);
+                return Ok(PreparedLocalMedia {
+                    url: hls_url,
+                    is_hls: true,
+                    duration_sec: (dur > 0.0).then_some(dur),
+                });
+            }
+        }
+    }
     let fast_output = cache_path_for(audio_index);
     if fast_output.metadata().map(|m| m.len() > 0).unwrap_or(false) {
-        return Ok(fast_output.to_string_lossy().into_owned());
+        return Ok(PreparedLocalMedia {
+            url: fast_output.to_string_lossy().into_owned(),
+            is_hls: false,
+            duration_sec: None,
+        });
     }
 
     let mut probe_cmd = background_command(&ffprobe);
@@ -1318,7 +1461,7 @@ fn prepare_local_media_file(
             "-v",
             "error",
             "-show_entries",
-            "format=duration:stream=index,codec_type,codec_name,channels",
+            "format=duration:stream=index,codec_type,codec_name,channels:stream_disposition=attached_pic",
             "-of",
             "json",
         ])
@@ -1336,22 +1479,291 @@ fn prepare_local_media_file(
         .and_then(|s| s.parse::<f64>().ok())
         .filter(|&d| d.is_finite() && d > 0.0);
     // WebView2 can't switch audio tracks itself (no HTMLMediaElement.audioTracks), so choosing
-    // a specific track (including returning to Track 0 on a multi-audio file) prepares an isolated track copy.
+    // a specific track (including returning to Track 0 on a multi-audio file) prepares an isolated track stream.
     let audio_count = audio_stream_count(&probe);
     let chosen_audio = audio_index.filter(|&i| i < audio_count && (i > 0 || audio_count > 1));
     let can_fast_path_default = chosen_audio.is_none() || chosen_audio == Some(0);
     if !force_remux && can_fast_path_default && !media_needs_audio_conversion(&canonical, &probe) {
-        return Ok(canonical.to_string_lossy().into_owned());
+        return Ok(PreparedLocalMedia {
+            url: canonical.to_string_lossy().into_owned(),
+            is_hls: false,
+            duration_sec,
+        });
     }
     let ffmpeg = ffmpeg?;
 
+    let hls_name = hls_dir_name_for(chosen_audio);
+    let hls_dir = cache_dir.join(&hls_name);
+    if let Some(hls_url) = gateway::local_hls_url(&hls_name, "playlist.m3u8") {
+        let pl = hls_dir.join("playlist.m3u8");
+        if let Ok(text) = std::fs::read_to_string(&pl) {
+            if hls_playlist_complete(&text) && hls_playlist_segment_count(&text) > 0 {
+                let dur = hls_playlist_duration(&text);
+                return Ok(PreparedLocalMedia {
+                    url: hls_url,
+                    is_hls: true,
+                    duration_sec: duration_sec.or((dur > 0.0).then_some(dur)),
+                });
+            }
+        }
+    }
+
     let output = cache_path_for(chosen_audio);
     if output.metadata().map(|m| m.len() > 0).unwrap_or(false) {
-        return Ok(output.to_string_lossy().into_owned());
+        return Ok(PreparedLocalMedia {
+            url: output.to_string_lossy().into_owned(),
+            is_hls: false,
+            duration_sec,
+        });
     }
     if is_prepare_superseded(expected_gen) {
         return Err("cancelled".into());
     }
+
+    let copy_audio = match chosen_audio {
+        Some(i) => nth_audio_codec(&probe, i)
+            .is_some_and(|c| matches!(c.as_str(), "aac" | "mp3" | "opus" | "flac")),
+        None => mp4_audio_compatible(&probe),
+    };
+    let target_channels = chosen_audio
+        .and_then(|i| nth_audio_channels(&probe, i))
+        .or_else(|| nth_audio_channels(&probe, 0));
+    let v_codec = primary_video_codec(&probe);
+
+    // Preferred instant-start path: live streaming HLS transmux via the loopback gateway.
+    // Playback begins as soon as the first segment (~0.4–1s) covers the start/resume timestamp,
+    // while FFmpeg finishes the rest of the file in the background with ZERO +faststart rewrite.
+    if let Some(hls_url) = gateway::local_hls_url(&hls_name, "playlist.m3u8") {
+        let _ = std::fs::remove_dir_all(&hls_dir);
+        std::fs::create_dir_all(&hls_dir).map_err(|e| e.to_string())?;
+        prune_local_media_cache(&cache_dir, LOCAL_MEDIA_CACHE_CAP_BYTES, Some(&hls_dir));
+
+        let use_fmp4 = matches!(
+            v_codec.as_deref(),
+            Some("h264" | "avc1" | "hevc" | "h265" | "vp9" | "av1")
+        );
+        let is_hevc = matches!(v_codec.as_deref(), Some("hevc" | "h265"));
+        let mut command = background_command(&ffmpeg);
+        command
+            .current_dir(&hls_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
+            .arg(&canonical)
+            // `V` (capital) skips attached pictures: `v:0` picked an MKV's embedded cover JPEG over the film.
+            .args(["-map", "0:V:0", "-map"])
+            .arg(match chosen_audio {
+                Some(i) => format!("0:a:{i}"),
+                None => "0:a?".to_string(),
+            })
+            .args(["-c:v", "copy"]);
+        if use_fmp4 && is_hevc {
+            command.args(["-tag:v", "hvc1"]);
+        }
+        if copy_audio {
+            command.args(["-c:a", "copy", "-map_metadata", "0", "-sn", "-dn"]);
+        } else {
+            if let Some(af) = audio_downmix_filter(target_channels) {
+                command.args(["-af", af]);
+            }
+            command.args([
+                "-c:a",
+                "aac",
+                "-ac",
+                "2",
+                "-b:a",
+                "256k",
+                "-map_metadata",
+                "0",
+                "-sn",
+                "-dn",
+            ]);
+        }
+        command.args([
+            "-f",
+            "hls",
+            "-hls_time",
+            "4",
+            "-hls_list_size",
+            "0",
+            "-hls_playlist_type",
+            "event",
+        ]);
+        if use_fmp4 {
+            command.args([
+                "-hls_segment_type",
+                "fmp4",
+                "-hls_fmp4_init_filename",
+                "init.mp4",
+                "-hls_flags",
+                "independent_segments",
+                "-hls_segment_filename",
+                "seg_%05d.m4s",
+            ]);
+        } else {
+            command.args(["-hls_segment_filename", "seg_%05d.ts"]);
+        }
+        command.args(["-progress", "pipe:1", "playlist.m3u8"]);
+
+        let mut child = command
+            .spawn()
+            .map_err(|e| format!("Could not start local audio transmux: {e}"))?;
+        let child_pid = child.id();
+        if let Some(g) = expected_gen {
+            let mut slot = local_prepare_pid_slot().lock().unwrap_or_else(|e| e.into_inner());
+            *slot = Some((g, child_pid));
+            drop(slot);
+            if is_prepare_superseded(expected_gen) {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = std::fs::remove_dir_all(&hls_dir);
+                return Err("cancelled".into());
+            }
+        }
+
+        let start_target = start_at_sec
+            .filter(|s| s.is_finite() && *s > 4.0)
+            .map(|s| {
+                let capped = duration_sec.map(|d| s.min((d - 6.0).max(0.0))).unwrap_or(s);
+                (capped + 4.0).max(2.0)
+            })
+            .unwrap_or(2.0);
+        let startup_done = Arc::new(AtomicBool::new(false));
+        let bg_done = Arc::new(AtomicBool::new(false));
+        let bg_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+
+        let startup_done_bg = Arc::clone(&startup_done);
+        let bg_done_bg = Arc::clone(&bg_done);
+        let bg_error_bg = Arc::clone(&bg_error);
+        let hls_dir_bg = hls_dir.clone();
+        let app_bg = app.clone();
+        let event_path = raw_path.unwrap_or_else(|| canonical.to_string_lossy().into_owned());
+
+        std::thread::spawn(move || {
+            let _guard = ActivePidGuard::new(child_pid);
+            let stderr_handle = child.stderr.take().map(|mut se| {
+                std::thread::spawn(move || {
+                    let mut s = String::new();
+                    let _ = se.read_to_string(&mut s);
+                    s
+                })
+            });
+            if let Some(stdout) = child.stdout.take() {
+                let reader = BufReader::new(stdout);
+                let mut last_emit = std::time::Instant::now()
+                    .checked_sub(std::time::Duration::from_millis(200))
+                    .unwrap_or_else(std::time::Instant::now);
+                let mut last_pct = -1.0_f64;
+                for line in reader.lines().map_while(Result::ok) {
+                    if startup_done_bg.load(Ordering::Relaxed) {
+                        continue;
+                    }
+                    if let Some(val) = line.strip_prefix("out_time_us=") {
+                        if let Ok(us) = val.trim().parse::<u64>() {
+                            let cur_sec = (us as f64) / 1_000_000.0;
+                            let pct = (cur_sec / start_target.max(1.0) * 100.0).clamp(1.0, 99.0);
+                            if pct - last_pct >= 2.0 || last_emit.elapsed().as_millis() >= 150 {
+                                last_pct = pct;
+                                last_emit = std::time::Instant::now();
+                                if let Some(ref handle) = app_bg {
+                                    let _ = handle.emit(
+                                        "abx://local-prepare-progress",
+                                        LocalPrepareProgress {
+                                            path: event_path.clone(),
+                                            percent: pct,
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let status = child.wait();
+            if expected_gen.is_some() {
+                let mut slot = local_prepare_pid_slot().lock().unwrap_or_else(|e| e.into_inner());
+                if slot.is_some_and(|(g, _)| Some(g) == expected_gen) {
+                    *slot = None;
+                }
+            }
+            let detail = stderr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+            let superseded = is_prepare_superseded(expected_gen);
+            let pl_complete = std::fs::read_to_string(hls_dir_bg.join("playlist.m3u8"))
+                .map(|t| hls_playlist_complete(&t))
+                .unwrap_or(false);
+            let ok = status.as_ref().is_ok_and(|s| s.success()) && !superseded;
+            if !ok {
+                if !superseded {
+                    let tail = detail
+                        .chars()
+                        .rev()
+                        .take(900)
+                        .collect::<String>()
+                        .chars()
+                        .rev()
+                        .collect::<String>();
+                    let msg = if tail.trim().is_empty() {
+                        "Could not convert local audio".to_string()
+                    } else {
+                        format!("Could not convert local audio: {tail}")
+                    };
+                    if let Ok(mut err_slot) = bg_error_bg.lock() {
+                        *err_slot = Some(msg);
+                    }
+                }
+                if !pl_complete {
+                    let _ = std::fs::remove_dir_all(&hls_dir_bg);
+                }
+            }
+            bg_done_bg.store(true, Ordering::Release);
+        });
+
+        let playlist_path = hls_dir.join("playlist.m3u8");
+        let init_path = hls_dir.join("init.mp4");
+        let wait_started = std::time::Instant::now();
+        let max_wait = std::time::Duration::from_secs(if start_target > 10.0 { 180 } else { 30 });
+        loop {
+            if is_prepare_superseded(expected_gen) {
+                startup_done.store(true, Ordering::Release);
+                terminate_pid(child_pid);
+                return Err("cancelled".into());
+            }
+            let init_ok = !use_fmp4 || init_path.metadata().map(|m| m.len() > 0).unwrap_or(false);
+            if init_ok {
+                if let Ok(text) = std::fs::read_to_string(&playlist_path) {
+                    let segs = hls_playlist_segment_count(&text);
+                    let covered = hls_playlist_duration(&text);
+                    let complete = hls_playlist_complete(&text);
+                    if segs > 0 && (covered >= start_target || complete || bg_done.load(Ordering::Acquire)) {
+                        startup_done.store(true, Ordering::Release);
+                        return Ok(PreparedLocalMedia {
+                            url: hls_url,
+                            is_hls: true,
+                            duration_sec: duration_sec.or((covered > 0.0).then_some(covered)),
+                        });
+                    }
+                }
+            }
+            if bg_done.load(Ordering::Acquire) {
+                startup_done.store(true, Ordering::Release);
+                let err = bg_error
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.clone())
+                    .unwrap_or_else(|| "Could not convert local audio".to_string());
+                return Err(err);
+            }
+            if wait_started.elapsed() > max_wait {
+                startup_done.store(true, Ordering::Release);
+                terminate_pid(child_pid);
+                return Err("Timed out starting local audio stream".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
+    // Fallback when loopback gateway is unavailable: write cached MP4 file.
     prune_local_media_cache(&cache_dir, LOCAL_MEDIA_CACHE_CAP_BYTES, Some(&output));
 
     let partial = output.with_extension("partial.mp4");
@@ -1363,28 +1775,14 @@ fn prepare_local_media_file(
         .stderr(Stdio::piped())
         .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
         .arg(&canonical)
-        // `V` (capital) skips attached pictures: `v:0` picked an MKV's embedded cover JPEG over the film.
         .args(["-map", "0:V:0", "-map"])
         .arg(match chosen_audio {
             Some(i) => format!("0:a:{i}"),
             None => "0:a?".to_string(),
         });
-    // Audio the browser already plays is copied (a remux takes seconds, not minutes). Anything
-    // else becomes stereo AAC: 5.1 squeezed into 192k sounded thin, and browsers downmix
-    // multichannel AAC unpredictably.
-    let copy_audio = match chosen_audio {
-        Some(i) => {
-            nth_audio_codec(&probe, i).is_some_and(|c| c == "aac" || c == "mp3")
-                && nth_audio_channels(&probe, i).is_none_or(|ch| ch <= 2)
-        }
-        None => mp4_audio_compatible(&probe),
-    };
     if copy_audio {
         command.args(["-c:v", "copy", "-c:a", "copy", "-map_metadata", "0", "-sn", "-dn"]);
     } else {
-        let target_channels = chosen_audio
-            .and_then(|i| nth_audio_channels(&probe, i))
-            .or_else(|| nth_audio_channels(&probe, 0));
         command.args(["-c:v", "copy"]);
         if let Some(af) = audio_downmix_filter(target_channels) {
             command.args(["-af", af]);
@@ -1491,7 +1889,11 @@ fn prepare_local_media_file(
         let _ = std::fs::remove_file(&partial);
         e.to_string()
     })?;
-    Ok(output.to_string_lossy().into_owned())
+    Ok(PreparedLocalMedia {
+        url: output.to_string_lossy().into_owned(),
+        is_hls: false,
+        duration_sec,
+    })
 }
 
 #[derive(serde::Serialize)]
@@ -1574,7 +1976,8 @@ async fn prepare_local_media(
     path: String,
     audio_index: Option<u32>,
     force_remux: Option<bool>,
-) -> Result<String, String> {
+    start_at: Option<f64>,
+) -> Result<PreparedLocalMedia, String> {
     let raw_path = path.clone();
     let path = PathBuf::from(path);
     let cache_dir = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("local-media");
@@ -1610,6 +2013,7 @@ async fn prepare_local_media(
             ffprobe,
             audio_index,
             force_remux.unwrap_or(false),
+            start_at,
             Some(my_gen),
         )
     })
@@ -2076,21 +2480,161 @@ static FULLSCREEN_STATE: std::sync::Mutex<FullscreenState> =
         was_maximized: false,
     });
 
+#[cfg(windows)]
+static SAVED_WINDOW_PLACEMENT: std::sync::Mutex<Option<windows::Win32::UI::WindowsAndMessaging::WINDOWPLACEMENT>> =
+    std::sync::Mutex::new(None);
+
+fn apply_window_fullscreen_on_main_thread(
+    w: &tauri::WebviewWindow,
+    fullscreen: bool,
+) -> Result<bool, String> {
+    let (op, was_maximized) = {
+        let actual_full = w.is_fullscreen().unwrap_or(false);
+        let mut st = FULLSCREEN_STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let op = plan_fullscreen_transition(&mut st, actual_full, fullscreen, || {
+            w.is_maximized().unwrap_or(false)
+        });
+        (op, st.was_maximized)
+    };
+    let res = match op {
+        FullscreenOp::Noop(active) => Ok(active),
+        FullscreenOp::Enter => {
+            #[cfg(windows)]
+            {
+                use windows::Win32::Foundation::HWND;
+                use windows::Win32::UI::WindowsAndMessaging::{GetWindowPlacement, WINDOWPLACEMENT};
+                if let Ok(raw_hwnd) = w.hwnd() {
+                    let hwnd = HWND(raw_hwnd.0);
+                    let mut wp = WINDOWPLACEMENT {
+                        length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+                        ..Default::default()
+                    };
+                    if unsafe { GetWindowPlacement(hwnd, &mut wp) }.is_ok() {
+                        if let Ok(mut slot) = SAVED_WINDOW_PLACEMENT.lock() {
+                            *slot = Some(wp);
+                        }
+                    }
+                }
+                // Clear WS_MAXIMIZE before tao's set_fullscreen(true): tao-0.37 leaves MAXIMIZED
+                // set in WindowFlags and calls ShowWindow(SW_MAXIMIZE) over borderless fullscreen,
+                // which lets DWM/taskbar clip or misalign the fullscreen window.
+                if was_maximized {
+                    let _ = w.unmaximize();
+                }
+            }
+            #[cfg(not(windows))]
+            let _ = was_maximized;
+
+            w.set_fullscreen(true).map_err(|e| e.to_string())?;
+
+            #[cfg(windows)]
+            {
+                use windows::Win32::Foundation::HWND;
+                use windows::Win32::UI::WindowsAndMessaging::{
+                    SetWindowPos, HWND_TOP, SWP_FRAMECHANGED, SWP_SHOWWINDOW,
+                };
+                if let (Ok(raw_hwnd), Ok(Some(mon))) = (w.hwnd(), w.current_monitor()) {
+                    let hwnd = HWND(raw_hwnd.0);
+                    let pos = mon.position();
+                    let size = mon.size();
+                    unsafe {
+                        let _ = SetWindowPos(
+                            hwnd,
+                            Some(HWND_TOP),
+                            pos.x,
+                            pos.y,
+                            size.width as i32,
+                            size.height as i32,
+                            SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+                        );
+                    }
+                }
+            }
+
+            let actual = w.is_fullscreen().unwrap_or(true);
+            let _ = w.emit("abx://fullscreen-changed", actual);
+            Ok(actual)
+        }
+        FullscreenOp::Exit { restore_maximize } => {
+            w.set_fullscreen(false).map_err(|e| e.to_string())?;
+
+            #[cfg(windows)]
+            {
+                use windows::Win32::Foundation::HWND;
+                use windows::Win32::UI::WindowsAndMessaging::{
+                    SetWindowPlacement, SetWindowPos, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE,
+                    SWP_NOZORDER, SWP_SHOWWINDOW, SW_SHOWMAXIMIZED, SW_SHOWNORMAL,
+                };
+                let saved = SAVED_WINDOW_PLACEMENT
+                    .lock()
+                    .ok()
+                    .and_then(|mut slot| slot.take());
+                if let Ok(raw_hwnd) = w.hwnd() {
+                    let hwnd = HWND(raw_hwnd.0);
+                    if let Some(mut wp) = saved {
+                        wp.length = std::mem::size_of::<windows::Win32::UI::WindowsAndMessaging::WINDOWPLACEMENT>() as u32;
+                        wp.showCmd = if restore_maximize {
+                            SW_SHOWMAXIMIZED.0 as u32
+                        } else {
+                            SW_SHOWNORMAL.0 as u32
+                        };
+                        unsafe {
+                            let _ = SetWindowPlacement(hwnd, &wp);
+                        }
+                    }
+                }
+                if restore_maximize {
+                    if !w.is_maximized().unwrap_or(false) {
+                        let _ = w.maximize();
+                    }
+                } else if w.is_maximized().unwrap_or(false) {
+                    let _ = w.unmaximize();
+                }
+                if let Ok(raw_hwnd) = w.hwnd() {
+                    let hwnd = HWND(raw_hwnd.0);
+                    unsafe {
+                        let _ = SetWindowPos(
+                            hwnd,
+                            None,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+                        );
+                    }
+                }
+            }
+            #[cfg(not(windows))]
+            if restore_maximize && !w.is_maximized().unwrap_or(false) {
+                let _ = w.maximize();
+            }
+
+            let actual = w.is_fullscreen().unwrap_or(false);
+            let _ = w.emit("abx://fullscreen-changed", actual);
+            Ok(actual)
+        }
+    };
+    res
+}
+
+#[cfg(windows)]
+pub(crate) fn sync_webview_fullscreen(window: &tauri::WebviewWindow, fullscreen: bool) {
+    let w = window.clone();
+    let _ = window.run_on_main_thread(move || {
+        let _ = apply_window_fullscreen_on_main_thread(&w, fullscreen);
+    });
+}
+
 #[tauri::command]
 async fn get_window_fullscreen(window: tauri::WebviewWindow) -> Result<bool, String> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let w = window.clone();
     window
         .run_on_main_thread(move || {
+            // Pure read: never wipe `was_maximized` or `SAVED_WINDOW_PLACEMENT` during transient
+            // window transitions, or exiting fullscreen loses the user's maximized restore state.
             let res = w.is_fullscreen().map_err(|e| e.to_string());
-            if let Ok(full) = res {
-                if let Ok(mut st) = FULLSCREEN_STATE.lock() {
-                    st.active = full;
-                    if !full {
-                        st.was_maximized = false;
-                    }
-                }
-            }
             let _ = tx.send(res);
         })
         .map_err(|e| e.to_string())?;
@@ -2103,28 +2647,7 @@ async fn set_window_fullscreen(window: tauri::WebviewWindow, fullscreen: bool) -
     let w = window.clone();
     window
         .run_on_main_thread(move || {
-            let op = {
-                let actual_full = w.is_fullscreen().unwrap_or(false);
-                let mut st = FULLSCREEN_STATE.lock().unwrap_or_else(|e| e.into_inner());
-                plan_fullscreen_transition(&mut st, actual_full, fullscreen, || {
-                    w.is_maximized().unwrap_or(false)
-                })
-            };
-            let res = match op {
-                FullscreenOp::Noop(active) => Ok(active),
-                FullscreenOp::Enter => w.set_fullscreen(true).map(|()| true).map_err(|e| e.to_string()),
-                FullscreenOp::Exit { restore_maximize } => {
-                    match w.set_fullscreen(false).map_err(|e| e.to_string()) {
-                        Ok(()) => {
-                            if restore_maximize && !w.is_maximized().unwrap_or(false) {
-                                let _ = w.maximize();
-                            }
-                            Ok(false)
-                        }
-                        Err(e) => Err(e),
-                    }
-                }
-            };
+            let res = apply_window_fullscreen_on_main_thread(&w, fullscreen);
             let _ = tx.send(res);
         })
         .map_err(|e| e.to_string())?;
@@ -2212,7 +2735,11 @@ pub fn run() {
             }
             // Ad, tracker and pop-up shield on the main window, covering every embedded frame.
             if let Some(w) = app.get_webview_window("main") {
-                let _ = w.with_webview(|pw| shield::install(&pw, true, None));
+                let w_fs = w.clone();
+                let _ = w.with_webview(move |pw| {
+                    shield::install(&pw, true, None);
+                    shield::install_fullscreen_sync(&pw, w_fs);
+                });
             }
             // Debug harness: ABX_JS_TEST="<js expression returning a promise of a string>" runs in the
             // main window once the app has loaded; the result is written to the URL hash and printed.

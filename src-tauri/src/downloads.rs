@@ -2515,7 +2515,7 @@ impl DownloadManager {
         let legacy_to_probe: Vec<(String, PathBuf)> = idx
             .items
             .iter()
-            .filter(|it| !it.web_ready && it.audio_codec.is_none())
+            .filter(|it| !it.web_ready)
             .map(|it| (it.id.clone(), PathBuf::from(&it.file_path)))
             .collect();
 
@@ -3535,9 +3535,10 @@ impl DownloadManager {
                         audio_channels,
                     );
 
-                    // If an MP4 or MKV has incompatible or surround audio (e.g. AC3/EAC3 or 5.1/7.1)
-                    // while its video codec is already web-ready, normalize its primary audio track to
-                    // stereo AAC during download so local playback starts instantly without watch-time remux.
+                    // If an MP4 or MKV has incompatible audio (e.g. AC3/EAC3/DTS/TrueHD) while its
+                    // video codec is already web-ready, normalize its audio tracks to stereo AAC
+                    // during download (preserving all tracks & MKV soft subs) so local playback starts
+                    // immediately without watch-time audio conversion.
                     let mut post_stop: Option<JobStop> = None;
                     let can_make_web_ready = is_media_web_ready(
                         &final_container,
@@ -3548,12 +3549,14 @@ impl DownloadManager {
                     if (final_container == "mp4" || final_container == "mkv")
                         && !web_ready
                         && can_make_web_ready
-                        && probed_m.audio_stream_count == 1
+                        && probed_m.audio_stream_count >= 1
                     {
-                        let audio_needs_fix = audio_channels.is_some_and(|ch| ch > 2)
-                            || audio_codec
-                                .as_deref()
-                                .is_some_and(|c| !matches!(c.to_ascii_lowercase().as_str(), "aac" | "mp3"));
+                        let audio_needs_fix = audio_codec.as_deref().is_some_and(|c| {
+                            !matches!(
+                                c.to_ascii_lowercase().as_str(),
+                                "aac" | "mp3" | "opus" | "flac" | "vorbis"
+                            )
+                        });
                         if audio_needs_fix {
                             if let Some(ref app) = app_opt {
                                 if let Ok(ffmpeg) = crate::ffmpeg_tool(app, "ffmpeg") {
@@ -5344,13 +5347,10 @@ fn is_media_web_ready(
     container: &str,
     video_codec_raw: Option<&str>,
     audio_codec: Option<&str>,
-    audio_channels: Option<u32>,
+    _audio_channels: Option<u32>,
 ) -> bool {
-    if audio_channels.is_some_and(|ch| ch > 2) {
-        return false;
-    }
     let vc_ok = match video_codec_raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
-        Some("h264" | "avc1" | "vp8" | "vp9" | "av1") => true,
+        Some("h264" | "avc1" | "hevc" | "h265" | "vp8" | "vp9" | "av1") => true,
         Some(_) | None => false,
     };
     if !vc_ok {
@@ -5358,8 +5358,8 @@ fn is_media_web_ready(
     }
     let ac = audio_codec.map(|a| a.trim().to_ascii_lowercase());
     match container.trim().to_ascii_lowercase().as_str() {
-        "mp4" | "m4v" | "mov" => matches!(ac.as_deref(), None | Some("aac" | "mp3")),
-        "mkv" => matches!(ac.as_deref(), None | Some("aac" | "mp3" | "opus" | "vorbis")),
+        "mp4" | "m4v" | "mov" => matches!(ac.as_deref(), None | Some("aac" | "mp3" | "opus" | "flac")),
+        "mkv" => matches!(ac.as_deref(), None | Some("aac" | "mp3" | "opus" | "vorbis" | "flac")),
         "webm" => matches!(ac.as_deref(), None | Some("opus" | "vorbis")),
         _ => false,
     }
@@ -5609,9 +5609,9 @@ fn normalize_media_audio_to_aac(
         .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
         .arg(path);
     if is_mkv {
-        cmd.args(["-map", "0:V:0", "-map", "0:a:0", "-map", "0:s?", "-dn", "-c:v", "copy", "-c:s", "copy"]);
+        cmd.args(["-map", "0:V:0", "-map", "0:a", "-map", "0:s?", "-dn", "-c:v", "copy", "-c:s", "copy"]);
     } else {
-        cmd.args(["-map", "0:V:0", "-map", "0:a:0", "-sn", "-dn", "-c:v", "copy"]);
+        cmd.args(["-map", "0:V:0", "-map", "0:a", "-sn", "-dn", "-c:v", "copy"]);
     }
     if channels.unwrap_or(2) > 2 {
         cmd.args([
@@ -8362,12 +8362,14 @@ seg2.m4s
     fn is_media_web_ready_checks_container_codecs_and_channels() {
         assert!(is_media_web_ready("mp4", Some("h264"), Some("aac"), Some(2)));
         assert!(is_media_web_ready("mp4", Some("vp9"), Some("mp3"), Some(2)));
+        assert!(is_media_web_ready("mp4", Some("h264"), Some("aac"), Some(6)));
+        assert!(is_media_web_ready("mp4", Some("hevc"), Some("aac"), Some(2)));
         assert!(is_media_web_ready("mkv", Some("h264"), Some("aac"), Some(2)));
-        assert!(is_media_web_ready("mkv", Some("vp9"), Some("opus"), Some(2)));
-        assert!(!is_media_web_ready("mp4", Some("h264"), Some("aac"), Some(6)));
+        assert!(is_media_web_ready("mkv", Some("vp9"), Some("opus"), Some(6)));
         assert!(!is_media_web_ready("mp4", Some("h264"), Some("ac3"), Some(2)));
-        assert!(!is_media_web_ready("mp4", Some("hevc"), Some("aac"), Some(2)));
-        assert!(!is_media_web_ready("mkv", Some("h264"), Some("eac3"), Some(2)));
+        assert!(!is_media_web_ready("mkv", Some("h264"), Some("eac3"), Some(6)));
+        assert!(!is_media_web_ready("mkv", Some("h264"), Some("dts"), Some(6)));
+        assert!(!is_media_web_ready("avi", Some("h264"), Some("aac"), Some(2)));
     }
 
     #[test]
