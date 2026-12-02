@@ -4,7 +4,7 @@ import { Art, sized } from "./Art";
 import { getAuth, leaveGuest, signOut } from "../lib/account";
 import { getTrackingState, useAiringMap, useNowMinute } from "../lib/airing";
 import { encodeKey, isUnreleasedMedia } from "../lib/catalog";
-import { groupDownloadedTitles, useDownloads } from "../lib/downloads";
+import { groupDownloadedTitles, useDownloadedItems } from "../lib/downloads";
 import { useAllProgress } from "../lib/progress";
 import { playHref } from "../lib/play";
 import { matchParts, peekSearch, searchAll } from "../lib/search";
@@ -41,19 +41,39 @@ const CLOSE_MS = 130;
  * focus returns to wherever it came from.
  */
 export function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void }) {
+  // Stays mounted for a beat after closing so it can animate out, and mounts ZERO store
+  // subscriptions while closed so background download/progress ticks never re-render a hidden modal.
+  const [shown, setShown] = useState(open);
+  const returnTo = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      returnTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      setShown(true);
+      return;
+    }
+    const t = setTimeout(() => setShown(false), CLOSE_MS);
+    const back = returnTo.current;
+    returnTo.current = null;
+    if (back?.isConnected) back.focus({ preventScroll: true });
+    return () => clearTimeout(t);
+  }, [open]);
+
+  if (!shown) return null;
+  return <CommandPaletteInner open={open} onClose={onClose} />;
+}
+
+function CommandPaletteInner({ open, onClose }: { open: boolean; onClose: () => void }) {
   const nav = useNavigate();
   const [q, setQ] = useState("");
   const [results, setResults] = useState<Media[]>([]);
   const [busy, setBusy] = useState(false);
   const [sel, setSel] = useState(0);
-  // Stays mounted for a beat after closing so it can animate out.
-  const [shown, setShown] = useState(open);
   const input = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const box = useRef<HTMLDivElement>(null);
-  const returnTo = useRef<HTMLElement | null>(null);
   const history = useSearchHistory();
-  const { items: dlItems } = useDownloads();
+  const dlItems = useDownloadedItems();
   const watchlist = useWatchlist();
   const allProgress = useAllProgress();
   const airingMap = useAiringMap();
@@ -79,21 +99,12 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   }, [open]);
 
   useEffect(() => {
-    if (open) {
-      returnTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      setShown(true);
-      setQ("");
-      setResults([]);
-      setBusy(false);
-      setSel(0);
-      const t = setTimeout(() => input.current?.focus(), 10);
-      return () => clearTimeout(t);
-    }
-    const t = setTimeout(() => setShown(false), CLOSE_MS);
-    // Hand focus back, unless the palette navigated somewhere and that element is gone.
-    const back = returnTo.current;
-    returnTo.current = null;
-    if (back?.isConnected) back.focus({ preventScroll: true });
+    if (!open) return;
+    setQ("");
+    setResults([]);
+    setBusy(false);
+    setSel(0);
+    const t = setTimeout(() => input.current?.focus(), 10);
     return () => clearTimeout(t);
   }, [open]);
 
@@ -218,9 +229,9 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
         : []),
       ...actions.filter((a) => a.label.toLowerCase().includes(low)),
     ];
-    // `shown` refreshes the action labels (they read settings) each time the palette opens.
+    // `open` refreshes the action labels (they read settings) each time the palette opens.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [low, results, history, shown, dlItems, watchlist, allProgress, airingMap, nowMs]);
+  }, [low, results, history, open, dlItems, watchlist, allProgress, airingMap, nowMs]);
 
   useEffect(() => setSel(0), [q, results]);
   useEffect(() => {
@@ -268,7 +279,6 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     [listInd],
   );
 
-  if (!shown) return null;
   const run = (i: Item, play = false) => {
     if (!i.keep) onClose();
     (play && i.play ? i.play : i.run)();

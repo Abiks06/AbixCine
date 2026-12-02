@@ -3,7 +3,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useDownloadPrefs } from "../lib/downloadOverrides";
 import { rankDownloadOptions } from "../lib/downloadRank";
-import { findOfflineDetail, findOfflineSeasonEpisodes, startDownload, useDownloads } from "../lib/downloads";
+import {
+  findDownloadedEntries,
+  findOfflineDetail,
+  findOfflineSeasonEpisodes,
+  hasDownloadedMatchForWatch,
+  startDownload,
+  useDownloadedItems,
+} from "../lib/downloads";
 import { Player, type EpisodeNav } from "../components/Player";
 import { Art, sized } from "../components/Art";
 import { seedState } from "../components/Card";
@@ -20,6 +27,7 @@ import {
   getSeasonEpisodes,
   isUnreleasedMedia,
   parseSeasonEpisodeParams,
+  peekDetail,
   resolveNextEpisode,
   resolvePlaybackRequest,
 } from "../lib/catalog";
@@ -52,9 +60,9 @@ export function Watch() {
   /** A server the viewer chose on the title page or the race screen (ignore if it's an expired stream URL). */
   const rawPreferred = params.get("srv") ?? undefined;
   const preferred = rawPreferred && !isUrlTokenExpired(rawPreferred) ? rawPreferred : undefined;
-  const detail = useAsync(() => getDetail(key), [key]);
-  // Offline / catalog down: local files and Jellyfin only need a title, so fall back to the copy
-  // saved with progress or My List instead of spinning forever.
+  const detail = useAsync(() => getDetail(key), [key], { initialData: peekDetail(key) });
+  // Offline / catalog down / downloaded: local files and Jellyfin only need a title, so use
+  // cached or offline download metadata immediately instead of waiting on a network detail fetch.
   const list = useWatchlist();
   const canonicalKey = detail.data?.canonicalKey ?? detail.data?.key ?? key;
   const dlPrefs = useDownloadPrefs(canonicalKey);
@@ -68,23 +76,35 @@ export function Watch() {
         : [],
     [detail.data],
   );
-  const { items: dlItems } = useDownloads();
+  const dlItems = useDownloadedItems();
   const savedEntry = getEntry(canonicalKey, [key, detail.data?.key, ...courKeys]);
   const preferOffline =
     Boolean((loc.state as { offline?: boolean } | null)?.offline) ||
+    preferred === "downloads" ||
     (typeof navigator !== "undefined" && navigator.onLine === false);
   const offlineDetail = useMemo(
     () => findOfflineDetail(key, dlItems) ?? findOfflineDetail(canonicalKey, dlItems),
     [key, canonicalKey, dlItems],
   );
+  const hasOfflineDownload = useMemo(
+    () =>
+      hasDownloadedMatchForWatch(
+        key,
+        canonicalKey,
+        rawSeason ?? savedEntry?.season,
+        rawEpisode ?? savedEntry?.episode,
+        audioParam,
+        dlItems,
+      ),
+    [key, canonicalKey, rawSeason, rawEpisode, savedEntry?.season, savedEntry?.episode, audioParam, dlItems],
+  );
   const d: MediaDetail | undefined = useMemo(() => {
     if (detail.data) return detail.data;
-    if (!preferOffline && !detail.error) return undefined;
-    if (offlineDetail) return offlineDetail;
+    if (offlineDetail && (preferOffline || hasOfflineDownload || detail.error)) return offlineDetail;
     if (!detail.error) return undefined;
     const m = savedEntry?.media ?? list.find((w) => w.media.key === key || w.media.key === canonicalKey)?.media;
     return m ? { ...m, cast: [], crew: [], related: [] } : undefined;
-  }, [detail.data, detail.error, preferOffline, offlineDetail, key, canonicalKey, list, savedEntry]);
+  }, [detail.data, detail.error, preferOffline, hasOfflineDownload, offlineDetail, key, canonicalKey, list, savedEntry]);
 
   const isAnime = key.startsWith("anilist:") || d?.kind === "anime";
   const isSeries = key.startsWith("tmdb:tv:") || d?.kind === "tv";
@@ -116,13 +136,30 @@ export function Watch() {
   const absolute = resolvedReq?.absolute;
   // Never fall back to a raw server lookup once catalog data loaded and rejected playback (unreleased/unaired);
   // raw fallback is reserved strictly for offline/catalog-error playback of saved/local titles.
-  const req: PlaybackRequest | null = useMemo(() => {
+  const computedReq: PlaybackRequest | null = useMemo(() => {
     if (resolvedReq) return resolvedReq;
-    if (!detail.data && d && (detail.error || preferOffline) && !isUnreleasedMedia(d)) {
+    if (!detail.data && d && (detail.error || preferOffline || hasOfflineDownload) && !isUnreleasedMedia(d)) {
       return { media: d, season, episode, absolute, audio };
     }
     return null;
-  }, [resolvedReq, detail.data, detail.error, preferOffline, d, season, episode, absolute, audio]);
+  }, [resolvedReq, detail.data, detail.error, preferOffline, hasOfflineDownload, d, season, episode, absolute, audio]);
+
+  // Keep the active request identity stable once an offline/downloaded playback session has started
+  // for this route so background catalog hydration never tears down and remounts <Player> mid-play.
+  const routeSlot = `${key}|${rawSeason ?? ""}|${rawEpisode ?? ""}|${audioParam ?? ""}`;
+  const lockedLocalReqRef = useRef<{ slot: string; req: PlaybackRequest } | null>(null);
+  if (lockedLocalReqRef.current && lockedLocalReqRef.current.slot !== routeSlot) {
+    lockedLocalReqRef.current = null;
+  }
+  const req: PlaybackRequest | null = useMemo(() => {
+    if (lockedLocalReqRef.current && lockedLocalReqRef.current.slot === routeSlot) {
+      return lockedLocalReqRef.current.req;
+    }
+    if (computedReq && hasOfflineDownload && !detail.data) {
+      lockedLocalReqRef.current = { slot: routeSlot, req: computedReq };
+    }
+    return computedReq;
+  }, [computedReq, hasOfflineDownload, detail.data, routeSlot]);
 
   /* ---------------------------------------------------------------- source */
 
@@ -148,9 +185,10 @@ export function Watch() {
 
   const prefFor = useRef<unknown>(null);
   const prefPending = !!preferred && prefFor.current !== session;
+  const pickIsLocal = snap?.pick?.providerId === "downloads" || snap?.pick?.providerId === "local";
   const pickKey = snap?.pick ? candKey(snap.pick) : undefined;
   const explicitStart = startState && startState.session === session ? startState.key : null;
-  const start = explicitStart ?? ((quick || settings.reduceMotion) && !busyKey && !prefPending && pickKey ? pickKey : null);
+  const start = explicitStart ?? ((quick || pickIsLocal || settings.reduceMotion) && !busyKey && !prefPending && pickKey ? pickKey : null);
   const setStart = useCallback((key: string | null) => setStartState(key && session ? { session, key } : null), [session]);
 
   /** Play from a server the viewer picked: straight away if it's ready, after a check if not. */
@@ -175,17 +213,23 @@ export function Watch() {
   useEffect(() => {
     if (!session || !snap || !preferred || prefFor.current === session) return;
     const c = session.find(preferred);
-    if (!c && snap.busy) return;
+    if (!c) {
+      // Never stall on all 20+ remote providers if the specifically requested lane already settled empty.
+      const prefLane = snap.lanes.find((l) => l.providerId === preferred);
+      const stillLooking = prefLane ? prefLane.status === "searching" : snap.busy;
+      if (stillLooking) return;
+    }
     prefFor.current = session;
     if (c) void playFrom(c);
   }, [session, snap, preferred, playFrom]);
 
   // Hold the result on screen for a beat so you see which server won, then play.
+  // Local/downloaded files play straight away with zero artificial showcase delay.
   useEffect(() => {
     if (!pickKey || start || busyKey || prefPending) return;
-    const t = setTimeout(() => setStart(pickKey), settings.reduceMotion || quick ? 0 : 280);
+    const t = setTimeout(() => setStart(pickKey), settings.reduceMotion || quick || pickIsLocal ? 0 : 280);
     return () => clearTimeout(t);
-  }, [pickKey, start, busyKey, prefPending]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [pickKey, start, busyKey, prefPending, pickIsLocal]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const next = useMemo(() => resolveNextEpisode(d, season, episode, audio), [d, season, episode, audio]);
 
@@ -248,7 +292,7 @@ export function Watch() {
         (position / duration >= 0.75 || duration - position <= 120)
       ) {
         const nextReq = resolvePlaybackRequest(d, next.s, next.e, audio);
-        if (nextReq) {
+        if (nextReq && findDownloadedEntries(nextReq).length === 0) {
           const k = reqKey(nextReq);
           if (prefetchedKeyRef.current !== k) {
             prefetchedSessionRef.current?.release();

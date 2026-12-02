@@ -1,4 +1,5 @@
 import type { PlaybackRequest } from "../lib/types";
+import { normalizeVideoResolution } from "../lib/downloadRank";
 import { animeDirectProvider } from "./anime-direct";
 import { jellyfinProvider } from "./jellyfin";
 import {
@@ -15,7 +16,7 @@ import {
 import { downloadsProvider } from "./downloads";
 import { kisskhProvider } from "./kisskh";
 import { localProvider } from "./local";
-import { DEFAULT_UA, httpFetch, isUrlTokenExpired, native, normalizeHeaders, proxyUrl, sniff, unwrapProxyUrl } from "./native";
+import { DEFAULT_UA, httpFetch, isUrlTokenExpired, localFileUrl, native, normalizeHeaders, proxyUrl, sniff, unwrapProxyUrl } from "./native";
 import { availableSources, embedProviders } from "./embeds";
 import { DIRECT_EXTRACTORS } from "./extractors";
 import { pluginProvidersSource } from "./pluginRunner";
@@ -149,11 +150,22 @@ export function linkSignal(parent?: AbortSignal): { ctl: AbortController; cleanu
   return { ctl, cleanup: () => parent.removeEventListener("abort", onAbort) };
 }
 
-/** Highest RESOLUTION=WxH in a master playlist, or undefined. */
+/** All distinct normalized variant heights in an HLS master playlist (ascending), handling CinemaScope WxH. */
+export function hlsVariantHeights(manifest: string): number[] {
+  const set = new Set<number>();
+  for (const m of manifest.matchAll(/RESOLUTION=(\d+)[xX](\d+)/g)) {
+    const w = Number(m[1]);
+    const h = Number(m[2]);
+    const norm = normalizeVideoResolution(w, h) ?? (Number.isFinite(h) && h > 0 ? h : undefined);
+    if (norm) set.add(norm);
+  }
+  return [...set].sort((a, b) => a - b);
+}
+
+/** Highest normalized RESOLUTION=WxH in a master playlist, or undefined. */
 export function hlsMaxHeight(manifest: string) {
-  let best: number | undefined;
-  for (const m of manifest.matchAll(/RESOLUTION=\d+x(\d+)/g)) best = Math.max(best ?? 0, Number(m[1]));
-  return best;
+  const list = hlsVariantHeights(manifest);
+  return list.length ? list[list.length - 1] : undefined;
 }
 
 const HTML_OR_CAPTCHA_RX =
@@ -194,11 +206,24 @@ export function validateManifest(text: string, url?: string, contentType?: strin
     if (!/<(?:SegmentTemplate|SegmentList|SegmentBase|BaseURL)[\s>]/i.test(trimmed)) {
       return { ok: false, error: "no DASH segments" };
     }
-    let quality: number | undefined;
-    for (const m of trimmed.matchAll(/\bheight="(\d+)"/gi)) {
-      quality = Math.max(quality ?? 0, Number(m[1]));
+    const dashHeights = new Set<number>();
+    for (const rep of trimmed.matchAll(/<Representation\b[^>]*>/gi)) {
+      const tag = rep[0];
+      const w = Number(tag.match(/\bwidth="(\d+)"/i)?.[1] ?? 0) || undefined;
+      const h = Number(tag.match(/\bheight="(\d+)"/i)?.[1] ?? 0) || undefined;
+      const norm = normalizeVideoResolution(w, h) ?? h;
+      if (norm && norm > 0) dashHeights.add(norm);
     }
-    return { ok: true, kind: "dash", quality, segmentCount: 1 };
+    if (dashHeights.size === 0) {
+      for (const m of trimmed.matchAll(/\bheight="(\d+)"/gi)) {
+        const h = Number(m[1]);
+        const norm = normalizeVideoResolution(undefined, h) ?? h;
+        if (norm && norm > 0) dashHeights.add(norm);
+      }
+    }
+    const qualities = [...dashHeights].sort((a, b) => a - b);
+    const quality = qualities.length ? qualities[qualities.length - 1] : undefined;
+    return { ok: true, kind: "dash", quality, ...(qualities.length ? { qualities } : {}), segmentCount: 1 };
   }
 
   // HLS (.m3u8) manifest validation
@@ -261,10 +286,12 @@ export function validateManifest(text: string, url?: string, contentType?: strin
     return { ok: false, error: "empty playlist" };
   }
 
+  const qualities = hlsVariantHeights(trimmed);
   return {
     ok: true,
     kind: "hls",
-    quality: hlsMaxHeight(trimmed),
+    quality: qualities.length ? qualities[qualities.length - 1] : undefined,
+    ...(qualities.length ? { qualities } : {}),
     hasVariants: variantCount > 0,
     segmentCount,
   };
@@ -388,7 +415,10 @@ const QUICK_CHECK_MS = 5000;
  * answer with a valid, non-expired manifest containing real variants or segments, and a
  * progressive file must answer with real video header bytes.
  */
-export async function quickCheck(c: StreamCandidate, signal?: AbortSignal): Promise<{ ok: boolean; quality?: number; error?: string }> {
+export async function quickCheck(
+  c: StreamCandidate,
+  signal?: AbortSignal,
+): Promise<{ ok: boolean; quality?: number; qualities?: number[]; error?: string }> {
   if (c.kind === "embed" || /^magnet:/i.test(c.url)) return { ok: true };
   if (isUrlTokenExpired(c.url)) return { ok: false, error: "token expired" };
   if (c.kind === "file") return playCheck(c, signal);
@@ -400,7 +430,7 @@ export async function quickCheck(c: StreamCandidate, signal?: AbortSignal): Prom
     const text = await res.text();
     const validation = validateManifest(text, res.url || c.url, res.headers?.get?.("content-type") ?? undefined);
     if (!validation.ok) return { ok: false, error: validation.error ?? "not a playlist" };
-    return { ok: true, quality: validation.quality };
+    return { ok: true, quality: validation.quality, ...(validation.qualities ? { qualities: validation.qualities } : {}) };
   } catch (e: unknown) {
     if (signal?.aborted) return { ok: false, error: "AbortError" };
     if (e instanceof Error && e.name === "AbortError") return { ok: false, error: "timeout" };
@@ -540,7 +570,8 @@ export async function probeCandidate(c: StreamCandidate, signal?: AbortSignal): 
   if (c.providerId === "local" || c.providerId === "downloads") {
     const { ctl, cleanup } = linkSignal(signal);
     try {
-      const res = await withTimeout(fetch(c.url, { signal: ctl.signal, headers: { Range: "bytes=0-1" } }), PROBE_TIMEOUT, ctl);
+      const probeUrl = c.localPath ? localFileUrl(c.localPath) : c.url;
+      const res = await withTimeout(fetch(probeUrl, { signal: ctl.signal, headers: { Range: "bytes=0-1" } }), PROBE_TIMEOUT, ctl);
       ctl.abort();
       if (!res.ok && res.status !== 206) throw new Error(`HTTP ${res.status}`);
       return { ...c, probe: { ok: true, latencyMs: Math.round(performance.now() - t0), quality: c.quality } };
@@ -554,7 +585,17 @@ export async function probeCandidate(c: StreamCandidate, signal?: AbortSignal): 
   const ms = Math.round(performance.now() - t0);
   const latencyMs = c.probe?.ok ? Math.min(c.probe.latencyMs + ms, ms * 2) : ms;
   return check.ok
-    ? { ...c, quality: check.quality ?? c.quality, probe: { ok: true, latencyMs, quality: check.quality ?? c.quality } }
+    ? {
+        ...c,
+        quality: check.quality ?? c.quality,
+        ...(check.qualities?.length ? { qualities: check.qualities } : {}),
+        probe: {
+          ok: true,
+          latencyMs,
+          quality: check.quality ?? c.quality,
+          ...(check.qualities?.length ? { qualities: check.qualities } : {}),
+        },
+      }
     : { ...c, probe: { ok: false, latencyMs, error: check.error } };
 }
 

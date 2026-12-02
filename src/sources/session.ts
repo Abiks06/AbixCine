@@ -1,5 +1,5 @@
 import { getSettings, type Settings } from "../lib/settings";
-import { onDownloadsChanged } from "../lib/downloads";
+import { findDownloadedEntries, onDownloadsChanged } from "../lib/downloads";
 import { reqKey, type PlaybackRequest } from "../lib/types";
 import {
   isCircuitOpen,
@@ -214,6 +214,8 @@ export class SourceSession {
   private pickMs?: number;
   private confirming?: string;
   private skippedCircuit = new Set<string>();
+  /** Non-download providers held back when a local downloaded copy is already indexed for instant start. */
+  private deferredRemote: SourceProvider[] = [];
   private confirmCtl?: AbortController;
   private commitGen = 0;
   private failoverToken = 0;
@@ -430,6 +432,30 @@ export class SourceSession {
     }
 
     const direct = runnable.filter((p) => p.category !== "embed");
+
+    // Fast-path: when an indexed downloaded file already matches this request and the caller
+    // didn't explicitly ask to probe all online servers (e.g. DownloadMenu / checkAll), check
+    // `downloads` alone first so playback starts in milliseconds with zero network/WebView2 load.
+    const downloadsProv = runnable.find((p) => p.id === "downloads");
+    const hasIndexedDownload =
+      !offline &&
+      want < 6 &&
+      !!downloadsProv &&
+      findDownloadedEntries(this.req).length > 0;
+
+    if (hasIndexedDownload && downloadsProv) {
+      this.deferredRemote = runnable.filter((p) => p.id !== "downloads");
+      for (const p of this.deferredRemote) {
+        const lane = this.lanes.get(p.id);
+        if (lane) this.lanes.set(p.id, { ...lane, status: "empty" });
+      }
+      this.lookupsPending = 1;
+      void this.lookup(downloadsProv, false);
+      this.changed();
+      return this;
+    }
+
+    this.deferredRemote = [];
     this.lookupsPending = runnable.length;
 
     const hold = this.holdMs(direct);
@@ -445,9 +471,30 @@ export class SourceSession {
     return this;
   }
 
+  /** Launch remote/library providers that were deferred because a local download was indexed. */
+  private launchDeferredRemote(warm = false) {
+    if (!this.deferredRemote.length || this.disposed) return;
+    const pending = this.deferredRemote;
+    this.deferredRemote = [];
+    const direct = pending.filter((p) => p.category !== "embed");
+    if (!this.captureOpen) {
+      const hold = this.holdMs(direct);
+      if (hold <= 0) this.captureOpen = true;
+      else if (!this.holdTimer) this.holdTimer = setTimeout(() => this.openCapture(), hold);
+    }
+    for (const p of pending) {
+      const lane = this.lanes.get(p.id);
+      if (lane) this.lanes.set(p.id, { ...lane, status: "searching", error: undefined });
+      this.lookupsPending++;
+      void this.lookup(p, warm && !!p.sideEffectsOnLookup?.(this.s));
+    }
+    this.changed();
+  }
+
   /** Raise the number of ready streams to aim for (never lowers it). */
   want(n: number) {
     this.resume();
+    if (n >= 6 && this.started && this.deferredRemote.length) this.launchDeferredRemote(false);
     if (n > 1 && this.started && this.warmLookups.size) this.activateWarmLookups();
     if (n > this.target) {
       this.target = n;
@@ -488,6 +535,7 @@ export class SourceSession {
     this.autoDirect = -Infinity;
     this.backupsHeld = false;
     this.captureOpen = true;
+    if (this.deferredRemote.length) this.launchDeferredRemote(false);
     if (this.skippedCircuit.size) {
       const skipped = [...this.skippedCircuit];
       this.skippedCircuit.clear();
@@ -618,6 +666,15 @@ export class SourceSession {
     this.lanes.set(p.id, failure ? { ...lane, ...failure } : { ...lane, status: added ? "found" : "empty", count: added });
 
     this.lookupsPending--;
+    if (
+      this.deferredRemote.length &&
+      this.lookupsPending === 0 &&
+      this.inflight.size === 0 &&
+      this.directQueue.length === 0 &&
+      !this.bestReady()
+    ) {
+      this.launchDeferredRemote(this.target <= 1);
+    }
     this.pump();
     this.evaluate();
     this.changed();
@@ -668,6 +725,9 @@ export class SourceSession {
 
   private pump() {
     if (this.disposed || !this.started || this.backgroundStopped) return;
+    // Once a downloaded/local file is locked in as the pick, stop background probing of remote
+    // servers unless the user explicitly requested all servers (checkAll / DownloadMenu).
+    if (this.pickKey && isLocalProvider(this.cands.get(this.pickKey)?.providerId) && this.target < 6) return;
     const wantMore = () => this.readyCount() < this.target;
     const needLocal = () => !this.playedKey && this.hasQueuedLocal();
 
@@ -786,7 +846,7 @@ export class SourceSession {
           this.put({ ...r, lookupMs: r.lookupMs ?? c.lookupMs });
           if (r.probe?.ok) this.startIdentity(key);
           if (r.probe?.ok && isLocalProvider(r.providerId)) {
-            this.cancelSurplus();
+            this.cancelSurplus(this.target < 6);
             const confirmCand = this.confirming ? this.cands.get(this.confirming) : undefined;
             if (confirmCand && !isLocalProvider(confirmCand.providerId)) this.cancelPendingCommit();
             const curPick = this.pickKey ? this.cands.get(this.pickKey) : undefined;
@@ -799,6 +859,17 @@ export class SourceSession {
             this.cancelSurplus();
           }
         }
+        // If our download-only fast-path finished without any playable candidate (e.g. file moved
+        // or deleted on disk), automatically wake deferred online/library providers right away.
+        if (
+          this.deferredRemote.length &&
+          this.lookupsPending === 0 &&
+          this.inflight.size === 0 &&
+          this.directQueue.length === 0 &&
+          !this.bestReady()
+        ) {
+          this.launchDeferredRemote(this.target <= 1);
+        }
         this.evaluate();
         this.pump();
         this.changed();
@@ -809,9 +880,16 @@ export class SourceSession {
     return promise;
   }
 
-  /** Enough streams are ready: stop captures nobody asked for by hand. */
-  private cancelSurplus() {
-    for (const f of this.inflight.values()) if (f.capture && !f.user) f.ctl.abort();
+  /** Enough streams are ready: stop background checks nobody asked for by hand. */
+  private cancelSurplus(includeDirect = false) {
+    for (const [k, f] of this.inflight.entries()) {
+      if (f.user) continue;
+      if (f.capture) {
+        f.ctl.abort();
+      } else if (includeDirect && !isLocalProvider(this.cands.get(k)?.providerId)) {
+        f.ctl.abort();
+      }
+    }
   }
 
   private learn(r: StreamCandidate) {
@@ -901,6 +979,8 @@ export class SourceSession {
 
   /** Could anything still running plausibly outrank `best`? Then it's worth a short wait. */
   private canBeBeaten(best: StreamCandidate) {
+    // A verified downloaded/local file on disk should play immediately with zero grace wait.
+    if (isLocalProvider(best.providerId)) return false;
     const bar = (best.score ?? 0) + 3;
     const hope = (c: StreamCandidate) =>
       score({ ...c, probe: { ok: true, latencyMs: 600, quality: c.quality ?? this.s.preferredQuality } }, this.s.preferredQuality, this.prio[c.providerId] ?? 0, this.req).score ?? 0;
@@ -931,6 +1011,8 @@ export class SourceSession {
    * gets a moment.
    */
   private chosenPending(best: StreamCandidate) {
+    // Never hold a ready local/downloaded file for up to 9s waiting on an old remote server choice.
+    if (isLocalProvider(best.providerId)) return false;
     const pinned = lastPick(this.req);
     if (!pinned?.manual || pinned.providerId === best.providerId) return false;
     if (this.lanes.get(pinned.providerId)?.status === "searching") return true;
@@ -1072,7 +1154,8 @@ export class SourceSession {
         this.changed();
       }, BACKUP_DELAY_MS);
     }
-    if (pickedIsLocal || this.readyCount() >= this.target) this.cancelSurplus();
+    if (pickedIsLocal) this.cancelSurplus(this.target < 6);
+    else if (this.readyCount() >= this.target) this.cancelSurplus();
     this.changed();
   }
 
@@ -1266,6 +1349,7 @@ export class SourceSession {
     };
     const now = usable();
     if (now) return accept(now);
+    if (this.deferredRemote.length) this.launchDeferredRemote(false);
     this.backgroundStopped = false;
     this.backupsHeld = false;
     clearTimeout(this.backupTimer);

@@ -217,7 +217,18 @@ let refreshInFlight: Promise<DownloadSnapshot | null> | null = null;
 let reconcileCleanup: (() => void) | null = null;
 
 function itemSignature(items: DownloadedEntry[]): string {
-  return items.map((it) => `${it.id}|${it.filePath}|${it.subtitlePaths?.length ?? 0}`).join("\n");
+  return items
+    .map((it) => `${it.id}|${it.filePath}|${it.fileSize}|${it.webReady ? 1 : 0}|${it.quality ?? ""}|${it.subtitlePaths?.length ?? 0}`)
+    .join("\n");
+}
+
+function jobsSignature(jobs: DownloadJob[]): string {
+  return jobs
+    .map(
+      (j) =>
+        `${j.id}|${j.status}|${Math.round(j.percent * 10)}|${j.bytesDownloaded}|${j.speedBps}|${j.stage ?? ""}|${j.error ?? ""}|${j.resolvedQuality ?? ""}|${j.availableQuality ?? ""}`,
+    )
+    .join("\n");
 }
 
 function notifyDownloadsChanged() {
@@ -226,13 +237,18 @@ function notifyDownloadsChanged() {
 
 function applySnapshot(snap: DownloadSnapshot) {
   if (!snap || typeof snap !== "object" || Array.isArray(snap)) return;
+  const nextRoot = snap.root ?? state.root;
   const nextItems = Array.isArray(snap.items) ? snap.items : [];
+  const nextJobs = Array.isArray(snap.jobs) ? snap.jobs : [];
   const itemsChanged = itemSignature(state.items) !== itemSignature(nextItems);
+  const jobsChanged = jobsSignature(state.jobs) !== jobsSignature(nextJobs);
+  const rootChanged = nextRoot !== state.root;
+  if (!itemsChanged && !jobsChanged && !rootChanged) return;
   state = {
     ...state,
-    root: snap.root ?? state.root,
-    jobs: Array.isArray(snap.jobs) ? snap.jobs : [],
-    items: nextItems,
+    root: nextRoot,
+    jobs: jobsChanged ? nextJobs : state.jobs,
+    items: itemsChanged ? nextItems : state.items,
   };
   emit();
   if (itemsChanged) notifyDownloadsChanged();
@@ -245,6 +261,38 @@ export function useDownloads(): DownloadsStoreState {
       return () => listeners.delete(cb);
     },
     () => state,
+  );
+}
+
+/** Selector returning only completed offline items; immune to 250ms active-download progress ticks. */
+export function useDownloadedItems(): DownloadedEntry[] {
+  return useSyncExternalStore(
+    (cb) => {
+      listeners.add(cb);
+      return () => listeners.delete(cb);
+    },
+    () => state.items,
+  );
+}
+
+let awaitingSnap: { sig: string; jobs: DownloadJob[] } = { sig: "", jobs: [] };
+
+/** Selector returning only jobs currently awaiting a quality-mismatch decision; immune to download ticks. */
+export function useAwaitingQualityJobs(): DownloadJob[] {
+  return useSyncExternalStore(
+    (cb) => {
+      listeners.add(cb);
+      return () => listeners.delete(cb);
+    },
+    () => {
+      const list = state.jobs.filter((j) => j.status === "awaitingQuality");
+      const sig = list
+        .map((j) => `${j.id}:${j.preferredQuality ?? ""}:${j.availableQuality ?? ""}:${j.resolvedQuality ?? ""}:${j.providerName}`)
+        .join("|");
+      if (sig === awaitingSnap.sig) return awaitingSnap.jobs;
+      awaitingSnap = { sig, jobs: list };
+      return list;
+    },
   );
 }
 
@@ -347,6 +395,74 @@ export function useDownloadBadgeState(): { active: number; awaiting: number } {
   );
 }
 
+export interface DownloadTopbarSummary {
+  active: number;
+  paused: number;
+  awaiting: number;
+  failed: number;
+  savedCount: number;
+  avgPct: number;
+  speedText: string;
+}
+
+let topbarSummarySnap: DownloadTopbarSummary = {
+  active: 0,
+  paused: 0,
+  awaiting: 0,
+  failed: 0,
+  savedCount: 0,
+  avgPct: 0,
+  speedText: "",
+};
+
+function getTopbarSummarySnapshot(): DownloadTopbarSummary {
+  let active = 0;
+  let paused = 0;
+  let awaiting = 0;
+  let failed = 0;
+  let pctSum = 0;
+  let speedSum = 0;
+  for (const j of state.jobs) {
+    if (j.status === "queued" || j.status === "downloading" || j.status === "remuxing") {
+      active += 1;
+      pctSum += j.percent || 0;
+      speedSum += j.speedBps || 0;
+    } else if (j.status === "paused") {
+      paused += 1;
+    } else if (j.status === "awaitingQuality") {
+      awaiting += 1;
+    } else if (j.status === "failed") {
+      failed += 1;
+    }
+  }
+  const avgPct = active > 0 ? Math.round(pctSum / active) : 0;
+  const speedText = fmtSpeed(speedSum);
+  const savedCount = state.items.length;
+  if (
+    topbarSummarySnap.active !== active ||
+    topbarSummarySnap.paused !== paused ||
+    topbarSummarySnap.awaiting !== awaiting ||
+    topbarSummarySnap.failed !== failed ||
+    topbarSummarySnap.savedCount !== savedCount ||
+    topbarSummarySnap.avgPct !== avgPct ||
+    topbarSummarySnap.speedText !== speedText
+  ) {
+    topbarSummarySnap = { active, paused, awaiting, failed, savedCount, avgPct, speedText };
+  }
+  return topbarSummarySnap;
+}
+
+/** Narrow topbar selector that only re-renders when visible pill numbers or formatted speed change. */
+export function useDownloadTopbarSummary(): DownloadTopbarSummary {
+  return useSyncExternalStore(
+    (cb) => {
+      listeners.add(cb);
+      return () => listeners.delete(cb);
+    },
+    getTopbarSummarySnapshot,
+  );
+}
+
 export function useDownloadSetupPrompt() {
   const prompt = useSyncExternalStore(
     (cb) => {
@@ -408,7 +524,8 @@ async function attachProgressListener() {
       } else if (job.status === "failed" && prev?.status !== "failed") {
         const msg = job.error || "";
         const isLocalError = /no space|disk full|permission|access is denied|read-only|outside the downloads|disk write/i.test(msg);
-        if (!isLocalError && !autoRecoveryAttempted.has(job.id)) {
+        const isPolicyError = /exact\s+\S+\s+unavailable/i.test(msg);
+        if (!isLocalError && !isPolicyError && !autoRecoveryAttempted.has(job.id)) {
           autoRecoveryAttempted.add(job.id);
           void switchDownloadToNextServer(job, { auto: true }).then((switched) => {
             if (!switched) {
@@ -437,9 +554,9 @@ async function attachProgressListener() {
           state.items.length > 0 &&
           (typeof document === "undefined" || document.visibilityState === "visible")
         ) {
-          void refreshDownloads({ minIntervalMs: 8000 });
+          void refreshDownloads({ minIntervalMs: 30_000 });
         }
-      }, 10_000);
+      }, 60_000);
       reconcileCleanup = () => {
         window.removeEventListener("focus", onFocus);
         document?.removeEventListener?.("visibilitychange", onVis);
@@ -718,17 +835,25 @@ export function prioritizeDownloadSubtitles(
 export function buildDownloadSource(
   candidate: StreamCandidate,
   pref: Pick<SubPref, "lang" | "secondaryLang" | "preferHearingImpaired"> = loadSubPref(),
+  preferredQuality?: number,
 ): DownloadSourceReq {
-  const rawSource = candidate.downloadUrl ?? candidate.url;
+  // For Jellyfin items, only download the raw original file (`downloadUrl`) when it does not
+  // exceed the user's chosen quality; otherwise fall back to Jellyfin's adaptive HLS stream.
+  const candQuality = candidate.probe?.quality ?? candidate.quality;
+  const useDownloadUrl = Boolean(
+    candidate.downloadUrl &&
+      !(candidate.kind === "hls" && preferredQuality && candQuality && candQuality > preferredQuality),
+  );
+  const rawSource = useDownloadUrl ? candidate.downloadUrl! : candidate.url;
   const unwrapped = unwrapProxyUrl(rawSource);
-  const targetKind = candidate.downloadUrl
+  const targetKind = useDownloadUrl
     ? "file"
     : candidate.kind === "hls"
       ? "hls"
       : candidate.kind === "dash"
         ? "dash"
         : "file";
-  const headers = candidate.downloadUrl
+  const headers = useDownloadUrl
     ? (candidate.headers ?? {})
     : { ...unwrapped.headers, ...candidate.headers };
 
@@ -740,7 +865,7 @@ export function buildDownloadSource(
     url: unwrapped.url,
     kind: targetKind,
     headers,
-    quality: candidate.probe?.quality ?? candidate.quality,
+    quality: candQuality,
     subtitles,
   };
 }
@@ -1037,27 +1162,32 @@ export async function startDownload(
   const root = await ensureDownloadFolder();
   if (!root) return null;
 
+  const settings = getSettings();
+  const targetQuality = opts?.preferredQuality ?? getDownloadQuality(settings);
+  const targetFormat = normalizeDownloadFormat(opts?.preferredFormat ?? settings.downloadFormat);
+  const qualityPolicy = normalizeDownloadQualityPolicy(opts?.qualityPolicy ?? settings.downloadQualityPolicy);
+
   const pref = loadSubPref();
-  const primary = buildDownloadSource(candidate, pref);
+  const primary = buildDownloadSource(candidate, pref, targetQuality);
   const seenUrls = new Set<string>([primary.url.toLowerCase()]);
-  const seenProviders = new Set<string>([primary.providerId]);
+  const providerCounts = new Map<string, number>([[primary.providerId, 1]]);
   const fallbacks: DownloadSourceReq[] = [];
+  // Deduplicate by URL (not providerId) so multi-quality & multi-addon streams from Stremio,
+  // FlixNest, Castle, VidLink, etc. stay available as quality fallbacks.
   for (const fbCand of opts?.fallbacks ?? []) {
-    if (fallbacks.length >= 10) break;
-    const fb = buildDownloadSource(fbCand, pref);
+    if (fallbacks.length >= 12) break;
+    const fb = buildDownloadSource(fbCand, pref, targetQuality);
     const low = fb.url.toLowerCase();
-    if (seenUrls.has(low) || seenProviders.has(fb.providerId)) continue;
+    if (seenUrls.has(low)) continue;
+    const count = providerCounts.get(fb.providerId) ?? 0;
+    if (count >= 4) continue;
     seenUrls.add(low);
-    seenProviders.add(fb.providerId);
+    providerCounts.set(fb.providerId, count + 1);
     fallbacks.push(fb);
   }
 
   await enrichDownloadSubtitles(req, primary, fallbacks, detail, pref);
 
-  const settings = getSettings();
-  const targetQuality = opts?.preferredQuality ?? getDownloadQuality(settings);
-  const targetFormat = normalizeDownloadFormat(opts?.preferredFormat ?? settings.downloadFormat);
-  const qualityPolicy = normalizeDownloadQualityPolicy(opts?.qualityPolicy ?? settings.downloadQualityPolicy);
   const mediaDetail = detail ?? (req.media as Partial<MediaDetail>);
   const posterUrl = sizeTmdbArt(req.media.poster ?? detail?.poster, "w500");
   const backdropUrl = sizeTmdbArt(req.media.backdrop ?? detail?.backdrop, "w1280");
@@ -1122,26 +1252,31 @@ export async function switchDownloadSource(
   preferredFormat?: DownloadFormat,
 ): Promise<DownloadJob | null> {
   if (!isTauri()) return null;
+  const existing = state.jobs.find((j) => j.id === id);
+  const targetQ = preferredQuality ?? existing?.preferredQuality ?? getDownloadQuality(getSettings());
   const pref = loadSubPref();
-  const source = buildDownloadSource(candidate, pref);
+  const source = buildDownloadSource(candidate, pref, targetQ);
   const seenUrls = new Set<string>([source.url.toLowerCase()]);
+  const providerCounts = new Map<string, number>([[source.providerId, 1]]);
   const fallbacks: DownloadSourceReq[] = [];
   for (const c of extraFallbacks) {
-    if (fallbacks.length >= 10) break;
-    const fb = buildDownloadSource(c, pref);
+    if (fallbacks.length >= 12) break;
+    const fb = buildDownloadSource(c, pref, targetQ);
     const low = fb.url.toLowerCase();
-    if (seenUrls.has(low) || fb.providerId === source.providerId) continue;
+    if (seenUrls.has(low)) continue;
+    const count = providerCounts.get(fb.providerId) ?? 0;
+    if (count >= 4) continue;
     seenUrls.add(low);
+    providerCounts.set(fb.providerId, count + 1);
     fallbacks.push(fb);
   }
-  const existing = state.jobs.find((j) => j.id === id);
   const fmt = normalizeDownloadFormat(preferredFormat ?? existing?.preferredFormat ?? getSettings().downloadFormat);
   try {
     const job = await invoke<DownloadJob | null>("download_switch_source", {
       id,
       source,
       extraFallbacks: fallbacks,
-      preferredQuality: preferredQuality ?? existing?.preferredQuality ?? getDownloadQuality(getSettings()),
+      preferredQuality: targetQ,
       preferredFormat: fmt,
       qualityPolicy: existing?.qualityPolicy ?? normalizeDownloadQualityPolicy(getSettings().downloadQualityPolicy),
     });
@@ -1169,7 +1304,7 @@ export async function switchDownloadToNextServer(
     toast(`Finding another server for “${job.title}”…`, { icon: "download" });
   }
   try {
-    const [{ acquireSession }, { getDetail, resolvePlaybackRequest }, { rankDownloadOptions }] = await Promise.all([
+    const [{ acquireSession }, { getDetail, resolvePlaybackRequest }, { candidateMeetsTargetQuality, rankDownloadOptions }] = await Promise.all([
       import("../sources/session"),
       import("./catalog"),
       import("./downloadRank"),
@@ -1198,11 +1333,13 @@ export async function switchDownloadToNextServer(
     }
 
     const tried = new Set<string>([job.providerId, ...(job.triedProviders ?? [])]);
-    const targetQ = job.preferredQuality ?? getSettings().preferredQuality;
+    const currentUrlLow = job.url.toLowerCase();
+    const targetQ = job.preferredQuality ?? getDownloadQuality(getSettings());
     const targetFmt = normalizeDownloadFormat(job.preferredFormat ?? getSettings().downloadFormat);
     const session = acquireSession(req);
     session.retain();
-    session.start(3);
+    session.start(6);
+    session.checkAll();
 
     const picked = await new Promise<{ next: StreamCandidate; rest: StreamCandidate[] } | null>((resolve) => {
       let settled = false;
@@ -1212,11 +1349,20 @@ export async function switchDownloadToNextServer(
       const pickFromSnap = () => {
         const snap = session.getSnapshot();
         const ranked = rankDownloadOptions(snap.candidates, targetQ);
-        const freshProvider = ranked.find(
-          (c) => !tried.has(c.providerId) && unwrapProxyUrl(c.downloadUrl ?? c.url).url !== job.url,
+        const freshUrl = ranked.filter(
+          (c) => unwrapProxyUrl(c.downloadUrl ?? c.url).url.toLowerCase() !== currentUrlLow,
         );
-        const anyOtherUrl = ranked.find((c) => unwrapProxyUrl(c.downloadUrl ?? c.url).url !== job.url);
-        return { snap, chosen: freshProvider ?? anyOtherUrl, ranked };
+        const exactFreshProvider = freshUrl.find(
+          (c) => !tried.has(c.providerId) && candidateMeetsTargetQuality(c, targetQ),
+        );
+        const exactAny = freshUrl.find((c) => candidateMeetsTargetQuality(c, targetQ));
+        const freshProvider = freshUrl.find((c) => !tried.has(c.providerId));
+        return {
+          snap,
+          chosen: exactFreshProvider ?? exactAny ?? freshProvider ?? freshUrl[0],
+          meetsTarget: Boolean(exactFreshProvider ?? exactAny),
+          ranked: freshUrl,
+        };
       };
 
       const finish = (useResult: boolean) => {
@@ -1231,16 +1377,16 @@ export async function switchDownloadToNextServer(
           resolve(null);
           return;
         }
-        resolve({ next: chosen, rest: ranked.filter((c) => c !== chosen && !tried.has(c.providerId)) });
+        resolve({ next: chosen, rest: ranked.filter((c) => c !== chosen) });
       };
 
       const check = () => {
-        const { snap, chosen } = pickFromSnap();
+        const { snap, chosen, meetsTarget } = pickFromSnap();
         if (chosen && !snap.busy) {
           finish(true);
           return;
         }
-        if (chosen && !graceTimer) {
+        if (chosen && meetsTarget && !graceTimer) {
           graceTimer = setTimeout(() => finish(true), 1200);
         }
         if (!snap.busy && !chosen) {
@@ -1248,7 +1394,7 @@ export async function switchDownloadToNextServer(
         }
       };
 
-      hardTimer = setTimeout(() => finish(true), 10_000);
+      hardTimer = setTimeout(() => finish(true), 12_000);
       const unsub = session.subscribe(check);
       check();
     });
@@ -1260,7 +1406,7 @@ export async function switchDownloadToNextServer(
       return false;
     }
 
-    const updated = await switchDownloadSource(job.id, picked.next, picked.rest.slice(0, 5), targetQ, targetFmt);
+    const updated = await switchDownloadSource(job.id, picked.next, picked.rest.slice(0, 10), targetQ, targetFmt);
     if (updated) {
       toast(
         opts?.auto
@@ -1447,13 +1593,39 @@ export function disposeDownloadsListener(): void {
 
 function keySetForReq(req: Pick<PlaybackRequest, "media">): Set<string> {
   const keys = new Set<string>([req.media.key]);
-  const canonical = (req.media as Partial<MediaDetail>).canonicalKey;
-  if (canonical) keys.add(canonical);
+  const detail = req.media as Partial<MediaDetail>;
+  if (detail.canonicalKey) keys.add(detail.canonicalKey);
+  for (const s of [...(detail.seasons ?? []), ...(detail.specials ?? [])]) {
+    if (s.key) keys.add(s.key);
+    for (const c of s.cours ?? []) {
+      if (c.key) keys.add(c.key);
+    }
+  }
   return keys;
 }
 
 function entryMatchesKeys(entry: { mediaKey: string; canonicalKey: string }, keys: Set<string>): boolean {
   return keys.has(entry.canonicalKey) || keys.has(entry.mediaKey);
+}
+
+/** Fast synchronous check for Watch.tsx to detect if the requested title/episode is already downloaded. */
+export function hasDownloadedMatchForWatch(
+  key: string,
+  canonicalKey: string,
+  season?: number,
+  episode?: number,
+  audio?: string,
+  items: DownloadedEntry[] = state.items,
+): boolean {
+  return items.some((e) => {
+    if (!detailMatchesKey(e, key) && !detailMatchesKey(e, canonicalKey)) return false;
+    if (!e.isFilm && episode != null) {
+      if (season != null && e.season != null && e.season !== season) return false;
+      if (e.episode != null && e.episode !== episode) return false;
+    }
+    if (audio && e.audio && e.audio !== "dual" && e.audio !== audio) return false;
+    return true;
+  });
 }
 
 /** Match completed downloaded entries in the index for a playback request. */

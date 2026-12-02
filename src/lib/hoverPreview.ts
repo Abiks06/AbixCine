@@ -26,8 +26,8 @@ export interface HoverPreviewState {
   removeLabel?: string;
 }
 
-const OPEN_DELAY_MS = 220;
-const GLIDE_DELAY_MS = 110;
+const OPEN_DELAY_MS = 560;
+const GLIDE_DELAY_MS = 160;
 const CLOSE_GRACE_MS = 150;
 
 let active: HoverPreviewState | null = null;
@@ -89,7 +89,7 @@ function clearTimers() {
 
 function isBlockedByOverlay(): boolean {
   if (typeof document === "undefined") return true;
-  return Boolean(document.querySelector(".filmreel.dragging, .qd-scrim, .palette-scrim, .dl-modal-scrim, .trailer-scrim"));
+  return Boolean(document.querySelector(".filmreel.dragging, .qd-scrim, .palette-scrim, .dl-modal-scrim, .trailer-scrim, .person-scrim"));
 }
 
 function hydrateDetail(key: string) {

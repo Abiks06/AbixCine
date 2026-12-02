@@ -1,8 +1,8 @@
 import { useEffect, useRef, type RefObject } from "react";
 
 /** Samples per second while playing; paused, the glow holds and checks back once a second. */
-const PLAY_MS = 160;
-const PAUSE_MS = 1000;
+const PLAY_MS = 320;
+const PAUSE_MS = 1500;
 
 /**
  * Cinema glow: bias lighting in the letterbox and pillarbox bars. The picture is drawn into a

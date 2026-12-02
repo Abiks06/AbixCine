@@ -286,7 +286,9 @@ export function FilmReel({
     return () => ro.disconnect();
   }, [shouldRoll, list.length, variant]);
 
-  // Flywheel rAF loop gated by IntersectionObserver + tab visibility
+  const wakeLoopRef = useRef<(() => void) | null>(null);
+
+  // Flywheel rAF loop gated by IntersectionObserver + tab visibility + idle rest detection
   useEffect(() => {
     if (!shouldRoll) return;
     const p = physRef.current;
@@ -322,11 +324,20 @@ export function FilmReel({
       p.vel = next.vel;
       paintTransforms();
 
+      // Stop rAF completely when held & settled instead of mutating 5 transforms at 60-120fps idle.
+      if (held && !p.dragging && now >= p.coastUntil && Math.abs(p.vel) < 0.05) {
+        p.vel = 0;
+        running = false;
+        return;
+      }
+
       rafId = requestAnimationFrame(tick);
     };
 
     const syncLoop = () => {
-      const want = p.inView && !p.docHidden;
+      const held = pausedRef.current || p.hovering || p.focused;
+      const moving = !held || p.dragging || performance.now() < p.coastUntil || Math.abs(p.vel) >= 0.05;
+      const want = p.inView && !p.docHidden && moving;
       if (want && !running) {
         running = true;
         lastTs = 0;
@@ -339,6 +350,7 @@ export function FilmReel({
         }
       }
     };
+    wakeLoopRef.current = syncLoop;
 
     const reelEl = reelRef.current;
     let io: IntersectionObserver | null = null;
@@ -363,12 +375,17 @@ export function FilmReel({
 
     syncLoop();
     return () => {
+      wakeLoopRef.current = null;
       running = false;
       if (rafId) cancelAnimationFrame(rafId);
       io?.disconnect();
       document.removeEventListener("visibilitychange", onVis);
     };
   }, [shouldRoll]);
+
+  useEffect(() => {
+    if (!paused) wakeLoopRef.current?.();
+  }, [paused]);
 
   // Non-passive horizontal wheel / trackpad gesture handler (preserves vertical page scroll)
   useEffect(() => {
@@ -402,6 +419,7 @@ export function FilmReel({
         p.coastUntil = now + 260;
         paintTransforms();
       }
+      wakeLoopRef.current?.();
     };
 
     vp.addEventListener("wheel", onWheel, { passive: false });
@@ -446,6 +464,7 @@ export function FilmReel({
           p.vel = clamp(dragVel, -2800, 2800);
           p.coastUntil = performance.now() + 1050;
         }
+        wakeLoopRef.current?.();
       }
     };
 
@@ -509,6 +528,7 @@ export function FilmReel({
     const p = physRef.current;
     p.vel = clamp(p.vel * 0.38 + dir * 1550, -3000, 3000);
     p.coastUntil = performance.now() + 850;
+    wakeLoopRef.current?.();
   };
 
   if (!loading && !list.length) return null;
@@ -565,7 +585,10 @@ export function FilmReel({
           if (e.pointerType !== "touch") physRef.current.hovering = true;
         }}
         onPointerLeave={(e) => {
-          if (e.pointerType !== "touch") physRef.current.hovering = false;
+          if (e.pointerType !== "touch") {
+            physRef.current.hovering = false;
+            wakeLoopRef.current?.();
+          }
         }}
         onFocus={() => {
           physRef.current.focused = true;
@@ -573,6 +596,7 @@ export function FilmReel({
         onBlur={(e) => {
           if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
             physRef.current.focused = false;
+            wakeLoopRef.current?.();
           }
         }}
       >

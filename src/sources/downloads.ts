@@ -29,11 +29,18 @@ export const downloadsProvider: SourceProvider = {
   async find(req: PlaybackRequest, s, signal) {
     if (signal?.aborted || !s.downloadsPath) return [];
 
-    // Reconcile against disk so files deleted externally in File Explorer are dropped before playback.
-    await refreshDownloads({ minIntervalMs: 1200 }).catch(() => null);
-    if (signal?.aborted) return [];
+    // Check the in-memory index synchronously first so playback of an already-downloaded show
+    // starts in <5 ms without blocking on a full-vault disk walk. Only reconcile synchronously
+    // when nothing matched yet; otherwise reconcile quietly in the background.
+    let exact = findDownloadedEntries(req);
+    if (exact.length > 0) {
+      void refreshDownloads({ minIntervalMs: 15_000 }).catch(() => null);
+    } else {
+      await refreshDownloads({ minIntervalMs: 1200 }).catch(() => null);
+      if (signal?.aborted) return [];
+      exact = findDownloadedEntries(req);
+    }
 
-    const exact = findDownloadedEntries(req);
     const seenPaths = new Set<string>();
     const results = await Promise.all(
       exact.map(async (entry) => {
@@ -55,7 +62,9 @@ export const downloadsProvider: SourceProvider = {
           quality: entry.quality,
           audio,
           signal,
-          skipSubtitleProbe: /\.mp4$/i.test(entry.filePath) && entry.subtitlePaths.length > 0,
+          // Never block video startup on ffprobe.exe for indexed downloads: sidecars load
+          // instantly here and embedded MKV/MP4 tracks are probed lazily after playback attaches.
+          skipSubtitleProbe: true,
           localWebReady: Boolean(entry.webReady),
         });
       }),

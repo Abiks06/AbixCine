@@ -164,4 +164,88 @@ describe("downloads offline store & local server provider", () => {
     navSpy.mockRestore();
     vi.useRealTimers();
   });
+
+  it("instant-starts an already-downloaded show even when online without querying remote providers", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
+    const navSpy = vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
+    const remoteFind = vi.fn(async (): Promise<StreamCandidate[]> => []);
+
+    __setDownloadsStateForTest({
+      root: "C:/Downloads",
+      items: [
+        {
+          id: "dl_online_fast",
+          mediaKey: "tmdb:movie:693134",
+          canonicalKey: "tmdb:movie:693134",
+          title: "Dune: Part Two",
+          mediaKind: "movie",
+          isFilm: true,
+          quality: 1080,
+          container: "mkv",
+          webReady: true,
+          providerId: "vidlink-direct",
+          providerName: "VidLink",
+          filePath: "C:/Downloads/Movies/Dune (2024)/Dune (2024).mkv",
+          fileSize: 900_000_000,
+          subtitlePaths: [],
+          downloadedAt: 1_700_000_000_000,
+          mediaSnapshot: { key: "tmdb:movie:693134", kind: "movie", title: "Dune: Part Two" },
+        },
+      ],
+    });
+
+    const localCand: StreamCandidate = {
+      providerId: "downloads",
+      providerName: "Downloaded",
+      label: "Dune (2024).mkv",
+      url: "asset://localhost/Dune.mkv",
+      kind: "file",
+      via: "direct",
+      localPath: "C:/Downloads/Movies/Dune (2024)/Dune (2024).mkv",
+      localWebReady: true,
+      quality: 1080,
+    };
+
+    const mockDownloads: SourceProvider = {
+      id: "downloads",
+      name: "Downloaded",
+      category: "local",
+      priority: downloadsProvider.priority,
+      isEnabled: () => true,
+      find: async () => [localCand],
+    };
+    const mockRemote: SourceProvider = {
+      id: "vidlink-direct",
+      name: "VidLink",
+      category: "external",
+      priority: 25,
+      isEnabled: () => true,
+      find: remoteFind,
+    };
+
+    const session = new SourceSession(
+      { media: { key: "tmdb:movie:693134", kind: "movie", title: "Dune: Part Two", overview: "", genres: [] } },
+      {
+        providers: [mockDownloads, mockRemote],
+        settings: getSettings(),
+        probe: async (c) => ({ ...c, probe: { ok: true, latencyMs: 1, quality: 1080 } }),
+        capture: async (c) => c,
+        confirm: async () => ({ ok: true }),
+      },
+    );
+
+    session.start(3);
+    await vi.advanceTimersByTimeAsync(10);
+
+    expect(remoteFind).not.toHaveBeenCalled();
+    expect(session.getSnapshot().pick?.providerId).toBe("downloads");
+
+    // Asking for all servers (e.g. DownloadMenu or Servers drawer) wakes deferred remote providers.
+    session.checkAll();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(remoteFind).toHaveBeenCalledTimes(1);
+
+    navSpy.mockRestore();
+    vi.useRealTimers();
+  });
 });

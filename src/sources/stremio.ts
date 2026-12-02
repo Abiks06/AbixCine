@@ -965,10 +965,33 @@ export async function resolveStremioStreams(
       const cacheMap = await checkDebridInstantCache(debrid.provider, debrid.apiKey, uniqueHashes, signal);
       if (signal?.aborted) return candidates;
 
-      const cachedItems = pendingTorrents
-        .filter((item) => cacheMap[item.infoHash]?.cached || cacheMap[item.infoHash]?.unknown)
-        .sort((a, b) => (b.quality ?? 0) - (a.quality ?? 0))
-        .slice(0, DEBRID_MAX_CANDIDATES);
+      const desiredQualities = new Set<number>([
+        options?.settings?.preferredQuality ?? 1080,
+        options?.settings?.downloadQuality ?? options?.settings?.preferredQuality ?? 1080,
+      ]);
+      const eligibleCached = pendingTorrents.filter(
+        (item) => cacheMap[item.infoHash]?.cached || cacheMap[item.infoHash]?.unknown,
+      );
+      const pickedCached: typeof eligibleCached = [];
+      const pickedHashes = new Set<string>();
+      // First reserve best match for each desired quality tier (streaming & download) so 1080p/720p
+      // cached torrents aren't crowded out whenever 3+ 4K torrents exist.
+      for (const wantQ of [...desiredQualities].sort((a, b) => b - a)) {
+        const match = eligibleCached
+          .filter((it) => !pickedHashes.has(it.infoHash) && it.quality === wantQ)
+          .sort((a, b) => (b.quality ?? 0) - (a.quality ?? 0))[0];
+        if (match) {
+          pickedCached.push(match);
+          pickedHashes.add(match.infoHash);
+        }
+      }
+      for (const it of [...eligibleCached].sort((a, b) => (b.quality ?? 0) - (a.quality ?? 0))) {
+        if (pickedCached.length >= Math.max(DEBRID_MAX_CANDIDATES, pickedCached.length)) break;
+        if (pickedHashes.has(it.infoHash)) continue;
+        pickedCached.push(it);
+        pickedHashes.add(it.infoHash);
+      }
+      const cachedItems = pickedCached.slice(0, DEBRID_MAX_CANDIDATES);
 
       // A bad key or a rate limit applies to every remaining item: stop asking instead of
       // spending each one on the same refusal (and deepening the rate limit).

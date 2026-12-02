@@ -96,19 +96,31 @@ export function HomeWelcome({
 
           <div className="hw-pulse">
             {newEpCount > 0 && (
-              <a href="#active-reel" className="hw-pill new-ep">
+              <button
+                type="button"
+                className="hw-pill new-ep"
+                onClick={() => document.getElementById("active-reel")?.scrollIntoView({ behavior: "smooth", block: "start" })}
+              >
                 <Icon name="spark" size={12} /> {newEpCount} new episode{newEpCount === 1 ? "" : "s"} out
-              </a>
+              </button>
             )}
             {inProgressCount > 0 && (
-              <a href="#active-reel" className="hw-pill">
+              <button
+                type="button"
+                className="hw-pill"
+                onClick={() => document.getElementById("active-reel")?.scrollIntoView({ behavior: "smooth", block: "start" })}
+              >
                 <Icon name="play" size={11} /> {inProgressCount} in progress
-              </a>
+              </button>
             )}
             {caughtUpCount > 0 && (
-              <a href="#airing-schedule" className="hw-pill caught-up">
+              <button
+                type="button"
+                className="hw-pill caught-up"
+                onClick={() => document.getElementById("airing-schedule")?.scrollIntoView({ behavior: "smooth", block: "start" })}
+              >
                 <Icon name="check" size={12} /> {caughtUpCount} caught up
-              </a>
+              </button>
             )}
             {watchlist.length > 0 && (
               <Link to="/list" viewTransition className="hw-pill">

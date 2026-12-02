@@ -1,4 +1,5 @@
 import type { Settings } from "../../lib/settings";
+import { normalizeVideoResolution } from "../../lib/downloadRank";
 import type { PlaybackRequest } from "../../lib/types";
 import { DEFAULT_UA, proxyUrl } from "../native";
 import type { SourceProvider, StreamCandidate } from "../types";
@@ -85,9 +86,11 @@ export function parseVixMasterPlaylist(
   masterUrl: string,
 ): { quality?: number; subtitles: RawSubtitleInput[]; audioLangs: string[] } {
   let quality: number | undefined;
-  for (const m of manifest.matchAll(/#EXT-X-STREAM-INF:[^\n]*RESOLUTION=\d+x(\d+)/g)) {
-    const h = parseInt(m[1], 10);
-    if (Number.isFinite(h) && h > (quality ?? 0)) quality = h;
+  for (const m of manifest.matchAll(/#EXT-X-STREAM-INF:[^\n]*RESOLUTION=(\d+)[xX](\d+)/g)) {
+    const w = parseInt(m[1], 10);
+    const h = parseInt(m[2], 10);
+    const norm = normalizeVideoResolution(w, h) ?? (Number.isFinite(h) ? h : 0);
+    if (norm > (quality ?? 0)) quality = norm;
   }
 
   const subtitles: RawSubtitleInput[] = [];

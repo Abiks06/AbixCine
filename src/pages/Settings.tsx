@@ -649,8 +649,11 @@ export function Settings() {
 
   return (
     <div className="page settings" ref={indicators}>
-      <div className="set-head">
-        <h1 className="page-title">Settings</h1>
+      <div className="set-head page-head">
+        <div>
+          <div className="overline">Preferences</div>
+          <h1 className="page-title">Settings</h1>
+        </div>
       </div>
       <nav className="set-nav" aria-label="Settings sections">
         {SECTIONS.map((sec) => (
@@ -1213,17 +1216,6 @@ export function Settings() {
               onChange={(e) => setPluginPaste(e.target.value)}
               placeholder='Paste JSON manifest or JS script (optional headers: // @id my-plugin, // @name My Plugin)'
               rows={4}
-              style={{
-                width: "100%",
-                padding: "10px 14px",
-                borderRadius: 11,
-                background: "rgba(0, 0, 0, 0.35)",
-                border: "1px solid var(--line-2)",
-                color: "var(--fg)",
-                fontFamily: "monospace",
-                fontSize: 12,
-                resize: "vertical",
-              }}
             />
             <div className="btn-row" style={{ marginTop: 8 }}>
               <button type="submit" className="btn btn-glass sm" disabled={pluginBusy || !pluginPaste.trim()}>

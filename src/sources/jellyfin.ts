@@ -1,3 +1,4 @@
+import { normalizeVideoResolution } from "../lib/downloadRank";
 import type { MediaDetail, PlaybackRequest } from "../lib/types";
 import { isFilm } from "../lib/types";
 import { assessTitleMatch, matchTargetFor } from "./titleMatch";
@@ -32,6 +33,7 @@ interface JellyfinItem {
   /** Metadata ids, e.g. { Tmdb: "603", Imdb: "tt0133093" }. */
   ProviderIds?: Record<string, string | undefined>;
   ProductionYear?: number;
+  Width?: number;
   Height?: number;
   IndexNumber?: number;
   MediaSources?: JellyfinMediaSource[];
@@ -153,15 +155,16 @@ export const jellyfinProvider: SourceProvider = {
           }
           const t = tracksFor(url, apiKey, target, req.audio);
           if (!t) return null;
+          const normQ = normalizeVideoResolution(target.Width, target.Height) ?? (target.Height || undefined);
           return {
             providerId: "jellyfin",
             providerName: "Jellyfin server",
-            label: target.Name + (target.Height ? ` · ${target.Height}p` : "") + (t.audio === "dual" ? " · dual audio" : ""),
+            label: target.Name + (normQ ? ` · ${normQ >= 2160 ? "4K" : `${normQ}p`}` : "") + (t.audio === "dual" ? " · dual audio" : ""),
             url: streamUrl(url, apiKey, target.Id, t.sourceId, t.audioIndex),
             downloadUrl: `${url.replace(/\/$/, "")}/Items/${target.Id}/Download?api_key=${encodeURIComponent(apiKey)}`,
             kind: "hls",
             via: "direct",
-            quality: target.Height || undefined,
+            quality: normQ,
             audio: t.audio,
             subtitles: t.subtitles,
             matched: { title: item.Name, ...(item.ProductionYear ? { year: item.ProductionYear } : {}) },

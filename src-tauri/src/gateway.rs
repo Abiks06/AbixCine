@@ -166,6 +166,15 @@ async fn route(req: Request<Incoming>) -> Result<Response<Body>, Infallible> {
             .unwrap();
         return Ok(full(r));
     }
+    if rest.starts_with("/local?") {
+        let range_hdr = req.headers().get(header::RANGE).and_then(|v| v.to_str().ok()).map(str::to_string);
+        let is_head = req.method() == hyper::Method::HEAD;
+        if !is_head && req.method() != hyper::Method::GET {
+            return Ok(with_allowed_origin(plain(StatusCode::METHOD_NOT_ALLOWED, "method not allowed"), origin.as_deref()));
+        }
+        drop(req);
+        return Ok(serve_local_file(&rest, range_hdr.as_deref(), is_head, origin.as_deref()).await);
+    }
     if !rest.starts_with("/p?") {
         return Ok(plain(StatusCode::NOT_FOUND, "not found"));
     }
@@ -207,6 +216,150 @@ fn full(r: Response<Vec<u8>>) -> Response<Body> {
 }
 
 use futures_util::StreamExt as _;
+use std::path::{Path, PathBuf};
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
+
+const LOCAL_CHUNK_BYTES: usize = 256 * 1024;
+
+fn local_mime_type(path: &Path) -> &'static str {
+    match path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
+        "mp4" | "m4v" => "video/mp4",
+        "mkv" => "video/x-matroska",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "ts" => "video/mp2t",
+        "avi" => "video/x-msvideo",
+        "m3u8" => "application/vnd.apple.mpegurl",
+        "vtt" => "text/vtt; charset=utf-8",
+        "srt" | "ass" | "ssa" => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Parse a single HTTP `Range: bytes=...` spec against `file_len`.
+/// Returns `Ok(Some((start, end_inclusive)))` for a valid range, `Ok(None)` if no Range header,
+/// or `Err(())` for an unsatisfiable/malformed range (HTTP 416).
+fn parse_byte_range(range_header: Option<&str>, file_len: u64) -> Result<Option<(u64, u64)>, ()> {
+    let Some(raw) = range_header.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if file_len == 0 {
+        return Err(());
+    }
+    let spec = raw.strip_prefix("bytes=").ok_or(())?.split(',').next().ok_or(())?.trim();
+    let (start_s, end_s) = spec.split_once('-').ok_or(())?;
+    if start_s.is_empty() {
+        // Suffix range: bytes=-N
+        let suffix: u64 = end_s.parse().map_err(|_| ())?;
+        if suffix == 0 {
+            return Err(());
+        }
+        let start = file_len.saturating_sub(suffix);
+        return Ok(Some((start, file_len - 1)));
+    }
+    let start: u64 = start_s.parse().map_err(|_| ())?;
+    if start >= file_len {
+        return Err(());
+    }
+    let end = if end_s.is_empty() {
+        file_len - 1
+    } else {
+        let parsed: u64 = end_s.parse().map_err(|_| ())?;
+        if parsed < start {
+            return Err(());
+        }
+        parsed.min(file_len - 1)
+    };
+    Ok(Some((start, end)))
+}
+
+async fn serve_local_file(
+    rest: &str,
+    range_hdr: Option<&str>,
+    is_head: bool,
+    origin: Option<&str>,
+) -> Response<Body> {
+    let query = rest.split_once('?').map(|(_, q)| q).unwrap_or("");
+    let raw_path = url::form_urlencoded::parse(query.as_bytes())
+        .find(|(k, _)| k == "p")
+        .map(|(_, v)| v.into_owned())
+        .unwrap_or_default();
+    if raw_path.is_empty() {
+        return with_allowed_origin(plain(StatusCode::BAD_REQUEST, "missing path"), origin);
+    }
+    let candidate = PathBuf::from(raw_path);
+    let canonical = match tokio::task::spawn_blocking(move || crate::ensure_in_library_roots(&candidate)).await {
+        Ok(Ok(p)) => p,
+        _ => return with_allowed_origin(plain(StatusCode::FORBIDDEN, "forbidden path"), origin),
+    };
+    let mut file = match tokio::fs::File::open(&canonical).await {
+        Ok(f) => f,
+        Err(_) => return with_allowed_origin(plain(StatusCode::NOT_FOUND, "not found"), origin),
+    };
+    let file_len = match file.metadata().await {
+        Ok(m) => m.len(),
+        Err(_) => return with_allowed_origin(plain(StatusCode::INTERNAL_SERVER_ERROR, "stat failed"), origin),
+    };
+    let mime = local_mime_type(&canonical);
+
+    let (status, start, len) = match parse_byte_range(range_hdr, file_len) {
+        Ok(Some((s, e))) => (StatusCode::PARTIAL_CONTENT, s, e - s + 1),
+        Ok(None) => (StatusCode::OK, 0, file_len),
+        Err(()) => {
+            let res = Response::builder()
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header(header::CONTENT_RANGE, format!("bytes */{file_len}"))
+                .header(header::ACCEPT_RANGES, "bytes")
+                .body(Full::new(Bytes::new()).map_err(|e| match e {}).boxed())
+                .unwrap();
+            return with_allowed_origin(res, origin);
+        }
+    };
+
+    let mut builder = Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_LENGTH, len.to_string())
+        .header(header::CACHE_CONTROL, "no-store");
+    if status == StatusCode::PARTIAL_CONTENT {
+        builder = builder.header(
+            header::CONTENT_RANGE,
+            format!("bytes {}-{}/{}", start, start + len - 1, file_len),
+        );
+    }
+
+    if is_head || len == 0 {
+        let res = builder
+            .body(Full::new(Bytes::new()).map_err(|e| match e {}).boxed())
+            .unwrap();
+        return with_allowed_origin(res, origin);
+    }
+
+    if start > 0 && file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
+        return with_allowed_origin(plain(StatusCode::INTERNAL_SERVER_ERROR, "seek failed"), origin);
+    }
+
+    let body_stream = futures_util::stream::unfold((file, len), |(mut f, remaining)| async move {
+        if remaining == 0 {
+            return None;
+        }
+        let want = (remaining as usize).min(LOCAL_CHUNK_BYTES);
+        let mut buf = vec![0u8; want];
+        match f.read(&mut buf).await {
+            Ok(0) => None,
+            Ok(n) => {
+                buf.truncate(n);
+                Some((Ok::<_, std::io::Error>(Frame::data(Bytes::from(buf))), (f, remaining - n as u64)))
+            }
+            Err(e) => Some((Err(e), (f, 0))),
+        }
+    });
+    match builder.body(BodyExt::boxed(StreamBody::new(body_stream))) {
+        Ok(res) => with_allowed_origin(res, origin),
+        Err(_) => with_allowed_origin(plain(StatusCode::INTERNAL_SERVER_ERROR, "response error"), origin),
+    }
+}
 
 /// The gateway's base URL for the main window, or `None` when it isn't running.
 #[tauri::command]
@@ -257,5 +410,25 @@ mod tests {
         assert_eq!(a.len(), 32);
         assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn byte_range_parsing_handles_open_closed_suffix_and_invalid() {
+        assert_eq!(parse_byte_range(None, 1000), Ok(None));
+        assert_eq!(parse_byte_range(Some("bytes=0-"), 1000), Ok(Some((0, 999))));
+        assert_eq!(parse_byte_range(Some("bytes=100-199"), 1000), Ok(Some((100, 199))));
+        assert_eq!(parse_byte_range(Some("bytes=500-9999"), 1000), Ok(Some((500, 999))));
+        assert_eq!(parse_byte_range(Some("bytes=-250"), 1000), Ok(Some((750, 999))));
+        assert_eq!(parse_byte_range(Some("bytes=1000-"), 1000), Err(()));
+        assert_eq!(parse_byte_range(Some("bytes=200-100"), 1000), Err(()));
+        assert_eq!(parse_byte_range(Some("bytes=0-0"), 0), Err(()));
+    }
+
+    #[test]
+    fn local_mime_detects_video_and_subtitle_exts() {
+        assert_eq!(local_mime_type(Path::new("movie.mp4")), "video/mp4");
+        assert_eq!(local_mime_type(Path::new("episode.MKV")), "video/x-matroska");
+        assert_eq!(local_mime_type(Path::new("clip.webm")), "video/webm");
+        assert_eq!(local_mime_type(Path::new("subs.vtt")), "text/vtt; charset=utf-8");
     }
 }

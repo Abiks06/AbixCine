@@ -23,7 +23,7 @@ use crate::stream::{self, Hdrs};
 
 const MAX_CONCURRENT_JOBS: usize = 2;
 const HLS_SEGMENT_CONCURRENCY: usize = 4;
-const PROGRESS_EMIT_MS: u128 = 250;
+const PROGRESS_EMIT_MS: u128 = 350;
 const SEGMENT_MAX_ATTEMPTS: usize = 3;
 const DIRECT_MAX_RECONNECTS: usize = 3;
 const DIRECT_MIN_VALID_BYTES: u64 = 65_536;
@@ -228,6 +228,8 @@ pub struct DownloadJob {
     pub fallbacks: Vec<DownloadFallbackSource>,
     #[serde(default)]
     pub tried_providers: Vec<String>,
+    #[serde(default)]
+    pub tried_urls: Vec<String>,
     #[serde(default)]
     pub failover_notes: Vec<String>,
     #[serde(default = "default_one_u32")]
@@ -1004,25 +1006,81 @@ fn parse_attr_list(raw: &str) -> HashMap<String, String> {
 }
 
 fn infer_height_from_hint(name_attr: Option<&str>, uri: &str) -> Option<u32> {
-    let hay = format!("{} {}", name_attr.unwrap_or(""), uri).to_ascii_lowercase();
+    // Strip query string / fragment so CDN tokens (e.g. `?k=v4k9a`) never false-match resolutions.
+    let clean_uri = uri.split(['?', '#']).next().unwrap_or(uri);
+    let hay = format!("{} {}", name_attr.unwrap_or(""), clean_uri).to_ascii_lowercase();
+    let tokens: Vec<&str> = hay
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .collect();
+    // Pass 1: explicit resolution tokens (e.g. "2160p", "4k", "1080p", "720p", "480p", "360p").
     for (needle, h) in [
         ("2160p", 2160),
-        ("2160", 2160),
         ("4k", 2160),
+        ("uhd", 2160),
         ("1440p", 1440),
         ("1080p", 1080),
-        ("1080", 1080),
         ("720p", 720),
-        ("720", 720),
         ("640p", 640),
+        ("576p", 576),
         ("480p", 480),
         ("360p", 360),
     ] {
-        if hay.contains(needle) {
+        if tokens.iter().any(|t| *t == needle) {
+            return Some(h);
+        }
+    }
+    // Pass 2: bare numeric tokens ("2160", "1080", "720", "480", "360") as whole path/name tokens.
+    for (needle, h) in [
+        ("2160", 2160),
+        ("1440", 1440),
+        ("1080", 1080),
+        ("720", 720),
+        ("480", 480),
+        ("360", 360),
+    ] {
+        if tokens.iter().any(|t| *t == needle) {
             return Some(h);
         }
     }
     None
+}
+
+fn is_audio_only_stream_inf(attrs: &HashMap<String, String>) -> bool {
+    if attrs.contains_key("RESOLUTION") {
+        return false;
+    }
+    let Some(codecs) = attrs.get("CODECS") else {
+        return false;
+    };
+    let parts: Vec<String> = codecs
+        .split(',')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return false;
+    }
+    let has_video = parts.iter().any(|c| {
+        c.starts_with("avc")
+            || c.starts_with("hvc")
+            || c.starts_with("hev")
+            || c.starts_with("av01")
+            || c.starts_with("vp09")
+            || c.starts_with("vp8")
+            || c.starts_with("vp9")
+            || c.starts_with("dvh")
+            || c.starts_with("mp4v")
+    });
+    let has_audio = parts.iter().any(|c| {
+        c.starts_with("mp4a")
+            || c.starts_with("ac-3")
+            || c.starts_with("ec-3")
+            || c.starts_with("opus")
+            || c.starts_with("flac")
+            || c.starts_with("vorbis")
+    });
+    has_audio && !has_video
 }
 
 pub(crate) fn parse_master_playlist_full(
@@ -1080,6 +1138,9 @@ pub(crate) fn parse_master_playlist_full(
             continue;
         }
         if let Some(attrs) = pending_inf.take() {
+            if is_audio_only_stream_inf(&attrs) {
+                continue;
+            }
             let bandwidth = attrs
                 .get("BANDWIDTH")
                 .or_else(|| attrs.get("AVERAGE-BANDWIDTH"))
@@ -1129,6 +1190,19 @@ pub(crate) fn select_hls_variant(variants: &[HlsVariant], preferred_quality: Opt
             .into_iter()
             .max_by_key(|v| (v.height.unwrap_or(0), v.bandwidth))
         {
+            // If `best` is strictly below `cap` (e.g. 480p) while an untagged variant has much
+            // higher bandwidth (e.g. untagged 1080p rendition), prefer the untagged higher-bitrate
+            // variant rather than locking onto SD.
+            let best_h = best.height.unwrap_or(0);
+            if best_h < cap {
+                if let Some(untagged_hi) = variants
+                    .iter()
+                    .filter(|v| v.height.is_none() && v.bandwidth > best.bandwidth.saturating_mul(3) / 2)
+                    .max_by_key(|v| v.bandwidth)
+                {
+                    return Some(untagged_hi);
+                }
+            }
             return Some(best);
         }
         // When all tagged variants exceed the user's cap, pick the closest one above it rather than jumping to 4K.
@@ -1138,6 +1212,35 @@ pub(crate) fn select_hls_variant(variants: &[HlsVariant], preferred_quality: Opt
             .min_by_key(|v| (v.height.unwrap_or(u32::MAX), std::cmp::Reverse(v.bandwidth)))
         {
             return Some(closest_above);
+        }
+        // Bandwidth-only master playlist (no RESOLUTION tags at all): honor lower quality caps
+        // using realistic bitrate tiers instead of blindly grabbing max bitrate.
+        let bw_cap: Option<u64> = if cap <= 360 {
+            Some(900_000)
+        } else if cap <= 480 {
+            Some(1_600_000)
+        } else if cap <= 720 {
+            Some(3_800_000)
+        } else if cap <= 1080 {
+            Some(8_500_000)
+        } else {
+            None
+        };
+        if let Some(max_bw) = bw_cap {
+            if let Some(best_bw) = variants
+                .iter()
+                .filter(|v| v.bandwidth > 0 && v.bandwidth <= max_bw)
+                .max_by_key(|v| v.bandwidth)
+            {
+                return Some(best_bw);
+            }
+            if let Some(lowest_bw) = variants
+                .iter()
+                .filter(|v| v.bandwidth > 0)
+                .min_by_key(|v| v.bandwidth)
+            {
+                return Some(lowest_bw);
+            }
         }
     }
     variants
@@ -1172,13 +1275,62 @@ pub(crate) fn normalize_video_resolution(width: Option<u32>, height: Option<u32>
     None
 }
 
-fn has_better_untried_fallback(job: &DownloadJob, actual_h: u32) -> bool {
+fn fallback_is_already_tried(job: &DownloadJob, fb: &DownloadFallbackSource, is_quality_mismatch: bool) -> bool {
+    let url_low = fb.url.to_ascii_lowercase();
+    if url_low == job.url.to_ascii_lowercase()
+        || job.tried_urls.iter().any(|u| u.eq_ignore_ascii_case(&url_low))
+    {
+        return true;
+    }
+    // Multi-addon (`stremio`) and different-quality candidates from the same provider are distinct
+    // fallbacks; only collapse same-provider same-quality mirrors after transport failures.
+    if is_quality_mismatch || fb.provider_id == "stremio" {
+        return false;
+    }
+    if fb.quality.is_some() && job.quality.is_some() && fb.quality != job.quality {
+        return false;
+    }
+    job.tried_providers.iter().any(|p| p == &fb.provider_id)
+}
+
+fn has_better_untried_fallback(job: &DownloadJob, actual_h: u32, target: u32) -> bool {
     job.fallbacks.iter().any(|fb| {
-        fb.url != job.url
-            && !job.tried_providers.iter().any(|p| p == &fb.provider_id)
+        !fallback_is_already_tried(job, fb, true)
             && stream::validate_http_url(&fb.url).is_ok()
-            && fb.quality.map_or(true, |q| q > actual_h)
+            && if actual_h < target {
+                fb.quality.map_or(true, |q| q > actual_h)
+            } else {
+                // Actual overshot target (e.g. 1080p/4K when user wanted 720p/480p): prefer any
+                // adaptive stream or any source at/closer to target.
+                fb.kind == "hls" || fb.kind == "dash" || fb.quality.map_or(true, |q| q <= target || q < actual_h)
+            }
     })
+}
+
+fn should_reject_quality_mismatch(job: &DownloadJob, actual_h: u32, target: u32) -> bool {
+    if actual_h == target {
+        return false;
+    }
+    let policy = normalize_quality_policy(job.quality_policy.as_deref());
+    let has_better = has_better_untried_fallback(job, actual_h, target);
+    if actual_h < target {
+        policy != "best" || has_better
+    } else {
+        // Overshoot (e.g. fixed 1080p/4K when user chose 720p/480p): always try better-matching
+        // fallbacks first, and strictly enforce upper bound under "strict" policy.
+        has_better || policy == "strict"
+    }
+}
+
+fn is_closer_quality_to_target(candidate_h: u32, current_best_h: u32, target: u32) -> bool {
+    let cand_le = candidate_h <= target;
+    let best_le = current_best_h <= target;
+    match (cand_le, best_le) {
+        (true, false) => true,
+        (false, true) => false,
+        (true, true) => candidate_h > current_best_h,
+        (false, false) => candidate_h < current_best_h,
+    }
 }
 
 fn fallback_from_job(job: &DownloadJob, verified_quality: Option<u32>) -> DownloadFallbackSource {
@@ -1347,7 +1499,12 @@ pub(crate) fn advance_job_to_next_fallback(
 ) -> Option<(String, String)> {
     let prev_name = job.provider_name.clone();
     let prev_id = job.provider_id.clone();
-    if !job.tried_providers.iter().any(|p| p == &prev_id) {
+    let prev_url_low = job.url.to_ascii_lowercase();
+    if !job.tried_urls.iter().any(|u| u.eq_ignore_ascii_case(&prev_url_low)) {
+        job.tried_urls.push(prev_url_low);
+    }
+    let is_quality_mismatch = failed_reason.contains("available (want ");
+    if !is_quality_mismatch && !job.tried_providers.iter().any(|p| p == &prev_id) {
         job.tried_providers.push(prev_id);
     }
     let clean_reason = failed_reason.trim();
@@ -1363,10 +1520,7 @@ pub(crate) fn advance_job_to_next_fallback(
 
     while !job.fallbacks.is_empty() {
         let next = job.fallbacks.remove(0);
-        if next.url == job.url {
-            continue;
-        }
-        if job.tried_providers.iter().any(|p| p == &next.provider_id) {
+        if fallback_is_already_tried(job, &next, is_quality_mismatch) {
             continue;
         }
         if stream::validate_http_url(&next.url).is_err() {
@@ -1666,7 +1820,7 @@ fn write_json_atomic<T: Serialize>(path: &Path, val: &T) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let bytes = serde_json::to_vec_pretty(val).map_err(|e| e.to_string())?;
+    let bytes = serde_json::to_vec(val).map_err(|e| e.to_string())?;
     let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
     std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, path).map_err(|e| {
@@ -2102,6 +2256,7 @@ impl ManagerState {
 
     /// Prunes entries whose media files were externally deleted (e.g., via File Explorer).
     /// Skips pruning when the entire Downloads root directory is offline/unplugged.
+    #[cfg(test)]
     fn reconcile_missing_files_locked(&mut self) -> (Vec<DownloadedEntry>, Option<PathBuf>, bool) {
         let Some(root) = self.root.clone() else {
             return (Vec::new(), None, false);
@@ -2179,28 +2334,107 @@ impl DownloadManager {
     }
 
     fn reconcile_snapshot(&self) -> DownloadSnapshot {
-        let (removed, root_opt, remaining, discovered_subs) = {
-            let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let (removed, root_opt, changed) = g.reconcile_missing_files_locked();
-            let remaining = if removed.is_empty() {
-                Vec::new()
-            } else {
-                g.items.clone()
-            };
-            let discovered_subs: Vec<String> = if changed {
-                g.items
-                    .iter()
-                    .flat_map(|it| it.subtitle_paths.iter().cloned())
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            (removed, root_opt, remaining, discovered_subs)
+        // Snapshot paths under lock, then run all filesystem checks & cached read_dir() scans
+        // OUTSIDE the global mutex so active downloads and UI commands never stall on disk I/O.
+        let (root_opt, item_checks): (Option<PathBuf>, Vec<(String, String, Vec<String>)>) = {
+            let g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let list = g
+                .items
+                .iter()
+                .map(|it| (it.id.clone(), it.file_path.clone(), it.subtitle_paths.clone()))
+                .collect();
+            (g.root.clone(), list)
         };
-        if let Some(ref root) = root_opt {
-            for entry in &removed {
-                remove_orphaned_artwork(root, &remaining, entry);
+
+        let Some(root) = root_opt else {
+            return self.snapshot();
+        };
+        if !root.is_dir() {
+            return self.snapshot();
+        }
+
+        // Cache directory listings per parent folder so a 24-episode season folder is read_dir()'d
+        // ONCE instead of 24-72 times per reconcile.
+        let mut dir_cache: HashMap<PathBuf, CachedDirListing> = HashMap::new();
+        let mut missing_ids: HashSet<String> = HashSet::new();
+        let mut sub_updates: HashMap<String, Vec<String>> = HashMap::new();
+        let mut any_changed = false;
+
+        for (id, file_path, mut subs) in item_checks {
+            let p = Path::new(&file_path);
+            if p.is_file() {
+                let prev_len = subs.len();
+                subs.retain(|sp| Path::new(sp).is_file());
+                let discovered = discover_sidecars_for_video_cached(p, &mut dir_cache);
+                let merged = merge_sidecar_paths(&mut subs, discovered);
+                if subs.len() != prev_len || merged {
+                    sub_updates.insert(id, subs);
+                    any_changed = true;
+                }
+            } else {
+                missing_ids.insert(id);
+                any_changed = true;
             }
+        }
+
+        if !any_changed {
+            return self.snapshot();
+        }
+
+        let (removed, remaining, discovered_subs, persist_payload, snap) = {
+            let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut kept = Vec::with_capacity(g.items.len());
+            let mut removed = Vec::new();
+            for mut it in g.items.drain(..) {
+                if missing_ids.contains(&it.id) {
+                    removed.push(it);
+                } else {
+                    if let Some(new_subs) = sub_updates.remove(&it.id) {
+                        it.subtitle_paths = new_subs;
+                    }
+                    kept.push(it);
+                }
+            }
+            g.items = kept;
+
+            if !removed.is_empty() {
+                let rem_ids: HashSet<&str> = removed.iter().map(|r| r.id.as_str()).collect();
+                let rem_paths: HashSet<&str> = removed.iter().map(|r| r.file_path.as_str()).collect();
+                g.jobs.retain(|j| {
+                    if j.status != DownloadStatus::Completed {
+                        return true;
+                    }
+                    !rem_ids.contains(j.id.as_str())
+                        && !j.file_path.as_deref().is_some_and(|p| rem_paths.contains(p))
+                });
+            }
+
+            let remaining = if removed.is_empty() { Vec::new() } else { g.items.clone() };
+            let discovered_subs: Vec<String> = g
+                .items
+                .iter()
+                .flat_map(|it| it.subtitle_paths.iter().cloned())
+                .collect();
+            let persist_payload = g
+                .root
+                .clone()
+                .map(|r| (r, g.jobs.clone(), g.items.clone(), !removed.is_empty()));
+            let snap = DownloadSnapshot {
+                root: g.root.as_ref().map(|p| p.to_string_lossy().into_owned()),
+                jobs: g.jobs.iter().map(DownloadJobView::from).collect(),
+                items: g.items.clone(),
+            };
+            (removed, remaining, discovered_subs, persist_payload, snap)
+        };
+
+        if let Some((r, jobs, items, write_queue)) = persist_payload {
+            let _ = write_json_atomic(&index_path(&r), &IndexStore { items });
+            if write_queue {
+                let _ = write_json_atomic(&queue_path(&r), &QueueStore { jobs });
+            }
+        }
+        for entry in &removed {
+            remove_orphaned_artwork(&root, &remaining, entry);
         }
         if !discovered_subs.is_empty() {
             if let Some(app) = self.app.lock().ok().and_then(|g| g.clone()) {
@@ -2212,7 +2446,7 @@ impl DownloadManager {
                 }
             }
         }
-        self.snapshot()
+        snap
     }
 
     fn persist_locked(g: &ManagerState) {
@@ -2278,6 +2512,13 @@ impl DownloadManager {
         }
         let _ = idx_changed;
 
+        let legacy_to_probe: Vec<(String, PathBuf)> = idx
+            .items
+            .iter()
+            .filter(|it| !it.web_ready && it.audio_codec.is_none())
+            .map(|it| (it.id.clone(), PathBuf::from(&it.file_path)))
+            .collect();
+
         let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
         // If another root was open before, signal active tasks to pause cleanly.
         for sig in g.active.values() {
@@ -2289,21 +2530,94 @@ impl DownloadManager {
         g.queue.clear();
         g.pending_replace.clear();
         Self::persist_locked(&g);
-        Ok(DownloadSnapshot {
+        let snap = DownloadSnapshot {
             root: g.root.as_ref().map(|p| p.to_string_lossy().into_owned()),
             jobs: g.jobs.iter().map(DownloadJobView::from).collect(),
             items: g.items.clone(),
-        })
+        };
+        drop(g);
+
+        // Lazily backfill web_ready + audio metadata for legacy pre-v1.14.2 vault items so they
+        // take the instant playback fast-path without triggering watch-time ffprobe/remux.
+        if !legacy_to_probe.is_empty() {
+            let app_c = app.clone();
+            let mgr_c = manager().clone();
+            tauri::async_runtime::spawn(async move {
+                let probed = tauri::async_runtime::spawn_blocking(move || {
+                    let mut updates = Vec::new();
+                    for (id, path) in legacy_to_probe {
+                        if let Some(m) = probe_downloaded_media(&app_c, &path) {
+                            let container = container_from_path(&path);
+                            let web_ready = is_media_web_ready(
+                                &container,
+                                m.video_codec_raw.as_deref(),
+                                m.audio_codec.as_deref(),
+                                m.audio_channels,
+                            );
+                            updates.push((id, web_ready, m));
+                        }
+                    }
+                    updates
+                })
+                .await
+                .unwrap_or_default();
+
+                if probed.is_empty() {
+                    return;
+                }
+                let index_write = {
+                    let mut g = mgr_c.state.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut changed = false;
+                    for (id, web_ready, m) in probed {
+                        if let Some(it) = g.items.iter_mut().find(|x| x.id == id) {
+                            if it.audio_codec.is_none() || it.web_ready != web_ready {
+                                it.web_ready = web_ready;
+                                if it.audio_codec.is_none() {
+                                    it.audio_codec = m.audio_codec.or(Some("unknown".into()));
+                                }
+                                if it.audio_channels.is_none() {
+                                    it.audio_channels = m.audio_channels;
+                                }
+                                if it.video_codec.is_none() {
+                                    it.video_codec = m.video_codec;
+                                }
+                                if it.quality.is_none() {
+                                    it.quality = m.quality;
+                                    if m.quality.is_some() {
+                                        it.quality_verified = true;
+                                    }
+                                }
+                                changed = true;
+                            }
+                        }
+                    }
+                    if changed {
+                        g.root.clone().map(|r| (r, g.items.clone()))
+                    } else {
+                        None
+                    }
+                };
+                if let Some((root, items)) = index_write {
+                    let _ = tauri::async_runtime::spawn_blocking(move || {
+                        let _ = write_json_atomic(&index_path(&root), &IndexStore { items });
+                    })
+                    .await;
+                }
+            });
+        }
+
+        Ok(snap)
     }
 
     fn apply_source_switch_to_job(job: &mut DownloadJob, sw: PendingSourceSwitch) {
+        let prev_url_low = job.url.to_ascii_lowercase();
+        if !prev_url_low.is_empty() && !job.tried_urls.iter().any(|u| u.eq_ignore_ascii_case(&prev_url_low)) {
+            job.tried_urls.push(prev_url_low);
+        }
         let mut deduped = Vec::new();
         let mut seen = HashSet::new();
         seen.insert(sw.source.url.to_ascii_lowercase());
         for fb in sw.extra_fallbacks {
-            if fb.provider_id == sw.source.provider_id {
-                continue;
-            }
             let key = fb.url.to_ascii_lowercase();
             if seen.insert(key) {
                 deduped.push(fb);
@@ -2427,9 +2741,6 @@ impl DownloadManager {
         seen.insert(req.url.to_ascii_lowercase());
         let mut fallbacks = Vec::new();
         for fb in req.fallbacks {
-            if fb.provider_id == req.provider_id {
-                continue;
-            }
             if stream::validate_http_url(&fb.url).is_err() {
                 continue;
             }
@@ -2470,6 +2781,7 @@ impl DownloadManager {
             preferred_sub_langs: req.preferred_sub_langs,
             fallbacks,
             tried_providers: Vec::new(),
+            tried_urls: Vec::new(),
             failover_notes: Vec::new(),
             attempt_index: 1,
             total_sources,
@@ -3089,7 +3401,9 @@ impl DownloadManager {
         }
     }
 
-    fn update_job(&self, id: &str, emit: bool, f: impl FnOnce(&mut DownloadJob)) {
+    /// Ephemeral high-frequency progress tick: updates in-memory job stats and emits the Tauri
+    /// event with ZERO disk writes (avoids 4-8Hz atomic JSON write+rename Windows Defender churn).
+    fn update_job_progress(&self, id: &str, f: impl FnOnce(&mut DownloadJob)) {
         let view = {
             let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let mut out = None;
@@ -3098,11 +3412,33 @@ impl DownloadManager {
                 j.updated_at = now_ms();
                 out = Some(DownloadJobView::from(&*j));
             }
-            if emit {
-                Self::persist_locked(&g);
-            }
             out
         };
+        if let Some(v) = view {
+            self.emit_job(&v);
+        }
+    }
+
+    fn update_job(&self, id: &str, emit: bool, f: impl FnOnce(&mut DownloadJob)) {
+        let (view, queue_write) = {
+            let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut out = None;
+            if let Some(j) = g.jobs.iter_mut().find(|j| j.id == id) {
+                f(j);
+                j.updated_at = now_ms();
+                out = Some(DownloadJobView::from(&*j));
+            }
+            let qw = if emit {
+                g.root.clone().map(|r| (r, g.jobs.clone()))
+            } else {
+                None
+            };
+            (out, qw)
+        };
+        if let Some((root, jobs)) = queue_write {
+            // Persist only queue.json (items never change during job updates) outside the global mutex.
+            let _ = write_json_atomic(&queue_path(&root), &QueueStore { jobs });
+        }
         if emit {
             if let Some(v) = view {
                 self.emit_job(&v);
@@ -3132,7 +3468,7 @@ impl DownloadManager {
             } else if job.kind == "dash" {
                 self.run_dash_job(&mut job, &root, &sig, allow_below_target).await
             } else {
-                match self.run_direct_job(&job, &root, &sig, allow_below_target).await {
+                match self.run_direct_job(&mut job, &root, &sig, allow_below_target).await {
                     Ok((dl_path, dl_size)) => self
                         .maybe_remux_direct_to_preferred_format(&job, &dl_path, dl_size, &sig)
                         .await
@@ -3141,8 +3477,11 @@ impl DownloadManager {
                 }
             };
 
-            match outcome {
-                Ok((final_path, mut final_size, hls_subs)) => {
+            // Post-download quality gate: if remote ffprobe failed or an encrypted/untagged stream
+            // bypassed pre-checks and turned out to violate the chosen quality, reject and fail over
+            // before accepting the wrong resolution into the vault.
+            let outcome = match outcome {
+                Ok((final_path, final_size, hls_subs)) => {
                     let app_opt = self.app.lock().ok().and_then(|g| g.clone());
                     let probed = if let Some(ref app) = app_opt {
                         let app_c = app.clone();
@@ -3155,6 +3494,34 @@ impl DownloadManager {
                         None
                     };
                     let probed_m = probed.unwrap_or_default();
+                    let post_reject = if !allow_below_target {
+                        if let (Some(target), Some(actual_h)) = (
+                            job.preferred_quality.filter(|&q| q > 0),
+                            probed_m.quality.filter(|&q| q > 0),
+                        ) {
+                            if should_reject_quality_mismatch(&job, actual_h, target) {
+                                Some((actual_h, target))
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some((actual_height, target)) = post_reject {
+                        let _ = tokio::fs::remove_file(&final_path).await;
+                        Err(JobStop::LowQuality { actual_height, target })
+                    } else {
+                        Ok((final_path, final_size, hls_subs, probed_m, app_opt))
+                    }
+                }
+                Err(stop) => Err(stop),
+            };
+
+            match outcome {
+                Ok((final_path, mut final_size, hls_subs, probed_m, app_opt)) => {
                     let resolved_q = probed_m.quality.or(job.resolved_quality).or(job.quality);
                     let q_verified = probed_m.quality.is_some() || job.quality_verified;
                     let v_codec = probed_m.video_codec.clone().or(job.video_codec.clone());
@@ -3168,10 +3535,21 @@ impl DownloadManager {
                         audio_channels,
                     );
 
-                    // If an MP4 has incompatible or surround audio (e.g. AC3/EAC3 or 5.1/7.1), normalize
-                    // its primary audio track to stereo AAC during download so local playback starts instantly.
+                    // If an MP4 or MKV has incompatible or surround audio (e.g. AC3/EAC3 or 5.1/7.1)
+                    // while its video codec is already web-ready, normalize its primary audio track to
+                    // stereo AAC during download so local playback starts instantly without watch-time remux.
                     let mut post_stop: Option<JobStop> = None;
-                    if final_container == "mp4" && !web_ready && probed_m.audio_stream_count == 1 {
+                    let can_make_web_ready = is_media_web_ready(
+                        &final_container,
+                        probed_m.video_codec_raw.as_deref(),
+                        Some("aac"),
+                        Some(2),
+                    );
+                    if (final_container == "mp4" || final_container == "mkv")
+                        && !web_ready
+                        && can_make_web_ready
+                        && probed_m.audio_stream_count == 1
+                    {
                         let audio_needs_fix = audio_channels.is_some_and(|ch| ch > 2)
                             || audio_codec
                                 .as_deref()
@@ -3185,12 +3563,21 @@ impl DownloadManager {
                                         j.percent = 97.0;
                                     });
                                     let p_c = final_path.clone();
+                                    let container_c = final_container.clone();
                                     let ch = audio_channels.map(u64::from);
                                     let cancel_c = sig.cancel.clone();
                                     let replaced_c = sig.replaced.clone();
                                     let pause_c = sig.pause.clone();
                                     match tauri::async_runtime::spawn_blocking(move || {
-                                        normalize_mp4_audio_to_aac(&ffmpeg, &p_c, ch, &cancel_c, &replaced_c, &pause_c)
+                                        normalize_media_audio_to_aac(
+                                            &ffmpeg,
+                                            &p_c,
+                                            &container_c,
+                                            ch,
+                                            &cancel_c,
+                                            &replaced_c,
+                                            &pause_c,
+                                        )
                                     })
                                     .await
                                     {
@@ -3524,7 +3911,10 @@ impl DownloadManager {
                 }
                 Err(JobStop::LowQuality { actual_height, target }) => {
                     let candidate_fb = fallback_from_job(&job, Some(actual_height));
-                    if best_low_res.as_ref().map_or(true, |(best_h, _)| actual_height > *best_h) {
+                    if best_low_res
+                        .as_ref()
+                        .map_or(true, |(best_h, _)| is_closer_quality_to_target(actual_height, *best_h, target))
+                    {
                         best_low_res = Some((actual_height, candidate_fb));
                     }
                     let reason = format!("only {actual_height}p available (want {target}p)");
@@ -3729,7 +4119,7 @@ impl DownloadManager {
 
     async fn run_direct_job(
         &self,
-        job: &DownloadJob,
+        job: &mut DownloadJob,
         root: &Path,
         sig: &JobSignals,
         allow_below_target: bool,
@@ -3758,13 +4148,20 @@ impl DownloadManager {
                     }
                 }
                 if let Some(actual_h) = known_h {
-                    let strict_or_ask = normalize_quality_policy(job.quality_policy.as_deref()) != "best";
-                    if actual_h < target && (strict_or_ask || has_better_untried_fallback(job, actual_h)) {
+                    job.quality = Some(actual_h);
+                    job.resolved_quality = Some(actual_h);
+                    job.quality_verified = true;
+                    if should_reject_quality_mismatch(job, actual_h, target) {
                         return Err(JobStop::LowQuality {
                             actual_height: actual_h,
                             target,
                         });
                     }
+                    self.update_job(&job.id, true, |j| {
+                        j.quality = Some(actual_h);
+                        j.resolved_quality = Some(actual_h);
+                        j.quality_verified = true;
+                    });
                 }
             }
         }
@@ -3978,7 +4375,7 @@ impl DownloadManager {
                             let eta = total_bytes
                                 .filter(|&tot| tot > downloaded && bps > 0)
                                 .map(|tot| (tot - downloaded) / bps);
-                            self.update_job(&job.id, true, |j| {
+                            self.update_job_progress(&job.id, |j| {
                                 j.bytes_downloaded = downloaded;
                                 j.total_bytes = total_bytes;
                                 j.speed_bps = bps;
@@ -4149,8 +4546,7 @@ impl DownloadManager {
 
         if !allow_below_target {
             if let (Some(target), Some(actual_h)) = (job.preferred_quality.filter(|&q| q > 0), picked_h) {
-                let strict_or_ask = normalize_quality_policy(job.quality_policy.as_deref()) != "best";
-                if actual_h < target && (strict_or_ask || has_better_untried_fallback(job, actual_h)) {
+                if should_reject_quality_mismatch(job, actual_h, target) {
                     return Err(JobStop::LowQuality {
                         actual_height: actual_h,
                         target,
@@ -4212,7 +4608,7 @@ impl DownloadManager {
                 |bytes, pct| {
                     if last_tick.elapsed() >= Duration::from_millis(350) {
                         last_tick = Instant::now();
-                        app_for_cb.update_job(&job_id_c, true, |j| {
+                        app_for_cb.update_job_progress(&job_id_c, |j| {
                             j.bytes_downloaded = bytes;
                             if pct > 0.0 {
                                 j.percent = pct;
@@ -4269,8 +4665,7 @@ impl DownloadManager {
                 job.preferred_quality.filter(|&q| q > 0),
                 work_state.selected_height,
             ) {
-                let strict_or_ask = normalize_quality_policy(job.quality_policy.as_deref()) != "best";
-                if actual_h < target && (strict_or_ask || has_better_untried_fallback(job, actual_h)) {
+                if should_reject_quality_mismatch(job, actual_h, target) {
                     return Err(JobStop::LowQuality {
                         actual_height: actual_h,
                         target,
@@ -4301,11 +4696,11 @@ impl DownloadManager {
             j.stage = Some(format!("Preparing segments{avail_note}…"));
         });
 
-        // For single-bitrate HLS playlists without master RESOLUTION tags, probe segment 0 early
-        // so we know the real resolution right away and can switch servers if it is SD/low-res.
+        // For single-bitrate or untagged HLS playlists without master RESOLUTION tags, probe
+        // segment 0 early (including fMP4 init-map + seg0) so we know the real resolution right away
+        // and can switch servers if it does not match the user's chosen quality.
         if work_state.selected_height.is_none()
             && !work_state.video.segments.is_empty()
-            && work_state.video.segments[0].map_uri.is_none()
             && work_state.video.segments[0].key.is_none()
         {
             let seg0 = &work_state.video.segments[0];
@@ -4313,13 +4708,37 @@ impl DownloadManager {
             if !seg0_path.is_file() {
                 let _ = download_single_segment(&seg0.uri, seg0.byte_range, &seg0_path, &job.headers, sig).await;
             }
+            let mut probe_target = seg0_path.clone();
+            let mut temp_fmp4_probe: Option<PathBuf> = None;
             if seg0_path.is_file() {
+                if let Some(ref map_uri) = seg0.map_uri {
+                    let map_path = work_dir.join("vmap_probe.mp4");
+                    if download_single_segment(map_uri, None, &map_path, &job.headers, sig)
+                        .await
+                        .is_ok()
+                        && map_path.is_file()
+                    {
+                        let joined = work_dir.join("vprobe_fmp4.mp4");
+                        if let (Ok(mut mb), Ok(sb)) = (tokio::fs::read(&map_path).await, tokio::fs::read(&seg0_path).await) {
+                            mb.extend_from_slice(&sb);
+                            if tokio::fs::write(&joined, &mb).await.is_ok() {
+                                probe_target = joined.clone();
+                                temp_fmp4_probe = Some(joined);
+                            }
+                        }
+                        let _ = tokio::fs::remove_file(&map_path).await;
+                    }
+                }
+            }
+            if probe_target.is_file() {
                 let app_opt = self.app.lock().ok().and_then(|g| g.clone());
                 if let Some(app_c) = app_opt {
-                    let p_c = seg0_path.clone();
-                    if let Ok(Some((Some(probed_h), probed_codec))) =
-                        tauri::async_runtime::spawn_blocking(move || probe_downloaded_video(&app_c, &p_c)).await
-                    {
+                    let p_c = probe_target.clone();
+                    let probed_res = tauri::async_runtime::spawn_blocking(move || probe_downloaded_video(&app_c, &p_c)).await;
+                    if let Some(tmp) = temp_fmp4_probe {
+                        let _ = tokio::fs::remove_file(&tmp).await;
+                    }
+                    if let Ok(Some((Some(probed_h), probed_codec))) = probed_res {
                         job.resolved_quality = Some(probed_h);
                         job.quality = Some(probed_h);
                         job.quality_verified = true;
@@ -4338,8 +4757,7 @@ impl DownloadManager {
                         });
                         if !allow_below_target {
                             if let Some(target) = job.preferred_quality.filter(|&q| q > 0) {
-                                let strict_or_ask = normalize_quality_policy(job.quality_policy.as_deref()) != "best";
-                                if probed_h < target && (strict_or_ask || has_better_untried_fallback(job, probed_h)) {
+                                if should_reject_quality_mismatch(job, probed_h, target) {
                                     return Err(JobStop::LowQuality {
                                         actual_height: probed_h,
                                         target,
@@ -4348,6 +4766,8 @@ impl DownloadManager {
                             }
                         }
                     }
+                } else if let Some(tmp) = temp_fmp4_probe {
+                    let _ = tokio::fs::remove_file(&tmp).await;
                 }
             }
         }
@@ -4480,7 +4900,7 @@ impl DownloadManager {
                             let eta = est_total
                                 .filter(|&tot| tot > bytes && bps > 0)
                                 .map(|tot| (tot - bytes) / bps);
-                            self.update_job(&job.id, true, |j| {
+                            self.update_job_progress(&job.id, |j| {
                                 j.stage = Some(format!("Downloading segments ({done}/{total_segs})…"));
                                 j.segments_done = Some(done);
                                 j.segments_total = Some(total_segs);
@@ -4658,11 +5078,13 @@ impl DownloadManager {
                 matched_subs,
             )
         } else {
+            // Single-bitrate media playlist (no #EXT-X-STREAM-INF): leave selected_height = None
+            // so segment-0 ffprobe verifies the true resolution instead of trusting unverified metadata.
             (
                 job.url.clone(),
                 None,
                 master_or_media,
-                job.quality,
+                None,
                 None,
                 Vec::new(),
                 Vec::new(),
@@ -5166,9 +5588,10 @@ fn probe_media_with_ffprobe(ffprobe: &Path, path: &Path) -> Option<ProbedMedia> 
     })
 }
 
-fn normalize_mp4_audio_to_aac(
+fn normalize_media_audio_to_aac(
     ffmpeg: &Path,
     path: &Path,
+    container: &str,
     channels: Option<u64>,
     cancel_flag: &AtomicBool,
     replaced_flag: &AtomicBool,
@@ -5176,23 +5599,45 @@ fn normalize_mp4_audio_to_aac(
 ) -> Result<Option<u64>, JobStop> {
     use std::process::Stdio;
 
-    let tmp = path.with_extension("abxaudio.mp4");
+    let is_mkv = container.eq_ignore_ascii_case("mkv");
+    let tmp = path.with_extension(if is_mkv { "abxaudio.mkv" } else { "abxaudio.mp4" });
     let _ = std::fs::remove_file(&tmp);
     let mut cmd = crate::background_command(ffmpeg);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
-        .arg(path)
-        .args(["-map", "0:V:0", "-map", "0:a:0", "-sn", "-dn", "-c:v", "copy"]);
+        .arg(path);
+    if is_mkv {
+        cmd.args(["-map", "0:V:0", "-map", "0:a:0", "-map", "0:s?", "-dn", "-c:v", "copy", "-c:s", "copy"]);
+    } else {
+        cmd.args(["-map", "0:V:0", "-map", "0:a:0", "-sn", "-dn", "-c:v", "copy"]);
+    }
     if channels.unwrap_or(2) > 2 {
         cmd.args([
             "-af",
             "pan=stereo|FL=0.5*FL+0.707*FC+0.35*BL+0.35*SL+0.35*LFE|FR=0.5*FR+0.707*FC+0.35*BR+0.35*SR+0.35*LFE",
         ]);
     }
-    cmd.args(["-c:a", "aac", "-ac", "2", "-b:a", "256k", "-map_metadata", "0", "-f", "mp4"])
-        .arg(&tmp);
+    if is_mkv {
+        cmd.args(["-c:a", "aac", "-ac", "2", "-b:a", "256k", "-map_metadata", "0", "-f", "matroska"]);
+    } else {
+        cmd.args([
+            "-c:a",
+            "aac",
+            "-ac",
+            "2",
+            "-b:a",
+            "256k",
+            "-map_metadata",
+            "0",
+            "-movflags",
+            "+faststart",
+            "-f",
+            "mp4",
+        ]);
+    }
+    cmd.arg(&tmp);
     let child = cmd
         .spawn()
         .map_err(|e| JobStop::Failed(format!("Failed starting audio optimization: {e}")))?;
@@ -5730,7 +6175,7 @@ fn probe_dash_streams(
         "-v",
         "error",
         "-show_entries",
-        "stream=index,codec_type,width,height,bit_rate:format=duration",
+        "stream=index,codec_type,width,height,bit_rate:stream_tags=variant_bitrate:format=duration",
         "-of",
         "json",
         url,
@@ -5765,6 +6210,12 @@ fn probe_dash_streams(
                     .get("bit_rate")
                     .and_then(|v| v.as_str())
                     .and_then(|s| s.parse::<u64>().ok())
+                    .or_else(|| {
+                        st.get("tags")
+                            .and_then(|t| t.get("variant_bitrate"))
+                            .and_then(|v| v.as_str())
+                            .and_then(|s| s.parse::<u64>().ok())
+                    })
                     .unwrap_or(0);
                 videos.push((idx, normalize_video_resolution(w, h).or(h), br));
             } else if kind == "audio" && audio_idx.is_none() {
@@ -6094,6 +6545,130 @@ async fn download_hls_subtitle_rendition(uri: &str, headers: &Hdrs) -> Option<Ve
         return None;
     }
     Some(stitched.into_bytes())
+}
+
+struct CachedDirListing {
+    single_video_in_dir: bool,
+    sub_files: Vec<PathBuf>,
+    subfolders: Vec<Vec<PathBuf>>,
+}
+
+fn read_dir_listing_cached<'a>(
+    parent: &Path,
+    cache: &'a mut HashMap<PathBuf, CachedDirListing>,
+) -> &'a CachedDirListing {
+    cache.entry(parent.to_path_buf()).or_insert_with(|| {
+        let is_sub_file = |p: &Path| -> bool {
+            p.extension()
+                .and_then(|e| e.to_str())
+                .map(|e| matches!(e.to_ascii_lowercase().as_str(), "vtt" | "srt" | "ass" | "ssa"))
+                .unwrap_or(false)
+        };
+        let is_video_file = |p: &Path| -> bool {
+            p.extension()
+                .and_then(|e| e.to_str())
+                .map(|e| {
+                    matches!(
+                        e.to_ascii_lowercase().as_str(),
+                        "mp4" | "mkv" | "webm" | "m4v" | "mov" | "avi" | "ts"
+                    )
+                })
+                .unwrap_or(false)
+        };
+        let mut sub_files = Vec::new();
+        let mut vid_count = 0usize;
+        if let Ok(entries) = std::fs::read_dir(parent) {
+            for ent in entries.flatten() {
+                let p = ent.path();
+                if p.is_file() {
+                    if is_video_file(&p) {
+                        vid_count += 1;
+                    }
+                    if is_sub_file(&p) {
+                        sub_files.push(p);
+                    }
+                }
+            }
+        }
+        sub_files.sort();
+        let mut subfolders = Vec::new();
+        for sub_dir_name in ["Subs", "Subtitles", "subs", "subtitles"] {
+            let sub_dir = parent.join(sub_dir_name);
+            if let Ok(entries) = std::fs::read_dir(&sub_dir) {
+                let mut spaths = Vec::new();
+                for ent in entries.flatten() {
+                    let p = ent.path();
+                    if p.is_file() && is_sub_file(&p) {
+                        spaths.push(p);
+                    }
+                }
+                spaths.sort();
+                if !spaths.is_empty() {
+                    subfolders.push(spaths);
+                }
+            }
+        }
+        CachedDirListing {
+            single_video_in_dir: vid_count <= 1,
+            sub_files,
+            subfolders,
+        }
+    })
+}
+
+fn discover_sidecars_for_video_cached(
+    video_path: &Path,
+    cache: &mut HashMap<PathBuf, CachedDirListing>,
+) -> Vec<String> {
+    let mut found = Vec::new();
+    let Some(parent) = video_path.parent() else {
+        return found;
+    };
+    let stem = video_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if stem.is_empty() {
+        return found;
+    }
+    let matches_stem = |p: &Path| -> bool {
+        let Some(sub_stem) = p
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())
+        else {
+            return false;
+        };
+        if sub_stem == stem {
+            return true;
+        }
+        if let Some(rest) = sub_stem.strip_prefix(&stem) {
+            return rest.starts_with(['.', '_', '-', ' ']);
+        }
+        false
+    };
+    let listing = read_dir_listing_cached(parent, cache);
+    let mut seen = HashSet::new();
+    for p in &listing.sub_files {
+        if matches_stem(p) {
+            let s = p.to_string_lossy().into_owned();
+            if seen.insert(s.to_ascii_lowercase()) {
+                found.push(s);
+            }
+        }
+    }
+    for spaths in &listing.subfolders {
+        for p in spaths {
+            if matches_stem(p) || listing.single_video_in_dir {
+                let s = p.to_string_lossy().into_owned();
+                if seen.insert(s.to_ascii_lowercase()) {
+                    found.push(s);
+                }
+            }
+        }
+    }
+    found
 }
 
 pub(crate) fn discover_sidecars_for_video(video_path: &Path) -> Vec<String> {
@@ -7263,6 +7838,7 @@ seg2.m4s
                 },
             ],
             tried_providers: Vec::new(),
+            tried_urls: Vec::new(),
             failover_notes: Vec::new(),
             attempt_index: 1,
             total_sources: 3,
@@ -7419,6 +7995,7 @@ seg2.m4s
                 preferred_sub_langs: Vec::new(),
                 fallbacks: Vec::new(),
                 tried_providers: Vec::new(),
+                tried_urls: Vec::new(),
                 failover_notes: Vec::new(),
                 attempt_index: 1,
                 total_sources: 1,
@@ -7705,6 +8282,40 @@ seg2.m4s
         assert_eq!(select_ffprobe_video_stream(&streams, Some(1080)), Some((2, Some(1080))));
         assert_eq!(select_ffprobe_video_stream(&streams, Some(360)), Some((0, Some(480))));
         assert_eq!(select_ffprobe_video_stream(&streams, None), Some((3, Some(2160))));
+    }
+
+    #[test]
+    fn quality_consistency_guards_prevent_token_false_positives_and_overshoot() {
+        // CDN token with "4k" must never override explicit "480p" path.
+        assert_eq!(
+            infer_height_from_hint(None, "https://cdn.example/v4k9a/480p.m3u8?tok=1080abc"),
+            Some(480)
+        );
+        assert_eq!(
+            infer_height_from_hint(Some("1080p HD"), "https://cdn.example/stream.m3u8"),
+            Some(1080)
+        );
+        // Bandwidth-only HLS honors 480p / 720p cap instead of picking max bandwidth.
+        let bw_only = vec![
+            HlsVariant { uri: "low.m3u8".into(), bandwidth: 950_000, height: None, audio_group: None, subtitles_group: None },
+            HlsVariant { uri: "mid.m3u8".into(), bandwidth: 2_800_000, height: None, audio_group: None, subtitles_group: None },
+            HlsVariant { uri: "hi.m3u8".into(), bandwidth: 7_500_000, height: None, audio_group: None, subtitles_group: None },
+        ];
+        assert_eq!(select_hls_variant(&bw_only, Some(480)).unwrap().uri, "low.m3u8");
+        assert_eq!(select_hls_variant(&bw_only, Some(720)).unwrap().uri, "mid.m3u8");
+        assert_eq!(select_hls_variant(&bw_only, Some(1080)).unwrap().uri, "hi.m3u8");
+
+        // Untagged high-bitrate rendition beats a lone 480p tag when user wants 1080p.
+        let mixed = vec![
+            HlsVariant { uri: "sd.m3u8".into(), bandwidth: 800_000, height: Some(480), audio_group: None, subtitles_group: None },
+            HlsVariant { uri: "hd.m3u8".into(), bandwidth: 4_800_000, height: None, audio_group: None, subtitles_group: None },
+        ];
+        assert_eq!(select_hls_variant(&mixed, Some(1080)).unwrap().uri, "hd.m3u8");
+
+        // Closer quality helper prefers <= target highest, else lowest > target.
+        assert!(is_closer_quality_to_target(720, 480, 1080));
+        assert!(is_closer_quality_to_target(720, 1080, 720));
+        assert!(is_closer_quality_to_target(1080, 2160, 720));
     }
 
     #[test]

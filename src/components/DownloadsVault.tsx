@@ -28,8 +28,11 @@ import {
   resumeDownload,
   sortDownloadedGroups,
   switchDownloadToNextServer,
+  useDownloadedItems,
   useDownloads,
+  type DownloadedEntry,
   type DownloadedTitleGroup,
+  type DownloadJob,
   type DownloadVaultSort,
 } from "../lib/downloads";
 import { fmtSize, qualityBadge } from "../lib/library";
@@ -107,19 +110,63 @@ function playTargetUrl(g: DownloadedTitleGroup, ep?: DownloadedTitleGroup["entri
  * Renders auto-sorted offline films, series, and anime with local artwork, direct offline play links,
  * expandable episode trays, and safe deletion with disk cleanup.
  */
-export function DownloadsVault({
-  compact = false,
-  limit,
-  showSetupWhenEmpty = false,
-}: {
+interface DownloadsVaultProps {
   compact?: boolean;
   limit?: number;
   showSetupWhenEmpty?: boolean;
+}
+
+const EMPTY_JOBS: DownloadJob[] = [];
+const EMPTY_SWITCHING: ReadonlySet<string> = new Set();
+
+export function DownloadsVault(props: DownloadsVaultProps) {
+  return props.compact ? <DownloadsVaultCompact {...props} /> : <DownloadsVaultFull {...props} />;
+}
+
+function DownloadsVaultCompact(props: DownloadsVaultProps) {
+  const items = useDownloadedItems();
+  const s = useSettings();
+  return (
+    <DownloadsVaultInner
+      {...props}
+      jobs={EMPTY_JOBS}
+      items={items}
+      root={s.downloadsPath ?? null}
+      switchingIds={EMPTY_SWITCHING}
+    />
+  );
+}
+
+function DownloadsVaultFull(props: DownloadsVaultProps) {
+  const { jobs, items, root, switchingIds } = useDownloads();
+  return (
+    <DownloadsVaultInner
+      {...props}
+      jobs={jobs}
+      items={items}
+      root={root}
+      switchingIds={switchingIds}
+    />
+  );
+}
+
+function DownloadsVaultInner({
+  compact = false,
+  limit,
+  showSetupWhenEmpty = false,
+  jobs,
+  items,
+  root,
+  switchingIds,
+}: DownloadsVaultProps & {
+  jobs: DownloadJob[];
+  items: DownloadedEntry[];
+  root: string | null;
+  switchingIds: ReadonlySet<string>;
 }) {
   const desktop = isTauri();
   const s = useSettings();
   const online = useOnlineStatus();
-  const { jobs, items, root, switchingIds } = useDownloads();
   const batch = useBatchDownloads();
   const nav = useNavigate();
   useProgressStore();
@@ -810,8 +857,9 @@ export function DownloadsVault({
                     )}
                   </div>
                 </div>
+              </div>
 
-                <div className="dlv-acts">
+              <div className="dlv-acts">
                   <button
                     type="button"
                     className="btn play sm"
@@ -914,7 +962,7 @@ export function DownloadsVault({
                     ) : (
                       <button
                         type="button"
-                        className="icon-btn"
+                        className="icon-btn dlv-del-btn"
                         aria-label={`Delete downloaded files for ${g.media.title}`}
                         title="Delete from Downloads vault"
                         onClick={() => setConfirmGroup(g.canonicalKey)}
@@ -922,7 +970,6 @@ export function DownloadsVault({
                         <Icon name="x" size={14} />
                       </button>
                     ))}
-                </div>
               </div>
 
               {!compact && isExp && (

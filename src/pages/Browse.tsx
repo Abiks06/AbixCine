@@ -1,9 +1,8 @@
-import { Fragment, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { Ambient } from "../components/Ambient";
 import { Card, CardSkeleton } from "../components/Card";
 import { ChartLedger } from "../components/ChartLedger";
-import { FilmReel } from "../components/FilmReel";
 import { Hero } from "../components/Hero";
 import { Icon } from "../components/Icon";
 import { Row } from "../components/Row";
@@ -208,27 +207,15 @@ export function Browse({ kind }: { kind: "movie" | "tv" }) {
               />
             )}
             {feeds.map((f, i) => (
-              <Fragment key={f.id}>
-                {i === 0 ? (
-                  <FilmReel
-                    eyebrow={EYEBROWS[i]}
-                    title={f.title}
-                    variant="landscape"
-                    edgeLabel={kind === "movie" ? "THEATRICAL" : "ON AIR"}
-                    items={d[i]}
-                    loading={!data.settled[i] && !d[i]}
-                  />
-                ) : (
-                  <Row
-                    eyebrow={EYEBROWS[i]}
-                    title={f.title}
-                    variant={kind === "movie" ? "poster" : "landscape"}
-                    frames={kind === "movie"}
-                    items={d[i]}
-                    loading={!data.settled[i] && !d[i]}
-                  />
-                )}
-              </Fragment>
+              <Row
+                key={f.id}
+                eyebrow={EYEBROWS[i]}
+                title={f.title}
+                variant="poster"
+                frames
+                items={d[i]}
+                loading={!data.settled[i] && !d[i]}
+              />
             ))}
           </>
         )}
@@ -285,12 +272,12 @@ export function Anime() {
                 defaultTab="anime-top"
               />
             )}
-            <FilmReel
+            <Row
               eyebrow="Simulcast · Airing weekly"
               title="Airing"
               accentWord="this season"
               variant="poster"
-              edgeLabel="SIMULCAST"
+              frames
               items={d[1]}
               loading={!data.settled[1] && !d[1]}
             />

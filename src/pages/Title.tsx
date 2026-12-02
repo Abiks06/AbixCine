@@ -23,7 +23,7 @@ import {
 } from "../lib/batchDownload";
 import { cancelAllDownloads, computeSeasonDownloadProgress, findDownloadedEpisode, findOfflineDetail, fmtSpeed, pauseAllDownloads, refreshDownloads, resumeAllDownloads, useDownloadsForMedia } from "../lib/downloads";
 import { fmtAirBadge, fmtAgo, fmtDate, fmtMoney, fmtRuntime, languageName } from "../lib/format";
-import { getEpisodeProgress, getResumePosition, isEpisodeWatched, markEpisodeWatched, markSeasonWatched, restoreProgress, RESUME_MIN_SEC, useMatchedProgress, useProgressStore } from "../lib/progress";
+import { epKey, getEpisodesMap, isDone, markEpisodeWatched, markSeasonWatched, restoreProgress, RESUME_MIN_SEC, useMatchedProgress, useProgressStore } from "../lib/progress";
 import { getTrackingState, useAiringRadar } from "../lib/airing";
 import { openExternal } from "../lib/external";
 import { useSourceSession } from "../sources/useSourceSession";
@@ -289,7 +289,11 @@ export function Title() {
       ...(audio ? { a: audio } : {}),
       ...(srv ? { srv } : {}),
     });
-    nav(`/watch/${encodeKey(targetKey)}${qs.size ? `?${qs}` : ""}`, { viewTransition: true, state: { from: "app" } });
+    const state =
+      srv === "downloads"
+        ? { from: "app", offline: true, quick: true }
+        : { from: "app" };
+    nav(`/watch/${encodeKey(targetKey)}${qs.size ? `?${qs}` : ""}`, { viewTransition: true, state });
   };
 
   const watchDirect = (s?: number, e?: number) => {
@@ -626,7 +630,15 @@ export function Title() {
                   </div>
                   {epList.length > 0 && (() => {
                     const airedList = epList.filter((ep) => !isUnairedEpisode(ep, { airedCount, airedCountAuthoritative, seriesStatus: d.status }));
-                    const allWatched = airedList.length > 0 && airedList.every((ep) => isEpisodeWatched(canonicalKey, season, ep.number, [d.key, ...progressKeys]));
+                    const watchedMap = getEpisodesMap(canonicalKey, [d.key, ...progressKeys]);
+                    const allWatched =
+                      airedList.length > 0 &&
+                      airedList.every((ep) => {
+                        const rec =
+                          watchedMap[epKey(season, ep.number)] ??
+                          (season === 1 ? watchedMap[`s0:e${ep.number}`] : undefined);
+                        return Boolean(rec && (rec.completed || isDone(rec.position, rec.duration)));
+                      });
                     return (
                       <button
                         type="button"
@@ -902,7 +914,16 @@ export function Title() {
 
                   <div className={`ep-grid swap ${swap ? "out" : ""} ${layout}`} key={`${season}-${audio}-${safePage}`}>
                     {waiting && Array.from({ length: 6 }, (_, i) => <div key={i} className="ep-card skeleton" />)}
-                    {!waiting && shown.map((e, i) => {
+                    {!waiting && (() => {
+                      // Compute the merged episode progress map ONCE for the whole season chunk
+                      // instead of cloning it up to 6 times per episode card (~300 clones/render).
+                      const extraSourceKeys = new Set<string>();
+                      for (const ep of shown) if (ep.sourceKey) extraSourceKeys.add(ep.sourceKey);
+                      const seasonEpMap = getEpisodesMap(canonicalKey, [d.key, ...extraSourceKeys, ...progressKeys]);
+                      const lookupEp = (sNum: number | undefined, eNum: number) =>
+                        seasonEpMap[epKey(sNum, eNum)] ??
+                        (sNum == null ? seasonEpMap[`s1:e${eNum}`] : sNum === 1 ? seasonEpMap[`s0:e${eNum}`] : undefined);
+                      return shown.map((e, i) => {
                       const unaired = isUnairedEpisode(e, { airedCount, airedCountAuthoritative, seriesStatus: d.status });
                       const still = e.still ?? sized(d.backdrop, "w780");
                       const fallback = e.airDate
@@ -949,13 +970,12 @@ export function Title() {
                           </div>
                         );
                       }
-                      const pKey = e.sourceKey ?? d.key;
                       const pEp = e.courEpisode ?? e.number;
-                      const aliasList = [d.key, pKey, ...progressKeys];
-                      const epProg = getEpisodeProgress(canonicalKey, season, e.number, aliasList) ?? getEpisodeProgress(pKey, undefined, pEp, aliasList);
+                      const epProg = lookupEp(season, e.number) ?? lookupEp(undefined, pEp);
                       const isCur = upNext === e.number && (validProgress?.season ?? season) === season;
-                      const watched = isEpisodeWatched(canonicalKey, season, e.number, aliasList) || isEpisodeWatched(pKey, undefined, pEp, aliasList);
-                      const resumeSec = getResumePosition(canonicalKey, season, e.number, aliasList) ?? getResumePosition(pKey, undefined, pEp, aliasList);
+                      const watched = Boolean(epProg && (epProg.completed || isDone(epProg.position, epProg.duration)));
+                      const resumeSec =
+                        epProg && !watched && epProg.position > RESUME_MIN_SEC ? epProg.position : undefined;
                       const left = resumeSec != null && epProg && epProg.duration > 0 ? Math.max(1, Math.round((epProg.duration - resumeSec) / 60)) : null;
 
                       const epEntry = desktop ? findDownloadedEpisode(canonicalKey, season, e.number, audio, dl.items) : undefined;
@@ -1017,7 +1037,7 @@ export function Title() {
                                   e.number,
                                   !watched,
                                   epProg?.duration || ((e.runtime ?? d.runtime ?? 24) * 60),
-                                  aliasList,
+                                  [d.key, ...(e.sourceKey ? [e.sourceKey] : []), ...progressKeys],
                                 );
                                 toast(`S${season}·E${e.number} marked ${!watched ? "watched" : "unwatched"}`, {
                                   icon: "check",
@@ -1055,7 +1075,8 @@ export function Title() {
                           </div>
                         </div>
                       );
-                    })}
+                    });
+                    })()}
                     {d.nextAiring &&
                       isNextAiringInFuture(d.nextAiring, new Date(nowMs)) &&
                       (d.nextAiring.season == null || d.nextAiring.season === season) &&
@@ -1378,8 +1399,10 @@ function ServersPopover({
   onCheckAnyway: () => void;
   onPlay: (server?: string) => void;
 }) {
-  const { snap } = useSourceSession(req, 1);
   const [open, setOpen] = useState(false);
+  // Lazily activate the source session ONLY when the user opens the Servers popover so browsing
+  // Title pages never auto-spawns hidden WebView2 sniffer windows in the background.
+  const { snap } = useSourceSession(open ? req : null, 1);
   const wrapRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -1401,11 +1424,13 @@ function ServersPopover({
   const readyCount = snap?.ready ?? 0;
   const busy = Boolean(snap?.busy);
   const statusText = req
-    ? readyCount > 0
-      ? `${readyCount} ready`
-      : busy
-        ? "Scanning…"
-        : `${snap?.waiting ?? 0} standby`
+    ? open
+      ? readyCount > 0
+        ? `${readyCount} ready`
+        : busy
+          ? "Scanning…"
+          : `${snap?.waiting ?? 0} standby`
+      : "Pick source"
     : !ready
       ? "Loading"
       : "Unavailable";

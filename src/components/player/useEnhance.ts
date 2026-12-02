@@ -17,9 +17,12 @@ export function useEnhance(opts: {
   isEmbed: boolean;
   /** A local file is being converted: nothing to enhance yet. */
   preparingLocal: boolean;
+  /** Poll live GPU stats only while the Picture settings panel is visible. */
+  statsActive?: boolean;
   flash: (msg: string) => void;
 }) {
-  const { video, canvas, sourceUrl, isEmbed, preparingLocal } = opts;
+  const { video, canvas, sourceUrl, isEmbed, preparingLocal, statsActive = false } = opts;
+  const engRef = useRef<Enhancer | null>(null);
   const flashRef = useRef(opts.flash);
   flashRef.current = opts.flash;
 
@@ -101,6 +104,7 @@ export function useEnhance(opts: {
       .then((e) => {
         if (stopped || ac.signal.aborted) return e.stop();
         eng = e;
+        engRef.current = e;
         setEnhancing("on");
         setEnhStats(e.stats());
       })
@@ -112,16 +116,25 @@ export function useEnhance(opts: {
         setEnhStats(null);
         flash(`Enhancement fallback (native video): ${msg}`);
       });
-    // Live stats for the Picture panel (GPU time per frame, chain, skipped frames).
-    const statTimer = window.setInterval(() => eng && setEnhStats(eng.stats()), 1000);
     return () => {
       stopped = true;
       ac.abort();
-      clearInterval(statTimer);
+      if (engRef.current === eng) engRef.current = null;
       eng?.stop();
       setEnhStats(null);
     };
   }, [enhance, sourceUrl, isEmbed, preparingLocal]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Live stats for the Picture panel ONLY while that panel is open — prevents 1 Hz full-Player re-renders.
+  useEffect(() => {
+    if (!statsActive || enhancing !== "on") return;
+    const sync = () => {
+      if (engRef.current) setEnhStats(engRef.current.stats());
+    };
+    sync();
+    const t = window.setInterval(sync, 1000);
+    return () => window.clearInterval(t);
+  }, [statsActive, enhancing]);
 
   return { enhance, pickEnhance, enhancing, enhError, enhStats, compareAt, setCompareAt, comparing, onCompareDrag, vivid, setVivid };
 }

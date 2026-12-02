@@ -3,7 +3,6 @@ import { Link, useNavigate } from "react-router-dom";
 import { encodeKey, getDetail, isUnreleasedMedia } from "../lib/catalog";
 import { openDossier, registerMedia } from "../lib/dossier";
 import { cancelHoverPreview, closeHoverPreviewNow, scheduleHoverPreview } from "../lib/hoverPreview";
-import { previewLight } from "../lib/light";
 import { playHref } from "../lib/play";
 import type { Move } from "../lib/ranks";
 import { toggleList, useSaved } from "../lib/watchlist";
@@ -128,7 +127,6 @@ export const Card = memo(function Card({
   const port = variant !== "landscape";
   const unreleased = isUnreleasedMedia(media);
   const peek = () => {
-    previewLight(media);
     warm(media.key);
   };
   const aside = right ?? (rank != null && move ? <MoveBadge move={move} /> : media.rating ? <span className="star">★ {media.rating.toFixed(1)}</span> : null);
@@ -159,8 +157,6 @@ export const Card = memo(function Card({
         }}
         onMouseEnter={peek}
         onFocus={peek}
-        onMouseLeave={() => previewLight(null)}
-        onBlur={() => previewLight(null)}
       >
         <div className="art-wrap gate-frame">
           <Art media={media} variant={port ? "poster" : "backdrop"} size="md" />

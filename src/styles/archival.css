@@ -82,13 +82,12 @@ a.file:hover,
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.24), inset 0 0 0 1px color-mix(in oklab, var(--tone) 42%, transparent), 0 16px 36px -18px var(--glow);
 }
 
-/* ---------- masked 1px liquid-glass directional specular bevel rim (floating overlays only) ---------- */
+/* ---------- masked 1px liquid-glass directional specular bevel rim (non-scrolling floating overlays only) ---------- */
 :is(
   .palette,
   .qd-drawer,
   .person-modal,
   .trailer-pane,
-  .dl-modal,
   .theme-popover,
   .dl-pop,
   .dl-prefs-pop,
@@ -96,7 +95,6 @@ a.file:hover,
   .col-pick-pop,
   .tp-servers-pop > .smart,
   .race-grid-wrap,
-  .dl-queue-pop,
   .auth-card,
   .search-box,
   .pbot,
@@ -166,41 +164,12 @@ a.file:hover,
   background-repeat: no-repeat;
 }
 
-/* ---------- optical corner registration brackets ---------- */
+/* ---------- frame container ---------- */
 .gate-frame {
   position: relative;
 }
 .gate-brackets {
   display: none;
-}
-.gate-brackets::before,
-.gate-brackets::after,
-.gate-brackets i::before,
-.gate-brackets i::after {
-  content: "";
-  position: absolute;
-  width: 10px;
-  height: 10px;
-  border-color: rgb(242 239 233 / 0.55);
-  border-style: solid;
-  border-width: 0;
-  transition: border-color var(--base) var(--ease), transform var(--base) var(--ease-out), filter var(--base) var(--ease);
-}
-.gate-brackets::before { top: 0; left: 0; border-top-width: 1.5px; border-left-width: 1.5px; }
-.gate-brackets::after { top: 0; right: 0; border-top-width: 1.5px; border-right-width: 1.5px; }
-.gate-brackets i { position: absolute; inset: 0; display: block; }
-.gate-brackets i::before { bottom: 0; left: 0; border-bottom-width: 1.5px; border-left-width: 1.5px; }
-.gate-brackets i::after { bottom: 0; right: 0; border-bottom-width: 1.5px; border-right-width: 1.5px; }
-
-:is(.card:hover, .card:focus-within, .reel-lead:hover, .lp-card:hover, .spread-lead:hover, .hero-viewport:hover, .qd-frame:hover) .gate-brackets {
-  opacity: 1;
-}
-:is(.card:hover, .card:focus-within, .reel-lead:hover, .lp-card:hover, .spread-lead:hover) .gate-brackets::before,
-:is(.card:hover, .card:focus-within, .reel-lead:hover, .lp-card:hover, .spread-lead:hover) .gate-brackets::after,
-:is(.card:hover, .card:focus-within, .reel-lead:hover, .lp-card:hover, .spread-lead:hover) .gate-brackets i::before,
-:is(.card:hover, .card:focus-within, .reel-lead:hover, .lp-card:hover, .spread-lead:hover) .gate-brackets i::after {
-  border-color: var(--tone);
-  filter: drop-shadow(0 0 6px var(--glow));
 }
 
 /* ---------- command palette Spotlight vibrancy ---------- */
@@ -459,20 +428,5 @@ a.file:hover,
     background-color: var(--bg) !important;
     background-image: none !important;
     border: 1px solid var(--fg) !important;
-  }
-}
-
-:root.reduce-motion .gate-brackets::before,
-:root.reduce-motion .gate-brackets::after,
-:root.reduce-motion .gate-brackets i::before,
-:root.reduce-motion .gate-brackets i::after {
-  transition: none;
-}
-@media (prefers-reduced-motion: reduce) {
-  .gate-brackets::before,
-  .gate-brackets::after,
-  .gate-brackets i::before,
-  .gate-brackets i::after {
-    transition: none;
   }
 }

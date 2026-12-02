@@ -19,7 +19,7 @@ import {
 import { normalizeMatchTitle } from "../../sources/titleMatch";
 import { getSettings, updateSettings, type Audio } from "../../lib/settings";
 import { refreshDownloads } from "../../lib/downloads";
-import type { StreamCandidate, SubtitleFormat } from "../../sources/types";
+import { codecToSubtitleFormat, inferSubtitleMeta, type EmbeddedSubtitle, type StreamCandidate, type SubtitleFormat } from "../../sources/types";
 import { type UnifiedSubTrack } from "../SubtitleSheet";
 import { SUB_FILE_EXT_RX, cueSignature, inferUserSubLang, textTrackToCues, type ExtractedSubtitleResult, type TrackCueCache, type EpisodeNav } from "./shared";
 import type { MutableRefObject, RefObject } from "react";
@@ -143,12 +143,14 @@ export function useSubtitles(ctx: SubtitlesContext) {
   const [hlsReady, setHlsReady] = useState(false);
   const [hlsSubsState, setHlsSubsState] = useState<{ url: string; tracks: UnifiedSubTrack[] }>({ url: "", tracks: [] });
   const [nativeSubsState, setNativeSubsState] = useState<{ url: string; tracks: UnifiedSubTrack[] }>({ url: "", tracks: [] });
+  const [embeddedSubsState, setEmbeddedSubsState] = useState<{ url: string; tracks: UnifiedSubTrack[] }>({ url: "", tracks: [] });
   const [onlineSubsState, setOnlineSubsState] = useState<{ url: string; tracks: UnifiedSubTrack[] }>({ url: "", tracks: [] });
   const [addedSubs, setAddedSubs] = useState<UnifiedSubTrack[]>([]);
   const [trackDataState, setTrackDataState] = useState<{ url: string; data: Record<string, TrackCueCache> }>({ url: "", data: {} });
 
   const hlsSubs = hlsSubsState.url === activeCurUrl ? hlsSubsState.tracks : [];
   const nativeSubs = nativeSubsState.url === activeCurUrl ? nativeSubsState.tracks : [];
+  const embeddedSubs = embeddedSubsState.url === activeCurUrl ? embeddedSubsState.tracks : [];
   const onlineSubs = onlineSubsState.url === activeCurUrl ? onlineSubsState.tracks : [];
   const trackData = trackDataState.url === activeCurUrl ? trackDataState.data : {};
 
@@ -218,19 +220,72 @@ export function useSubtitles(ctx: SubtitlesContext) {
     });
   }, [cur?.url, cur?.subtitles, cur?.providerId, isEmbed]);
 
+  // Lazily discover embedded MKV/MP4 text subtitles AFTER playback attaches so downloadsProvider
+  // never blocks first video frame on ffprobe.exe.
+  useEffect(() => {
+    const localPath = cur?.localPath;
+    if (!localPath || isEmbed || !isTauri()) return;
+    const alreadyHasEmbedded = candidateSubs.some((t) => t.origin === "embedded");
+    if (alreadyHasEmbedded) return;
+    // Sidecar-bundled MP4s downloaded by AbixCine carry external .vtt/.srt files, not embedded tracks.
+    if (/\.mp4$/i.test(localPath) && candidateSubs.some((t) => t.origin === "sidecar")) return;
+    let cancelled = false;
+    const url = activeCurUrl;
+    void invoke<EmbeddedSubtitle[]>("probe_local_subtitles", { path: localPath })
+      .then((raw) => {
+        if (cancelled || !mountedRef.current || !Array.isArray(raw)) return;
+        const tracks: UnifiedSubTrack[] = raw
+          .filter((s) => s && s.isText !== false && typeof s.index === "number")
+          .map((s) => {
+            const rawTitle = s.title?.trim() || undefined;
+            const meta = inferSubtitleMeta("", s.lang ?? undefined, rawTitle);
+            const format = codecToSubtitleFormat(s.codec) ?? meta.format;
+            const isDefault = Boolean(s.isDefault || meta.isDefault);
+            const isForced = Boolean(s.isForced || meta.isForced);
+            const isHearingImpaired = Boolean(s.isHearingImpaired || meta.isHearingImpaired);
+            const langOnlyLabel = meta.lang !== "und" ? inferSubtitleMeta("", meta.lang).label : "Subtitles";
+            let label = meta.label;
+            if (rawTitle && meta.lang !== "und" && !rawTitle.toLowerCase().includes(langOnlyLabel.toLowerCase())) {
+              label = `${langOnlyLabel} · ${rawTitle}`;
+            }
+            if (isForced && !/forced|signs/i.test(label)) label = `${label} · Forced`;
+            if (isHearingImpaired && !/\b(?:sdh|hi|cc)\b|hearing/i.test(label)) label = `${label} · SDH`;
+            return {
+              id: `emb-${s.index}`,
+              label,
+              lang: meta.lang,
+              origin: "embedded" as const,
+              ...(format ? { format } : {}),
+              isDefault,
+              isForced,
+              isHearingImpaired,
+              url: `embedded://${s.index}`,
+              streamIndex: s.index,
+            };
+          });
+        if (tracks.length > 0) {
+          setEmbeddedSubsState({ url, tracks });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [cur?.localPath, activeCurUrl, candidateSubs, isEmbed, mountedRef]);
+
   const subTracks = useMemo<UnifiedSubTrack[]>(() => {
-    const raw = [...hlsSubs, ...nativeSubs, ...candidateSubs, ...onlineSubs, ...addedSubs];
+    const raw = [...hlsSubs, ...nativeSubs, ...candidateSubs, ...embeddedSubs, ...onlineSubs, ...addedSubs];
     return raw.map((t) => {
       const d = trackData[t.id];
       return d ? { ...t, ...d } : t;
     });
-  }, [hlsSubs, nativeSubs, candidateSubs, onlineSubs, addedSubs, trackData]);
+  }, [hlsSubs, nativeSubs, candidateSubs, embeddedSubs, onlineSubs, addedSubs, trackData]);
   const subTracksRef = useRef(subTracks);
   subTracksRef.current = subTracks;
 
   const trackStructureKey = useMemo(
-    () => [...hlsSubs, ...nativeSubs, ...candidateSubs, ...onlineSubs, ...addedSubs].map((t) => t.id).join("|"),
-    [hlsSubs, nativeSubs, candidateSubs, onlineSubs, addedSubs],
+    () => [...hlsSubs, ...nativeSubs, ...candidateSubs, ...embeddedSubs, ...onlineSubs, ...addedSubs].map((t) => t.id).join("|"),
+    [hlsSubs, nativeSubs, candidateSubs, embeddedSubs, onlineSubs, addedSubs],
   );
 
   const [selectedSub, setSelectedSub] = useState<string | null>(null);
@@ -1115,13 +1170,13 @@ export function useSubtitles(ctx: SubtitlesContext) {
       for (const id of ids) {
         const track = list.find((x) => x.id === id);
         const cues = track ? trackDataRef.current[track.id]?.cues ?? track.cues : undefined;
-        if (!cues) return 60; // live text track: keep polling
+        if (!cues) return 120; // live text track: poll cleanly without 60ms churn
         const off = id === selectedSubRef.current ? offsetRef.current : secOffsetRef.current;
         boundary = Math.min(boundary, nextCueBoundaryAfter(cues, t, off));
       }
-      if (!Number.isFinite(boundary)) return 250;
+      if (!Number.isFinite(boundary)) return 600;
       const ms = ((boundary - t) * 1000) / (v.playbackRate || 1);
-      return Math.min(250, Math.max(16, ms + 2));
+      return Math.min(600, Math.max(24, ms + 2));
     };
     const tick = () => {
       if (!alive) return;

@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   resolveBatchQualityPrompt,
+  syncSeasonQualityOverride,
   useBatchDownloads,
   useBatchQualityPrompt,
 } from "../lib/batchDownload";
 import { formatResolution } from "../lib/downloadRank";
 import {
   resolveQualityMismatch,
-  useDownloads,
+  useAwaitingQualityJobs,
   type DownloadJob,
 } from "../lib/downloads";
 import {
@@ -52,7 +53,7 @@ function epLabel(j: DownloadJob): string {
 export function DownloadQualityModal() {
   const s = useSettings();
   const policy = normalizeDownloadQualityPolicy(s.downloadQualityPolicy);
-  const { jobs } = useDownloads();
+  const awaitingAll = useAwaitingQualityJobs();
   const batch = useBatchDownloads();
   const batchPrompt = useBatchQualityPrompt();
   const reviewSeq = useManualReviewSeq();
@@ -61,11 +62,6 @@ export function DownloadQualityModal() {
   const [debouncedReady, setDebouncedReady] = useState(false);
   const [busy, setBusy] = useState(false);
   const modalRef = useRef<HTMLDivElement>(null);
-
-  const awaitingAll = useMemo(
-    () => jobs.filter((j) => j.status === "awaitingQuality"),
-    [jobs],
-  );
 
   // Clear dismissals when user explicitly requests review or when held jobs disappear.
   useEffect(() => {
@@ -247,6 +243,9 @@ export function DownloadQualityModal() {
     if (busy) return;
     setBusy(true);
     try {
+      if (action === "accept" && newQ && !first.isFilm && first.season != null) {
+        syncSeasonQualityOverride(first.canonicalKey, first.season, newQ);
+      }
       await resolveQualityMismatch(ids, action, newQ);
     } finally {
       setBusy(false);

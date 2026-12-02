@@ -249,7 +249,7 @@ export function ActiveReel({ items, onRemove }: { items: ProgressEntry[]; onRemo
                 >
                   <span className="reel-caught-th"><Art media={p.media} variant="poster" size="xs" /></span>
                   <span className="reel-caught-tx">
-                    <b>{p.media.title}</b>
+                    <strong>{p.media.title}</strong>
                     <small>{[p.episode != null ? `${fmtEpCode(p.season, p.episode)} done` : null, badge].filter(Boolean).join(" · ")}</small>
                   </span>
                 </Link>

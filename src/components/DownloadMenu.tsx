@@ -1,7 +1,14 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useDownloadPrefs } from "../lib/downloadOverrides";
-import { downloadFormatLabel, formatResolution, rankDownloadOptions } from "../lib/downloadRank";
+import {
+  bestKnownQuality,
+  candidateMeetsTargetQuality,
+  downloadFormatLabel,
+  effectiveQualityForTarget,
+  formatResolution,
+  rankDownloadOptions,
+} from "../lib/downloadRank";
 import {
   cancelDownload,
   entryContainer,
@@ -18,12 +25,14 @@ import {
   resumeDownload,
   startDownload,
   switchDownloadToNextServer,
-  useDownloads,
+  useDownloadsForMedia,
 } from "../lib/downloads";
 import { fmtSize } from "../lib/library";
 import type { DownloadFormat, DownloadQualityPolicy } from "../lib/settings";
+import { toast } from "../lib/toast";
 import type { MediaDetail, PlaybackRequest } from "../lib/types";
 import { candKey } from "../sources/registry";
+import { acquireSession } from "../sources/session";
 import { useSourceSession } from "../sources/useSourceSession";
 import { Icon } from "./Icon";
 import { audioLabel, qualityLabel } from "./SourceBoard";
@@ -48,17 +57,38 @@ export function DownloadMenu({
 }) {
   const desktop = isTauri();
   const dlPrefs = useDownloadPrefs();
-  const { snap } = useSourceSession(desktop ? req : null, 1);
-  const { jobs, items, root, switchingIds } = useDownloads();
+  const canonicalKey = detail?.canonicalKey ?? detail?.key ?? req.media.key;
   const [open, setOpen] = useState(false);
+  const [resolving, setResolving] = useState(false);
+  // Only start a non-warm source session when the user opens the Download menu (never eagerly on
+  // Title mount, which previously spawned 3-4 hidden WebView2 sniffers and ran warm preview mode
+  // that skipped Debrid 4K/1080p sources).
+  const { session, snap } = useSourceSession(desktop && open ? req : null, 6);
+  const { jobs, items, root, switchingIds } = useDownloadsForMedia(canonicalKey, req.media.key);
   const [showServers, setShowServers] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const resolveAbortRef = useRef<(() => void) | null>(null);
 
   const targetQuality = dlPrefs.quality;
   const targetFormat = dlPrefs.format;
   const targetLabel = targetQuality >= 2160 ? "4K" : `${targetQuality}p`;
   const formatLabel = targetFormat.toUpperCase();
+
+  useEffect(() => () => resolveAbortRef.current?.(), []);
+
+  useEffect(() => {
+    if (!open || !session) return;
+    // Expand to all providers after a brief beat if no server matching targetQuality has arrived yet.
+    const t = window.setTimeout(() => {
+      const curSnap = session.getSnapshot();
+      const curRanked = rankDownloadOptions(curSnap.candidates, targetQuality);
+      if (!curRanked.some((c) => candidateMeetsTargetQuality(c, targetQuality))) {
+        session.checkAll();
+      }
+    }, 2200);
+    return () => window.clearTimeout(t);
+  }, [open, session, targetQuality]);
 
   useEffect(() => {
     if (!open) {
@@ -104,21 +134,107 @@ export function DownloadMenu({
   const savedFmtLabel = saved ? entryContainer(saved) : null;
 
   const triggerQuickDownload = () => {
-    const top = ranked[0];
-    if (!top) {
-      setOpen(true);
+    if (resolving) return;
+    const readyTop = ranked[0];
+    if (readyTop && candidateMeetsTargetQuality(readyTop, targetQuality)) {
+      void startDownload(req, readyTop, detail, episodeTitle, {
+        fallbacks: ranked.slice(1, 13),
+        preferredQuality: targetQuality,
+        preferredFormat: targetFormat,
+        qualityPolicy: dlPrefs.policy,
+        replaceExisting: true,
+      });
       return;
     }
-    void startDownload(req, top, detail, episodeTitle, {
-      fallbacks: ranked.slice(1, 11),
-      preferredQuality: targetQuality,
-      preferredFormat: targetFormat,
-      qualityPolicy: dlPrefs.policy,
-      replaceExisting: true,
-    });
+
+    // Run full non-warm quality-targeted discovery (matching batchDownload) so 1-click downloads
+    // include Debrid and slower 1080p/4K servers before locking a source.
+    setResolving(true);
+    const activeSession = acquireSession(req);
+    activeSession.retain();
+    activeSession.start(6);
+    let expandedAll = false;
+    let settled = false;
+    let hardTimer: ReturnType<typeof setTimeout> | undefined;
+    let expandTimer: ReturnType<typeof setTimeout> | undefined;
+    let settleTimer: ReturnType<typeof setTimeout> | undefined;
+    let qualityTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const finish = (cancelled: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(hardTimer);
+      clearTimeout(expandTimer);
+      clearTimeout(settleTimer);
+      clearTimeout(qualityTimer);
+      unsub();
+      resolveAbortRef.current = null;
+      const finalRanked = rankDownloadOptions(activeSession.getSnapshot().candidates, targetQuality);
+      activeSession.release();
+      setResolving(false);
+      if (cancelled) return;
+      const top = finalRanked[0];
+      if (!top) {
+        toast(`No downloadable stream found for “${req.media.title}”`, { icon: "info" });
+        setOpen(true);
+        return;
+      }
+      void startDownload(req, top, detail, episodeTitle, {
+        fallbacks: finalRanked.slice(1, 13),
+        preferredQuality: targetQuality,
+        preferredFormat: targetFormat,
+        qualityPolicy: dlPrefs.policy,
+        replaceExisting: true,
+      });
+    };
+
+    const ensureCheckAll = () => {
+      if (!expandedAll) {
+        expandedAll = true;
+        activeSession.checkAll();
+      }
+    };
+
+    expandTimer = setTimeout(() => {
+      const curRanked = rankDownloadOptions(activeSession.getSnapshot().candidates, targetQuality);
+      if (!curRanked.some((c) => candidateMeetsTargetQuality(c, targetQuality))) ensureCheckAll();
+    }, 2200);
+
+    const check = () => {
+      const s = activeSession.getSnapshot();
+      const curRanked = rankDownloadOptions(s.candidates, targetQuality);
+      if (!s.busy) {
+        if (!expandedAll && !curRanked.some((c) => candidateMeetsTargetQuality(c, targetQuality))) {
+          ensureCheckAll();
+          if (activeSession.getSnapshot().busy) return;
+        }
+        finish(false);
+        return;
+      }
+      if (curRanked.length > 0) {
+        const topMatches = candidateMeetsTargetQuality(curRanked[0], targetQuality);
+        if (topMatches && curRanked.length >= 2) {
+          finish(false);
+          return;
+        }
+        if (topMatches) {
+          if (!settleTimer) settleTimer = setTimeout(() => finish(false), 1800);
+        } else {
+          ensureCheckAll();
+          if (!qualityTimer) qualityTimer = setTimeout(() => finish(false), 12_000);
+        }
+      }
+    };
+
+    resolveAbortRef.current = () => finish(true);
+    hardTimer = setTimeout(() => finish(false), 20_000);
+    const unsub = activeSession.subscribe(check);
+    check();
   };
 
-  const mainLabel = isBusy ? (
+  const mainLabel = resolving ? (
+    <span>Finding {targetLabel}…</span>
+  ) : isBusy ? (
     activeJob.status === "remuxing" ? (
       <span>Saving {activeQStr ?? ""}…</span>
     ) : activeJob.status === "queued" ? (
@@ -422,23 +538,34 @@ export function DownloadMenu({
           )}
 
           {!isBusy && !isPaused && !isAwaiting && !isFailed && !saved && (
-            ranked.length > 0 ? (
-              <button type="button" className="dl-quick-cta" onClick={triggerQuickDownload}>
-                <Icon name="download" size={14} />
-                <span>
-                  <strong>Download now · {ranked[0].providerName}</strong>
-                  <small>
-                    {targetLabel} · {formatLabel}
-                    {ranked.length > 1
-                      ? ` · ${Math.min(6, ranked.length - 1)} backup server${Math.min(6, ranked.length - 1) === 1 ? "" : "s"}`
-                      : ""}
-                  </small>
-                </span>
-              </button>
-            ) : (
+            ranked.length > 0 ? (() => {
+              const topEffQ = effectiveQualityForTarget(ranked[0], targetQuality);
+              const topEffLabel = topEffQ ? formatResolution(topEffQ) : targetLabel;
+              const topBelow = topEffQ != null && topEffQ < targetQuality;
+              const topAbove = topEffQ != null && topEffQ > targetQuality;
+              const qHint = topBelow
+                ? `${topEffLabel} (below ${targetLabel})`
+                : topAbove
+                  ? `${topEffLabel} (closest to ${targetLabel})`
+                  : topEffLabel;
+              return (
+                <button type="button" className="dl-quick-cta" disabled={resolving} onClick={triggerQuickDownload}>
+                  <Icon name="download" size={14} />
+                  <span>
+                    <strong>{resolving ? `Finding ${targetLabel}…` : `Download now · ${ranked[0].providerName}`}</strong>
+                    <small>
+                      {qHint} · {formatLabel}
+                      {ranked.length > 1
+                        ? ` · ${Math.min(10, ranked.length - 1)} backup server${Math.min(10, ranked.length - 1) === 1 ? "" : "s"}`
+                        : ""}
+                    </small>
+                  </span>
+                </button>
+              );
+            })() : (
               <div className="dl-pop-empty">
                 {snap?.busy
-                  ? "Scanning servers for downloadable streams…"
+                  ? `Scanning servers for ${targetLabel} streams…`
                   : "No direct or HLS download streams verified yet. Try again or check Servers."}
               </div>
             )
@@ -462,7 +589,7 @@ export function DownloadMenu({
                 <div className="dl-pop-list">
                   {ranked.map((c) => {
                     const q = qualityLabel(c);
-                    const knownQ = c.probe?.quality ?? c.quality;
+                    const knownQ = effectiveQualityForTarget(c, targetQuality) ?? bestKnownQuality(c);
                     const belowTarget = knownQ != null && knownQ > 0 && knownQ < targetQuality;
                     const audio = audioLabel(c);
                     const fmt = downloadFormatLabel(c, targetFormat);
@@ -478,10 +605,14 @@ export function DownloadMenu({
                         className="dl-opt"
                         disabled={Boolean(rowBusy)}
                         onClick={() => {
+                          // Honor manual server selection: if the user explicitly clicked a lower-res
+                          // server, don't let Rust immediately reject it as LowQuality and jump away.
+                          const manualTarget = belowTarget && knownQ ? knownQ : targetQuality;
                           void startDownload(req, c, detail, episodeTitle, {
-                            fallbacks: ranked.filter((x) => x !== c).slice(0, 6),
-                            preferredQuality: targetQuality,
+                            fallbacks: ranked.filter((x) => x !== c).slice(0, 10),
+                            preferredQuality: manualTarget,
                             preferredFormat: targetFormat,
+                            qualityPolicy: belowTarget ? "best" : dlPrefs.policy,
                             replaceExisting: true,
                           });
                         }}

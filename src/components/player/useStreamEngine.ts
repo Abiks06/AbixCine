@@ -6,7 +6,7 @@
  */
 import type Hls from "hls.js";
 import type shaka from "shaka-player";
-import { convertFileSrc, invoke, isTauri } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef } from "react";
 import { DashCueCollector } from "../../lib/dashCues";
@@ -14,7 +14,7 @@ import { langLabel, preferredAudioTrackIndex } from "../../lib/subtitles";
 import { getSettings, type Audio } from "../../lib/settings";
 import type { StreamCandidate } from "../../sources/types";
 import { shouldHandlePlainVideoError } from "../../lib/playerControls";
-import { disableStreamGateway, isUrlTokenExpired, native, playbackUrl, proxyUrl, streamGatewayActive, unwrapProxyUrl } from "../../sources/native";
+import { disableStreamGateway, isUrlTokenExpired, localFileUrl, native, playbackUrl, proxyUrl, streamGatewayActive, unwrapProxyUrl } from "../../sources/native";
 import type { SourceSession } from "../../sources/session";
 import { type UnifiedSubTrack } from "../SubtitleSheet";
 import { candKey, type TrackCueCache } from "./shared";
@@ -1050,7 +1050,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
               if (!isCurrentAttach()) return;
               setPreparingLocal(false);
               setLocalPreparePct(null);
-              loadFile(convertFileSrc(preparedPath));
+              loadFile(localFileUrl(preparedPath));
               loadLocalAudioTracks();
             })
             .catch((error: unknown) => {
@@ -1073,7 +1073,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
             localDirectPathRef.current = null;
             runPrepareLocal(true);
           };
-          loadFile(convertFileSrc(localPath));
+          loadFile(localFileUrl(localPath));
           loadLocalAudioTracks();
         } else {
           localRetryFnRef.current = null;

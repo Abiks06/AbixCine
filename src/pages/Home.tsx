@@ -5,8 +5,6 @@ import { AiringStrip } from "../components/AiringStrip";
 import { ChartLedger, type ChartTab } from "../components/ChartLedger";
 import { DownloadsVault } from "../components/DownloadsVault";
 import { DriveSection } from "../components/Drive";
-import { EditorialSpread } from "../components/EditorialSpread";
-import { FilmReel } from "../components/FilmReel";
 import { FitsTonight } from "../components/FitsTonight";
 import { Hero } from "../components/Hero";
 import { HomeWelcome, type HomeLens } from "../components/HomeWelcome";
@@ -322,24 +320,26 @@ export function Home() {
         />
 
         {showLane("anime") && (
-          <FilmReel
-            eyebrow="Simulcast · Airing weekly · switch sub & dub any time"
+          <Row
+            eyebrow="Simulcast · Airing weekly · sub & dub"
             title="Airing"
             accentWord="this season"
             to="/anime"
             variant="poster"
-            edgeLabel="SIMULCAST"
+            frames
             items={anime.data}
             loading={anime.loading && !anime.data}
           />
         )}
 
         {showLane("film") && catalog && (
-          <EditorialSpread
+          <Row
             eyebrow="In the last six weeks"
             title="New"
             accentWord="releases"
             to="/movies"
+            variant="poster"
+            frames
             items={d[4]}
             loading={rowLoading(4)}
           />
@@ -350,11 +350,13 @@ export function Home() {
         <DriveSection limit={6} />
 
         {showLane("series") && catalog && (
-          <EditorialSpread
+          <Row
             eyebrow="Premiered recently"
             title="New"
             accentWord="series"
             to="/series"
+            variant="poster"
+            frames
             items={d[5]}
             loading={rowLoading(5)}
           />

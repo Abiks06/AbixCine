@@ -544,6 +544,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     sourceUrl: cur?.url,
     isEmbed,
     preparingLocal,
+    statsActive: sheet === "picture",
     flash,
   });
   const toggleAudioFx = (k: keyof AudioFx) => {

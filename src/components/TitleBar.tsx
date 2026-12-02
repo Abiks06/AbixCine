@@ -206,7 +206,7 @@ export function TitleBar({ onOpenPalette }: { onOpenPalette: () => void }) {
 
   return (
     <>
-      <aside className="rail" aria-label="Primary navigation">
+      <aside className={`rail ${menu ? "menu-open" : ""}`} aria-label="Primary navigation">
         <Link to="/" className="rail-brand" viewTransition aria-label="AbixCine home" title="AbixCine">
           <LogoMark size={28} />
         </Link>
@@ -249,15 +249,6 @@ export function TitleBar({ onOpenPalette }: { onOpenPalette: () => void }) {
         </nav>
 
         <div className="rail-foot">
-          <Link
-            to="/settings#sources"
-            className={`rail-status ${ready ? "" : "off"}`}
-            title={ready ? `${status} — configure sources` : "Every server is switched off"}
-            viewTransition
-          >
-            <i className="dot" />
-            <span>{online + own}</span>
-          </Link>
           <NavLink to="/settings" className="rail-icon" aria-label="Settings" title="Settings" viewTransition>
             <Icon name="gear" size={17} />
           </NavLink>

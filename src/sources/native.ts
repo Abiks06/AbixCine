@@ -1,4 +1,4 @@
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke, isTauri } from "@tauri-apps/api/core";
 
 /**
  * Bridge to the Rust media layer (src-tauri/src/stream.rs, shield.rs):
@@ -157,6 +157,19 @@ export const streamGatewayActive = () => gatewayBase != null;
 export function playbackUrl(url: string): string {
   if (!gatewayBase) return url;
   return url.replace(ABXS_PREFIX_RX, gatewayBase);
+}
+
+/**
+ * URL for playing a local file from disk. Prefers the async loopback HTTP gateway (`/local?p=...`)
+ * which streams byte ranges directly from `tokio::fs::File` with zero 1 MB Tauri asset protocol cap,
+ * zero per-chunk MIME sniff, and zero asset-scope cold-boot 403 race. Falls back to `convertFileSrc`
+ * whenever the gateway isn't active.
+ */
+export function localFileUrl(localPath: string): string {
+  if (gatewayBase && localPath) {
+    return `${gatewayBase}/local?p=${encodeURIComponent(localPath)}`;
+  }
+  return convertFileSrc(localPath);
 }
 
 if (native) void initStreamGateway();

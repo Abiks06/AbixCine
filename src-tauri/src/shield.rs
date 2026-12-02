@@ -334,6 +334,23 @@ fn maybe_refresh_filter_cache(app: &AppHandle) {
     });
 }
 
+/// Fast-path trusted first-party catalog & artwork CDNs on the main window so scrolling 100+
+/// TMDB/AniList posters never pays synchronous UI-thread adblock Engine checks.
+fn is_trusted_catalog_url(uri: &str) -> bool {
+    host_of(uri).is_some_and(|h| {
+        matches!(
+            h.trim_end_matches('.').to_ascii_lowercase().as_str(),
+            "image.tmdb.org"
+                | "api.themoviedb.org"
+                | "s4.anilist.co"
+                | "graphql.anilist.co"
+                | "media.kitsu.app"
+                | "fonts.gstatic.com"
+                | "fonts.googleapis.com"
+        )
+    })
+}
+
 /// Returns true for local app origins, proxy URLs, and internal browser schemes that must
 /// never be blocked or cosmetically modified.
 pub fn is_exempt_url(uri: &str) -> bool {
@@ -1197,7 +1214,7 @@ mod win {
                     let req = args.Request()?;
                     let uri = uri_of_request(&req);
                     // Other handlers (Tauri's own protocols) see these events too: only act on ours.
-                    if is_exempt_url(&uri) {
+                    if is_exempt_url(&uri) || (main && req_capture.is_none() && is_trusted_catalog_url(&uri)) {
                         return Ok(());
                     }
                     let mut ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;

@@ -8,6 +8,8 @@ export interface ManifestValidation {
   ok: boolean;
   kind?: "hls" | "dash";
   quality?: number;
+  /** Distinct normalized variant heights found in an adaptive HLS/DASH manifest (ascending). */
+  qualities?: number[];
   hasVariants?: boolean;
   segmentCount?: number;
   error?: string;
@@ -629,6 +631,8 @@ export interface StreamCandidate {
   kind: StreamKind;
   /** Vertical resolution if known (from filename, manifest, or server metadata). */
   quality?: number;
+  /** Distinct normalized variant heights available in this adaptive stream (ascending). */
+  qualities?: number[];
   /** Absolute path for a library file; desktop playback normalizes unsupported audio codecs. */
   localPath?: string;
   /** True when a local/downloaded file is already verified browser-playable without FFmpeg remuxing. */
@@ -653,7 +657,7 @@ export interface StreamCandidate {
   /** Intro/outro ranges in seconds, when the source knows them. */
   skip?: { intro?: [number, number]; outro?: [number, number] };
   /** Filled in by the ranker. */
-  probe?: { ok: boolean; latencyMs: number; quality?: number; error?: string };
+  probe?: { ok: boolean; latencyMs: number; quality?: number; qualities?: number[]; error?: string };
   /** Time this provider's lookup took in the current source race, used to rank time-to-play. */
   lookupMs?: number;
   score?: number;

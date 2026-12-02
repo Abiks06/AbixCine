@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { downloadFormatLabel, downloadScore, isDownloadableCandidate, rankDownloadOptions } from "./downloadRank";
+import {
+  candidateMeetsTargetQuality,
+  downloadFormatLabel,
+  downloadScore,
+  isDownloadableCandidate,
+  normalizeVideoResolution,
+  rankDownloadOptions,
+} from "./downloadRank";
+import { hlsMaxHeight, hlsVariantHeights } from "../sources/registry";
 import type { StreamCandidate } from "../sources/types";
 
 const makeCand = (overrides: Partial<StreamCandidate> = {}): StreamCandidate => ({
@@ -210,5 +218,48 @@ describe("rankDownloadOptions", () => {
     expect(downloadFormatLabel(makeCand({ kind: "file", url: "https://cdn/movie.mp4" }), "mkv")).toBe("MP4 → MKV");
     expect(downloadFormatLabel(makeCand({ kind: "hls" }), "mkv")).toBe("HLS → MKV");
     expect(downloadFormatLabel(makeCand({ kind: "dash", url: "https://cdn/m.mpd" }), "mp4")).toBe("DASH → MP4");
+  });
+
+  it("normalizes CinemaScope ultrawide HLS dimensions and ranks variant ladders accurately for 720p targets", () => {
+    expect(normalizeVideoResolution(1920, 800)).toBe(1080);
+    expect(normalizeVideoResolution(1280, 534)).toBe(720);
+    expect(normalizeVideoResolution(3840, 1608)).toBe(2160);
+
+    const master = [
+      "#EXTM3U",
+      "#EXT-X-STREAM-INF:BANDWIDTH=4500000,RESOLUTION=1920x800",
+      "1080.m3u8",
+      "#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x534",
+      "720.m3u8",
+    ].join("\n");
+    expect(hlsVariantHeights(master)).toEqual([720, 1080]);
+    expect(hlsMaxHeight(master)).toBe(1080);
+
+    const hls1080Only = makeCand({
+      providerId: "hls-1080-only",
+      url: "https://cdn.example/1080only.m3u8",
+      kind: "hls",
+      probe: { ok: true, latencyMs: 60, quality: 1080, qualities: [1080] },
+    });
+    const hlsMulti = makeCand({
+      providerId: "hls-multi",
+      url: "https://cdn.example/multi.m3u8",
+      kind: "hls",
+      probe: { ok: true, latencyMs: 180, quality: 1080, qualities: [480, 720, 1080] },
+    });
+    const fixed1080 = makeCand({
+      providerId: "fixed-1080",
+      url: "https://cdn.example/movie.mp4",
+      kind: "file",
+      probe: { ok: true, latencyMs: 50, quality: 1080 },
+    });
+
+    expect(candidateMeetsTargetQuality(hlsMulti, 720)).toBe(true);
+    expect(candidateMeetsTargetQuality(hls1080Only, 720)).toBe(false);
+    expect(candidateMeetsTargetQuality(fixed1080, 720)).toBe(false);
+    expect(candidateMeetsTargetQuality(fixed1080, 1080)).toBe(true);
+
+    const ranked720 = rankDownloadOptions([hls1080Only, fixed1080, hlsMulti], 720);
+    expect(ranked720[0].providerId).toBe("hls-multi");
   });
 });

@@ -81,11 +81,41 @@ function read<T>(k: string, fallback: T): T {
     return fallback;
   }
 }
-function write(k: string, v: unknown) {
-  try {
-    localStorage.setItem(k, JSON.stringify(v));
-  } catch {
-    /* storage full or blocked: the picker just forgets */
+const pendingWrites = new Map<string, unknown>();
+let writeFlushTimer: ReturnType<typeof setTimeout> | null = null;
+const IS_TEST_ENV =
+  typeof import.meta !== "undefined" &&
+  (import.meta as { env?: { MODE?: string } }).env?.MODE === "test";
+
+function flushHealthWrites() {
+  if (writeFlushTimer) {
+    clearTimeout(writeFlushTimer);
+    writeFlushTimer = null;
+  }
+  if (!pendingWrites.size) return;
+  for (const [k, v] of pendingWrites.entries()) {
+    try {
+      localStorage.setItem(k, JSON.stringify(v));
+    } catch {
+      /* storage full or blocked: the picker just forgets */
+    }
+  }
+  pendingWrites.clear();
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", flushHealthWrites);
+  window.addEventListener("beforeunload", flushHealthWrites);
+}
+
+function write(k: string, v: unknown, immediate = false) {
+  pendingWrites.set(k, v);
+  if (immediate || IS_TEST_ENV) {
+    flushHealthWrites();
+    return;
+  }
+  if (!writeFlushTimer) {
+    writeFlushTimer = setTimeout(flushHealthWrites, 450);
   }
 }
 

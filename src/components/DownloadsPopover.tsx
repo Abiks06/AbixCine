@@ -22,6 +22,7 @@ import {
   resumeDownload,
   switchDownloadToNextServer,
   useDownloads,
+  useDownloadTopbarSummary,
   type DownloadJob,
 } from "../lib/downloads";
 import { fmtSize } from "../lib/library";
@@ -48,7 +49,7 @@ export function DownloadsPopover({
   onOpenChange?: (next: boolean) => void;
 } = {}) {
   const desktop = isTauri();
-  const { jobs, items, root, switchingIds } = useDownloads();
+  const summary = useDownloadTopbarSummary();
   const batch = useBatchDownloads();
   const [internalOpen, setInternalOpen] = useState(false);
   const open = controlledOpen !== undefined ? controlledOpen : internalOpen;
@@ -57,15 +58,9 @@ export function DownloadsPopover({
     if (controlledOpen === undefined) setInternalOpen(val);
     onOpenChange?.(val);
   };
-  const [confirmStopAll, setConfirmStopAll] = useState(false);
-  const [confirmSeasonKey, setConfirmSeasonKey] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!open) {
-      setConfirmStopAll(false);
-      setConfirmSeasonKey(null);
-      return;
-    }
+    if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setOpen(false);
     };
@@ -75,45 +70,34 @@ export function DownloadsPopover({
 
   if (!desktop) return null;
 
-  const activeJobs = jobs.filter(isJobActive);
-  const pausedJobs = jobs.filter((j) => j.status === "paused");
-  const awaitingJobs = jobs.filter((j) => j.status === "awaitingQuality");
-  const failedJobs = jobs.filter((j) => j.status === "failed");
-  const visibleJobs = [...activeJobs, ...awaitingJobs, ...pausedJobs, ...failedJobs];
-
-  if (visibleJobs.length === 0 && !batch.active && items.length === 0) return null;
-
-  const totalSpeed = activeJobs.reduce((sum, j) => sum + (j.speedBps || 0), 0);
-  const avgPct = activeJobs.length
-    ? activeJobs.reduce((sum, j) => sum + (j.percent || 0), 0) / activeJobs.length
-    : 0;
-  const speedText = fmtSpeed(totalSpeed);
+  const visibleCount = summary.active + summary.awaiting + summary.paused + summary.failed;
+  if (visibleCount === 0 && !batch.active && summary.savedCount === 0) return null;
 
   const ringCirc = 2 * Math.PI * 6;
-  const ringOffset = ringCirc * (1 - Math.min(1, Math.max(0.04, avgPct / 100)));
+  const ringOffset = ringCirc * (1 - Math.min(1, Math.max(0.04, summary.avgPct / 100)));
 
   return (
     <div className="dlq-wrap">
       <button
         type="button"
-        className={`topbar-dl ${activeJobs.length > 0 || batch.active ? "active" : ""} ${awaitingJobs.length > 0 && activeJobs.length === 0 ? "has-awaiting" : ""} ${failedJobs.length > 0 && activeJobs.length === 0 ? "has-failed" : ""} ${open ? "on" : ""}`}
+        className={`topbar-dl ${summary.active > 0 || batch.active ? "active" : ""} ${summary.awaiting > 0 && summary.active === 0 ? "has-awaiting" : ""} ${summary.failed > 0 && summary.active === 0 ? "has-failed" : ""} ${open ? "on" : ""}`}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label="Downloads queue"
         title={
-          activeJobs.length > 0
-            ? `${activeJobs.length} downloading · ${Math.round(avgPct)}%${speedText ? ` (${speedText})` : ""}`
+          summary.active > 0
+            ? `${summary.active} downloading · ${summary.avgPct}%${summary.speedText ? ` (${summary.speedText})` : ""}`
             : batch.active
               ? `Finding servers for ${batch.title ?? "season"}`
-              : awaitingJobs.length > 0
-                ? `${awaitingJobs.length} download${awaitingJobs.length === 1 ? "" : "s"} awaiting quality choice`
-                : failedJobs.length > 0
-                  ? `${failedJobs.length} download${failedJobs.length === 1 ? "" : "s"} need attention`
-                  : `${items.length} saved offline`
+              : summary.awaiting > 0
+                ? `${summary.awaiting} download${summary.awaiting === 1 ? "" : "s"} awaiting quality choice`
+                : summary.failed > 0
+                  ? `${summary.failed} download${summary.failed === 1 ? "" : "s"} need attention`
+                  : `${summary.savedCount} saved offline`
         }
         onClick={() => setOpen((o) => !o)}
       >
-        {activeJobs.length > 0 || batch.active ? (
+        {summary.active > 0 || batch.active ? (
           <>
             <svg className="dl-ring" width="15" height="15" viewBox="0 0 16 16" aria-hidden="true">
               <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" strokeWidth="1.6" opacity="0.22" />
@@ -126,42 +110,62 @@ export function DownloadsPopover({
                 strokeWidth="1.8"
                 strokeLinecap="round"
                 strokeDasharray={ringCirc}
-                strokeDashoffset={batch.active && activeJobs.length === 0 ? ringCirc * 0.65 : ringOffset}
+                strokeDashoffset={batch.active && summary.active === 0 ? ringCirc * 0.65 : ringOffset}
                 transform="rotate(-90 8 8)"
               />
             </svg>
             <span className="dl-pct">
-              {activeJobs.length > 0 ? `${Math.round(avgPct)}%` : `${batch.queued}/${batch.total}`}
+              {summary.active > 0 ? `${summary.avgPct}%` : `${batch.queued}/${batch.total}`}
             </span>
-            {speedText && <span className="dl-spd">{speedText}</span>}
+            {summary.speedText && <span className="dl-spd">{summary.speedText}</span>}
           </>
-        ) : awaitingJobs.length > 0 ? (
+        ) : summary.awaiting > 0 ? (
           <>
             <Icon name="info" size={13} />
             <span className="dl-pct">
-              {awaitingJobs.length} {awaitingJobs.length === 1 ? "choice" : "choices"}
+              {summary.awaiting} {summary.awaiting === 1 ? "choice" : "choices"}
             </span>
           </>
-        ) : failedJobs.length > 0 ? (
+        ) : summary.failed > 0 ? (
           <>
             <Icon name="info" size={13} />
-            <span className="dl-pct">{failedJobs.length} failed</span>
+            <span className="dl-pct">{summary.failed} failed</span>
           </>
-        ) : pausedJobs.length > 0 ? (
+        ) : summary.paused > 0 ? (
           <>
             <Icon name="pause" size={13} />
-            <span className="dl-pct">{pausedJobs.length}</span>
+            <span className="dl-pct">{summary.paused}</span>
           </>
         ) : (
           <>
             <Icon name="download" size={14} />
-            <span className="dl-pct">{items.length}</span>
+            <span className="dl-pct">{summary.savedCount}</span>
           </>
         )}
       </button>
 
-      {open && (
-        <>
+      {open && <DownloadsPopoverBody onClose={() => setOpen(false)} />}
+    </div>
+  );
+}
+
+function DownloadsPopoverBody({ onClose }: { onClose: () => void }) {
+  const { jobs, items, root, switchingIds } = useDownloads();
+  const batch = useBatchDownloads();
+  const [confirmStopAll, setConfirmStopAll] = useState(false);
+  const [confirmSeasonKey, setConfirmSeasonKey] = useState<string | null>(null);
+  const setOpen = (next: boolean) => {
+    if (!next) onClose();
+  };
+
+  const activeJobs = jobs.filter(isJobActive);
+  const pausedJobs = jobs.filter((j) => j.status === "paused");
+  const awaitingJobs = jobs.filter((j) => j.status === "awaitingQuality");
+  const failedJobs = jobs.filter((j) => j.status === "failed");
+  const visibleJobs = [...activeJobs, ...awaitingJobs, ...pausedJobs, ...failedJobs];
+
+  return (
+    <>
           <div className="menu-scrim" onClick={() => setOpen(false)} />
           <div className="dl-queue-pop" role="dialog" aria-label="Downloads queue">
             <div className="tp-pop-head">
@@ -506,10 +510,17 @@ export function DownloadsPopover({
               <div className="dlq-saved-list">
                 {items.slice(0, 4).map((it) => {
                   const chip = epChip(it);
+                  const qs = new URLSearchParams({
+                    ...(!it.isFilm && it.season != null ? { s: String(it.season) } : {}),
+                    ...(!it.isFilm && it.episode != null ? { e: String(it.episode) } : {}),
+                    ...(it.audio === "sub" || it.audio === "dub" ? { a: it.audio } : {}),
+                    srv: "downloads",
+                  });
                   return (
                     <Link
                       key={it.id}
-                      to={`/title/${encodeKey(it.canonicalKey)}`}
+                      to={`/watch/${encodeKey(it.canonicalKey)}?${qs}`}
+                      state={{ from: "app", offline: true, quick: true }}
                       className="dlq-saved-row"
                       onClick={() => setOpen(false)}
                       viewTransition
@@ -529,7 +540,7 @@ export function DownloadsPopover({
                             .join(" · ")}
                         </small>
                       </span>
-                      <span className="badge on">OFFLINE</span>
+                      <span className="badge on">PLAY</span>
                     </Link>
                   );
                 })}
@@ -539,8 +550,6 @@ export function DownloadsPopover({
               </div>
             )}
           </div>
-        </>
-      )}
-    </div>
+    </>
   );
 }

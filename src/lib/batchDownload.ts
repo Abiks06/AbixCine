@@ -78,10 +78,10 @@ export interface BatchQualityPrompt {
 
 export type BatchQualityDecision = "switch_season" | "accept_once" | "skip_keep_target" | "cancel";
 
-const RESOLVE_TIMEOUT_MS = 20_000;
+const RESOLVE_TIMEOUT_MS = 22_000;
 const EXTRA_SETTLE_GRACE_MS = 2_000;
 const QUALITY_CHECK_ALL_AT_MS = 2_500;
-const QUALITY_WAIT_GRACE_MS = 8_000;
+const QUALITY_WAIT_GRACE_MS = 12_000;
 
 let batchQueue: QueuedEpisodeTask[] = [];
 const batchSeasons = new Map<string, BatchSeasonSummary>();
@@ -148,6 +148,24 @@ export function useBatchQualityPrompt(): BatchQualityPrompt | null {
     },
     () => activePrompt,
   );
+}
+
+/** Synchronize a quality decision from DownloadQualityModal to any remaining queued episodes in the same season. */
+export function syncSeasonQualityOverride(
+  canonicalKey: string,
+  season: number | undefined,
+  newPreferredQuality?: number,
+): void {
+  if (!canonicalKey || season == null || !newPreferredQuality || newPreferredQuality <= 0) return;
+  for (const queuedTask of batchQueue) {
+    if (queuedTask.canonicalKey === canonicalKey && queuedTask.season === season) {
+      queuedTask.preferredQuality = newPreferredQuality;
+      seasonPolicyOverrides.set(queuedTask.seasonKey, {
+        preferredQuality: newPreferredQuality,
+        qualityPolicy: queuedTask.qualityPolicy,
+      });
+    }
+  }
 }
 
 export function resolveBatchQualityPrompt(choice: BatchQualityDecision): void {
@@ -512,15 +530,18 @@ async function drainBatchQueue() {
               continue;
             }
           } else if (decision === "switch_season") {
+            // Keep the user's qualityPolicy intact (e.g. "ask" or "strict") at the new lower target
+            // so later episodes never silently drop even further without asking.
+            const nextPolicy = outcome.policy;
             seasonPolicyOverrides.set(task.seasonKey, {
               preferredQuality: outcome.bestQuality,
-              qualityPolicy: "best",
+              qualityPolicy: nextPolicy,
             });
             seasonStickyProviders.set(task.seasonKey, outcome.chosen.providerId);
             for (const queuedTask of batchQueue) {
               if (queuedTask.seasonKey === task.seasonKey) {
                 queuedTask.preferredQuality = outcome.bestQuality;
-                queuedTask.qualityPolicy = "best";
+                queuedTask.qualityPolicy = nextPolicy;
               }
             }
             const job = await startDownload(outcome.req, outcome.chosen, task.detail, task.episode.title, {
@@ -528,7 +549,7 @@ async function drainBatchQueue() {
               fallbacks: outcome.fallbacks,
               preferredQuality: outcome.bestQuality,
               preferredFormat: outcome.format,
-              qualityPolicy: "best",
+              qualityPolicy: nextPolicy,
               replaceExisting: true,
             });
             ok = Boolean(job);

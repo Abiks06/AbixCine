@@ -14,6 +14,7 @@ use tauri::{Emitter, Manager};
 
 static LIBRARY_ROOTS: OnceLock<Mutex<Vec<PathBuf>>> = OnceLock::new();
 static DOWNLOADS_ROOT: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+static LOCAL_MEDIA_CACHE_ROOT: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
 static MEDIA_PREPARE_LOCK: Mutex<()> = Mutex::new(());
 static ACTIVE_MEDIA_PIDS: OnceLock<Mutex<HashSet<u32>>> = OnceLock::new();
 static LOCAL_PREPARE_GEN: AtomicU64 = AtomicU64::new(0);
@@ -529,6 +530,18 @@ fn ensure_in_allowed_roots(path: &Path, allowed_roots: &[PathBuf]) -> Result<Pat
     Ok(canonical)
 }
 
+fn register_local_media_cache_root(dir: &Path) {
+    if let Ok(canon) = std::fs::canonicalize(dir) {
+        let clean = strip_verbatim_prefix(canon);
+        if let Ok(mut slot) = LOCAL_MEDIA_CACHE_ROOT
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+        {
+            *slot = Some(clean);
+        }
+    }
+}
+
 fn all_allowed_roots() -> Result<Vec<PathBuf>, String> {
     let mut allowed_roots = LIBRARY_ROOTS
         .get_or_init(|| Mutex::new(Vec::new()))
@@ -545,10 +558,20 @@ fn all_allowed_roots() -> Result<Vec<PathBuf>, String> {
             allowed_roots.push(dl_root);
         }
     }
+    if let Some(cache_root) = LOCAL_MEDIA_CACHE_ROOT
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone()
+    {
+        if !allowed_roots.contains(&cache_root) {
+            allowed_roots.push(cache_root);
+        }
+    }
     Ok(allowed_roots)
 }
 
-fn ensure_in_library_roots(path: &Path) -> Result<PathBuf, String> {
+pub(crate) fn ensure_in_library_roots(path: &Path) -> Result<PathBuf, String> {
     let allowed_roots = all_allowed_roots()?;
     ensure_in_allowed_roots(path, &allowed_roots)
 }
@@ -1266,6 +1289,29 @@ fn prepare_local_media_file(
         return Err("The requested file is not a supported local video".into());
     }
 
+    let metadata = std::fs::metadata(&canonical).map_err(|e| e.to_string())?;
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|time| time.as_nanos())
+        .unwrap_or_default();
+    let cache_path_for = |chosen: Option<u32>| {
+        let key = stable_hash(&[
+            canonical.to_string_lossy().as_bytes(),
+            &metadata.len().to_le_bytes(),
+            &modified.to_le_bytes(),
+            b"abixcine-local-mp4-aac-v5",
+            &chosen.map(|i| i.to_le_bytes()).unwrap_or([0xff; 4]),
+        ]);
+        cache_dir.join(format!("{key:016x}.mp4"))
+    };
+    // Instant cache hit before spawning ffprobe.exe on repeat plays of already-prepared files.
+    let fast_output = cache_path_for(audio_index);
+    if fast_output.metadata().map(|m| m.len() > 0).unwrap_or(false) {
+        return Ok(fast_output.to_string_lossy().into_owned());
+    }
+
     let mut probe_cmd = background_command(&ffprobe);
     probe_cmd
         .args([
@@ -1299,21 +1345,7 @@ fn prepare_local_media_file(
     }
     let ffmpeg = ffmpeg?;
 
-    let metadata = std::fs::metadata(&canonical).map_err(|e| e.to_string())?;
-    let modified = metadata
-        .modified()
-        .ok()
-        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|time| time.as_nanos())
-        .unwrap_or_default();
-    let key = stable_hash(&[
-        canonical.to_string_lossy().as_bytes(),
-        &metadata.len().to_le_bytes(),
-        &modified.to_le_bytes(),
-        b"abixcine-local-mp4-aac-v5",
-        &chosen_audio.map(|i| i.to_le_bytes()).unwrap_or([0xff; 4]),
-    ]);
-    let output = cache_dir.join(format!("{key:016x}.mp4"));
+    let output = cache_path_for(chosen_audio);
     if output.metadata().map(|m| m.len() > 0).unwrap_or(false) {
         return Ok(output.to_string_lossy().into_owned());
     }
@@ -1547,6 +1579,7 @@ async fn prepare_local_media(
     let path = PathBuf::from(path);
     let cache_dir = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("local-media");
     std::fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
+    register_local_media_cache_root(&cache_dir);
     let scope = app.asset_protocol_scope();
     scope.allow_directory(&cache_dir, true).map_err(|e| e.to_string())?;
     let ffmpeg = ffmpeg_tool(&app, "ffmpeg");
@@ -2170,8 +2203,9 @@ pub fn run() {
             // Zero-copy loopback transport for proxied streams (gateway.rs); abxs: stays as fallback.
             gateway::start();
             if let Ok(cache) = app.path().app_cache_dir() {
+                let dir = cache.join("local-media");
+                register_local_media_cache_root(&dir);
                 std::thread::spawn(move || {
-                    let dir = cache.join("local-media");
                     sweep_partials(&dir);
                     prune_local_media_cache(&dir, LOCAL_MEDIA_CACHE_CAP_BYTES, None);
                 });

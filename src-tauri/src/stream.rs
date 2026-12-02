@@ -309,8 +309,13 @@ pub async fn verify_playlist(url: &str, h: &Hdrs) -> Option<u32> {
         }
         let top = text
             .match_indices("RESOLUTION=")
-            .filter_map(|(i, _)| text[i + 11..].split(|c: char| c == ',' || c == '\n').next())
-            .filter_map(|r| r.split('x').nth(1).and_then(|h| h.trim().parse::<u32>().ok()))
+            .filter_map(|(i, _)| text[i + 11..].split(|c: char| c == ',' || c == '\n' || c == '\r').next())
+            .filter_map(|r| {
+                let mut parts = r.split(['x', 'X']);
+                let w = parts.next().and_then(|s| s.trim().parse::<u32>().ok());
+                let h = parts.next().and_then(|s| s.trim().parse::<u32>().ok());
+                crate::downloads::normalize_video_resolution(w, h).or(h)
+            })
             .max()
             .unwrap_or(0);
         return Some(top);
