@@ -1,6 +1,6 @@
 import { Link, useNavigate } from "react-router-dom";
 import { encodeKey, isUnreleasedMedia } from "../lib/catalog";
-import { openDossier, registerMedia } from "../lib/dossier";
+import { registerMedia } from "../lib/dossier";
 import { previewLight } from "../lib/light";
 import { playHref } from "../lib/play";
 import { burst } from "../lib/burst";
@@ -12,13 +12,11 @@ import { Card, CardSkeleton, kindLabel, seedState, tagForMorph } from "./Card";
 import { Icon } from "./Icon";
 import { SectionHead } from "./SectionHead";
 
-const BADGE_LABEL: Record<RecommendedPick["badge"], string> = {
-  queue: "IN MY LIST",
-  because: "SIMILAR",
-  taste: "TOP MATCH",
-  fresh: "FRESH",
-  gem: "ACCLAIMED",
-};
+/**
+ * A pick's reason without the rating: the card or stats row beside it already shows the stars,
+ * and "Critically acclaimed" said twice (badge and line) with "★ 9.0" three times was noise.
+ */
+const reasonText = (reason: string) => reason.replace(/\s*·\s*★\s*[\d.]+/g, "").trim();
 
 /**
  * Personalized Next-Watch Curator Deck:
@@ -162,11 +160,10 @@ export function NextWatchDeck({
               <Art media={leadMedia} variant="backdrop" hd eager />
               <span className="gate-brackets" aria-hidden><i /></span>
               {lead.showMatchPct && <span className="nw-match">{lead.matchPct}% MATCH</span>}
-              <span className="nw-reason-tag">{BADGE_LABEL[lead.badge]}</span>
             </Link>
 
             <div className="nw-spot-body">
-              <div className="nw-why">{lead.reason}</div>
+              <div className="nw-why">{reasonText(lead.reason)}</div>
               <h3>
                 <Link to={`/title/${encodeKey(leadMedia.key)}`} state={seedState(leadMedia)} viewTransition>
                   {leadMedia.title}
@@ -190,9 +187,6 @@ export function NextWatchDeck({
                     <Icon name="play" size={14} /> Play now
                   </button>
                 )}
-                <button type="button" className="btn glass sm" onClick={() => openDossier(leadMedia)}>
-                  <Icon name="layers" size={14} /> Quick view
-                </button>
                 <Link className="btn glass sm" to={`/title/${encodeKey(leadMedia.key)}`} state={seedState(leadMedia)} viewTransition>
                   Details <Icon name="arrowUR" size={13} />
                 </Link>
@@ -230,13 +224,13 @@ export function NextWatchDeck({
                 index={i}
                 variant="landscape"
                 extra={
-                  <span className="nw-tag" title={pick.reason}>
-                    {pick.badge === "taste" && pick.showMatchPct ? `${pick.matchPct}%` : BADGE_LABEL[pick.badge]}
-                  </span>
+                  pick.badge === "taste" && pick.showMatchPct ? (
+                    <span className="nw-tag" title={pick.reason}>{pick.matchPct}% match</span>
+                  ) : undefined
                 }
                 sub={
                   <span className="nw-card-why" title={pick.reason}>
-                    {pick.reason}
+                    {reasonText(pick.reason)}
                   </span>
                 }
               />

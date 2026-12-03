@@ -498,7 +498,7 @@ kbd { font: 500 10.5px/1.4 var(--f-mono); color: var(--fg2); padding: 1px 5px; b
 .topbar-sep { width: 1px; height: 14px; background: var(--line-2); flex: none; }
 .topbar-edition { font: 600 10.5px/1 var(--f-mono); letter-spacing: 0.16em; text-transform: uppercase; color: var(--tone-ink); white-space: nowrap; }
 .topbar-meta { display: inline-flex; align-items: center; gap: 10px; font: 500 10.5px/1 var(--f-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--fg3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.topbar-status { display: inline-flex; align-items: center; gap: 7px; color: var(--fg2); transition: color var(--fast); }
+.topbar-status { display: inline-flex; align-items: center; gap: 7px; margin-left: 12px; font: 500 10.5px/1 var(--f-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--fg2); white-space: nowrap; transition: color var(--fast); }
 .topbar-status:hover { color: var(--fg); }
 .topbar-status.off { color: var(--warn); }
 .topbar-status.off .dot { background: var(--warn); box-shadow: 0 0 0 3px color-mix(in oklab, var(--warn) 22%, transparent); }

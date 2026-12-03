@@ -1,7 +1,7 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useMemo, useState } from "react";
-import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
+import { Link, NavLink, useNavigate } from "react-router-dom";
 import { leaveGuest, signOut, useAuth } from "../lib/account";
 import { useDownloadBadgeState } from "../lib/downloads";
 import { useOnlineStatus } from "../lib/online";
@@ -27,25 +27,6 @@ const NAV = [
   { to: "/library", code: "05", label: "Vault", full: "Vault", icon: "drive" },
   { to: "/list", code: "06", label: "List", full: "My List", icon: "bookmark" },
 ] as const;
-
-function routeEdition(path: string): string {
-  if (path === "/") return "HOME";
-  if (path.startsWith("/movies")) return "FILMS";
-  if (path.startsWith("/series")) return "SERIES";
-  if (path.startsWith("/anime")) return "ANIME";
-  if (path.startsWith("/library")) return "VAULT";
-  if (path.startsWith("/list")) return "MY LIST";
-  if (path.startsWith("/search")) return "SEARCH";
-  if (path.startsWith("/settings")) return "SETTINGS";
-  if (path.startsWith("/title/")) return "TITLE";
-  return "ABIXCINE";
-}
-
-function fmtClock(d: Date) {
-  const day = d.toLocaleDateString(undefined, { weekday: "short" }).toUpperCase();
-  const time = d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12: false });
-  return `${day} ${time}`;
-}
 
 /**
  * How many servers will answer a Play press. The registry (every extractor) is a large module the
@@ -150,7 +131,6 @@ export function WindowButtons() {
  */
 export function TitleBar({ onOpenPalette }: { onOpenPalette: () => void }) {
   const nav = useNavigate();
-  const loc = useLocation();
   const { user } = useAuth();
   const s = useSettings();
   const isOnline = useOnlineStatus();
@@ -168,16 +148,10 @@ export function TitleBar({ onOpenPalette }: { onOpenPalette: () => void }) {
       const want = typeof next === "function" ? next(cur === "themes") : next;
       return want ? "themes" : cur === "themes" ? null : cur;
     });
-  const [now, setNow] = useState(() => new Date());
   const w = useMemo(appWindow, []);
   const showWin = showWindowButtons();
   const activeTheme = resolveTheme(s.theme);
   const dynamicLight = s.dynamicLight !== false;
-
-  useEffect(() => {
-    const t = window.setInterval(() => setNow(new Date()), 60_000);
-    return () => window.clearInterval(t);
-  }, []);
 
   useEffect(() => {
     if (!activePop) return;
@@ -301,8 +275,6 @@ export function TitleBar({ onOpenPalette }: { onOpenPalette: () => void }) {
           <Link to="/" viewTransition aria-label="AbixCine">
             <Wordmark />
           </Link>
-          <span className="topbar-sep" />
-          <span className="topbar-edition">{routeEdition(loc.pathname)}</span>
           {!isOnline && (
             <Link
               to="/library"
@@ -313,15 +285,12 @@ export function TitleBar({ onOpenPalette }: { onOpenPalette: () => void }) {
               <i aria-hidden /> OFFLINE
             </Link>
           )}
-          <span className="topbar-meta">
-            <span>·</span>
-            <span>{fmtClock(now)}</span>
-            <span>·</span>
-            <Link to="/settings#sources" className={`topbar-status ${ready ? "" : "off"}`} viewTransition>
+          {isOnline && !ready && (
+            <Link to="/settings#sources" className="topbar-status off" viewTransition title="Every server is switched off">
               <i className="dot" />
               <span>{status}</span>
             </Link>
-          </span>
+          )}
         </div>
 
         <div className="topbar-right" data-tauri-drag-region>

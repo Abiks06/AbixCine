@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { getTrackingState, useAiringFor, useNowMinute } from "../lib/airing";
 import { encodeKey, isUnreleasedMedia } from "../lib/catalog";
-import { openDossier, registerMedia } from "../lib/dossier";
+import { registerMedia } from "../lib/dossier";
 import { fmtEpCode, fmtRuntime } from "../lib/format";
 import { useFeatured, type Featured } from "../lib/useLogos";
 import { toggleList, useSaved } from "../lib/watchlist";
@@ -104,7 +104,6 @@ export function Hero({ items, label, onActive, loading = true }: { items: Media[
   }, [m?.key, m?.backdrop]);
 
   if (!m) return loading ? <section className="hero hero-skeleton" ref={root} aria-busy aria-label={`Featured ${label}`} /> : null;
-  const next = n > 1 ? picks[(cur + 1) % n] : undefined;
 
   return (
     <>
@@ -133,9 +132,9 @@ export function Hero({ items, label, onActive, loading = true }: { items: Media[
         <div className="hero-plinth">
           <div className="hero-copy-stack">
             {leaving && leaving.m.key !== m.key && (
-              <HeroCopy key={`out-${leaving.m.key}`} m={leaving.m} n={leaving.n} total={n} label={label} out onGone={() => setLeaving(null)} />
+              <HeroCopy key={`out-${leaving.m.key}`} m={leaving.m} label={label} out onGone={() => setLeaving(null)} />
             )}
-            <HeroCopy key={m.key} m={m} n={cur + 1} total={n} label={label} onTrailer={setTrailer} />
+            <HeroCopy key={m.key} m={m} label={label} onTrailer={setTrailer} />
           </div>
 
           {n > 1 && (
@@ -190,13 +189,6 @@ export function Hero({ items, label, onActive, loading = true }: { items: Media[
           <span className="gate-brackets" aria-hidden><i /></span>
           <div className="hero-edge-fade" aria-hidden />
 
-          {next && (
-            <button type="button" className="hero-next" onClick={advance} aria-label={`Next: ${next.title}`}>
-              <span>NEXT · {pad2(((cur + 1) % n) + 1)}</span>
-              <b key={next.key}>{next.title}</b>
-              <Icon name="arrowR" size={14} />
-            </button>
-          )}
         </div>
       </section>
       {trailer && <TrailerModal id={trailer.id} title={trailer.title} onClose={() => setTrailer(null)} />}
@@ -206,16 +198,12 @@ export function Hero({ items, label, onActive, loading = true }: { items: Media[
 
 function HeroCopy({
   m,
-  n,
-  total,
   label,
   out,
   onGone,
   onTrailer,
 }: {
   m: Featured;
-  n: number;
-  total: number;
   label: string;
   out?: boolean;
   onGone?: () => void;
@@ -251,8 +239,6 @@ function HeroCopy({
       onAnimationEnd={out ? (e) => e.target === e.currentTarget && onGone?.() : undefined}
     >
       <div className="kicker">
-        <b>№ {pad2(n)}/{pad2(total)}</b>
-        <i />
         <em>{label}</em>
         {tracking.badge && <><i /><span className={`hero-air-tag ${tracking.kind}`}>{tracking.badge}</span></>}
       </div>
@@ -263,7 +249,6 @@ function HeroCopy({
         {m.year ? <span>{m.year}</span> : null}
         {len && <span>{len}</span>}
         {m.genres.length > 0 && <span>{m.genres.slice(0, 2).join(" · ")}</span>}
-        {m.kind === "anime" && <span className="hi">Sub · Dub</span>}
       </div>
       <p className="desc">{m.overview}</p>
       <div className="acts">
@@ -284,15 +269,6 @@ function HeroCopy({
         >
           Details <Icon name="arrowUR" size={14} />
         </Link>
-        <button
-          type="button"
-          className="btn glass icon"
-          onClick={() => openDossier(m)}
-          aria-label={`Quick view for ${m.title}`}
-          title="Quick view (I)"
-        >
-          <Icon name="layers" size={16} />
-        </button>
         {isYouTubeId(m.trailerYouTubeId) && (
           <button
             type="button"

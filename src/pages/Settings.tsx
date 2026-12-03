@@ -18,7 +18,7 @@ import {
   openDownloadsFolder,
   useDownloads,
 } from "../lib/downloads";
-import { getDownloadQuality, normalizeDownloadFormat, normalizeDownloadQualityPolicy, toggleSource, updateSettings, useSettings } from "../lib/settings";
+import { getDownloadQuality, normalizeDownloadFormat, normalizeDownloadQualityPolicy, updateSettings, useSettings } from "../lib/settings";
 import { resolveTheme, THEMES } from "../lib/themes";
 import { clearSubtitleSearchCache } from "../lib/subtitleProviders";
 import {
@@ -40,7 +40,7 @@ import {
   type SubSignLayout,
   type SubtitleCue,
 } from "../lib/subtitles";
-import { circuitRemainingMs, getHealth, isCircuitHalfOpen, isCircuitOpen, reliability, resetHealth } from "../sources/health";
+import { isCircuitOpen } from "../sources/health";
 import { scanLibrary } from "../sources/local";
 import { httpFetch } from "../sources/native";
 import {
@@ -52,7 +52,8 @@ import {
   validatePluginManifest,
   type ProviderPluginManifest,
 } from "../sources/pluginRunner";
-import { availableSources, DIRECT_SOURCES, PROVIDERS } from "../sources/registry";
+import { PROVIDERS } from "../sources/registry";
+import { ServerTable } from "../components/ServerTable";
 import { invalidateSessions } from "../sources/session";
 import {
   addStremioAddon,
@@ -195,7 +196,6 @@ export function Settings() {
     const t = window.setInterval(() => setHealthTick((n) => n + 1), 15_000);
     return () => window.clearInterval(t);
   }, [hasOpenCircuit]);
-  const formatCooldown = (ms: number) => (ms >= 60_000 ? `${Math.ceil(ms / 60_000)}m` : `${Math.max(1, Math.ceil(ms / 1000))}s`);
   const [subPref, setSubPref] = useState<SubPref>(() =>
     normalizeSubPref({ ...loadSubPref(), ...(s.subtitlePref ?? {}) }),
   );
@@ -752,77 +752,7 @@ export function Settings() {
         <h2>Servers</h2>
         <p className="muted">When you press play, AbixCine asks every server at once and plays the fastest good copy. If a stream drops, it moves to the next server and keeps your place. You can always pick a server yourself from the player.</p>
 
-        <div className="source-block primary">
-          <div className="source-head">
-            <Icon name="layers" />
-            <strong>Online servers</strong>
-            <span className="badge on">
-              {PROVIDERS.filter((p) => p.isEnabled(s)).length} on
-            </span>
-          </div>
-          <p className="muted">
-            Direct sources hand AbixCine the stream itself. Online players are opened off-screen and their stream is captured,
-            so everything plays in AbixCine's own player with no ads. A server only counts as having a title once its stream is
-            found. SUB/DUB servers play anime with the audio you picked.
-          </p>
-          <div className="field-row" style={{ marginBottom: "12px" }}>
-            <button
-              className="btn btn-glass sm"
-              onClick={() => updateSettings({ disabledSources: [], enabledExtras: availableSources.filter((x) => x.extra).map((x) => x.id) })}
-            >
-              Enable all
-            </button>
-            <button
-              className="btn btn-glass sm"
-              onClick={() => updateSettings({ disabledSources: [...DIRECT_SOURCES.map((x) => x.id), ...availableSources.map((x) => x.id)], enabledExtras: [] })}
-            >
-              Disable all
-            </button>
-          </div>
-          <div className="source-grid">
-            {DIRECT_SOURCES.map((src) => {
-              const on = !s.disabledSources?.includes(src.id);
-              return (
-                <label key={src.id} className={`source-chip-toggle ${on ? "active" : ""}`} title={src.note}>
-                  <input type="checkbox" checked={on} onChange={(e) => toggleSource(src.id, e.target.checked)} />
-                  <span>{src.name}</span>
-                  <small className="badge">DIRECT</small>
-                </label>
-              );
-            })}
-            {availableSources.filter((src) => !src.extra).map((src) => {
-              const on = !s.disabledSources?.includes(src.id);
-              return (
-                <label key={src.id} className={`source-chip-toggle ${on ? "active" : ""}`} title={src.name}>
-                  <input
-                    type="checkbox"
-                    checked={on}
-                    onChange={(e) => toggleSource(src.id, e.target.checked)}
-                  />
-                  <span>{src.name}</span>
-                  {src.isFrench && <small className="badge">FR</small>}
-                  {src.urls.anime && <small className="badge" title="Plays anime by AniList id with a real sub/dub switch">SUB/DUB</small>}
-                </label>
-              );
-            })}
-          </div>
-          <p className="muted extras-note">
-            Additional servers: automatically ranked by latency and reliability, with slow or unreachable hosts deprioritized by the circuit breaker.
-          </p>
-          <div className="source-grid">
-            {availableSources.filter((src) => src.extra).map((src) => {
-              const on = !s.disabledSources?.includes(src.id) && (s.enabledExtras == null || s.enabledExtras.includes(src.id));
-              return (
-                <label key={src.id} className={`source-chip-toggle ${on ? "active" : ""}`} title={src.name}>
-                  <input type="checkbox" checked={on} onChange={(e) => toggleSource(src.id, e.target.checked, true)} />
-                  <span>{src.name}</span>
-                  {src.isFrench && <small className="badge">FR</small>}
-                  <small className="badge">EXTRA</small>
-                </label>
-              );
-            })}
-          </div>
-        </div>
+        <ServerTable />
 
         <h3 className="settings-sub">Your own media <span className="muted">optional</span></h3>
         <div className="source-block">
@@ -958,65 +888,6 @@ export function Settings() {
           </div>
         )}
 
-        <div className="picker-stats">
-          <div className="setting-line">
-            <div>
-              <strong>Server picker</strong>
-              <span className="muted">Every source is asked at once. The pick weighs quality, speed, each source's track record and what played this show last time. The rest stay on standby as backup servers.</span>
-            </div>
-            <button className="btn btn-glass sm" onClick={() => { resetHealth(); setHealthTick((n) => n + 1); }}>Reset history</button>
-          </div>
-          <div className="health-list">
-            {enabledProviders.map((p) => {
-              const h = getHealth(p.id);
-              const seen = h.ok + h.fail > 0.5;
-              const relPct = Math.round(reliability(p.id) * 100);
-              const avgLat = h.latencyMs ?? h.latency;
-              const open = isCircuitOpen(p.id);
-              const remainMs = open ? circuitRemainingMs(p.id) : 0;
-              const halfOpen = !open && isCircuitHalfOpen(p.id);
-              const hasData = seen || avgLat != null || h.lookupMs != null || open || (h.streak ?? 0) > 0;
-              return (
-                <div key={p.id} className={`health ${open ? "tripped" : halfOpen ? "half-open" : ""}`}>
-                  <div className="health-main">
-                    <span className="health-name">{p.name}</span>
-                    {open && (
-                      <button
-                        type="button"
-                        className="health-cool"
-                        onClick={() => { resetHealth(p.id); setHealthTick((n) => n + 1); }}
-                        title={`Reset cooldown and failure streak for ${p.name}`}
-                      >
-                        Cooldown {formatCooldown(remainMs)} · tap to reset
-                      </button>
-                    )}
-                    {halfOpen && (
-                      <span className="health-half" title="Cooldown elapsed; next request tests recovery">
-                        Recovering
-                      </span>
-                    )}
-                  </div>
-                  <div className="health-right">
-                    <span className="health-stats">
-                      {seen ? `${relPct}% reliable` : "no history yet"}
-                      {avgLat != null ? ` · ~${Math.round(avgLat)} ms` : ""}
-                    </span>
-                    <button
-                      type="button"
-                      className="health-reset"
-                      disabled={!hasData}
-                      onClick={() => { resetHealth(p.id); setHealthTick((n) => n + 1); }}
-                      title={`Reset history for ${p.name}`}
-                    >
-                      Reset
-                    </button>
-                  </div>
-                  <i style={{ ["--w" as any]: `${seen ? relPct : 0}%` }} />
-                </div>
-              );
-            })}
-          </div>
-        </div>
       </section>
 
       <section className="panel" id="extensions">

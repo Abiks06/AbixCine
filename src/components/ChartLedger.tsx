@@ -97,7 +97,7 @@ export function ChartLedger({
         }
       />
 
-      <div className="ledger">
+      <div className={`ledger ${moves && Object.keys(moves).length ? "" : "no-moves"}`}>
         <div className="ledger-rows" role="list">
           {activeTab?.loading && !list.length
             ? Array.from({ length: 6 }, (_, i) => <div key={i} className="ledger-row skeleton" />)
@@ -120,7 +120,7 @@ export function ChartLedger({
                   >
                     <span className="lg-num">{String(i + 1).padStart(2, "0")}</span>
                     <span className="lg-thumb" aria-hidden><Art media={m} variant="poster" size="xs" eager /></span>
-                    <span className="lg-move">{mv ? <MoveBadge move={mv} /> : <span className="lg-dot" />}</span>
+                    {moves && Object.keys(moves).length > 0 && <span className="lg-move">{mv ? <MoveBadge move={mv} /> : <span className="lg-dot" />}</span>}
                     <Link
                       to={`/title/${encodeKey(m.key)}`}
                       state={seedState(m)}

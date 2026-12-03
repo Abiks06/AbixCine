@@ -425,13 +425,6 @@ export function Title() {
               <Art media={d} variant="poster" size="lg" priority />
               <span className="gate-brackets" aria-hidden><i /></span>
             </div>
-            {(d.year || d.certification || d.format) && (
-              <div className="tp-poster-foot">
-                <span>{d.year ?? ""}</span>
-                {d.certification && <span className="cert">{d.certification}</span>}
-                {d.format && <span>{d.format}</span>}
-              </div>
-            )}
           </div>
 
           <div className="tp-info">
@@ -459,8 +452,7 @@ export function Title() {
                 {length && <span>{length}</span>}
                 {!film && d.runtime ? <span>{d.runtime}m/ep</span> : null}
                 {d.status && <span>{nice(d.status)}</span>}
-                {anime && <span className="hi">Sub · Dub</span>}
-                {endsAt && <span>{film ? `Ends ${endsAt}` : `1 ep ends ${endsAt}`}</span>}
+                {film && endsAt && <span>Ends {endsAt}</span>}
               </div>
             </div>
 
@@ -519,9 +511,9 @@ export function Title() {
               <button type="button" className={`btn glass ${saved ? "on" : ""}`} onClick={(e) => { if (!saved) burst(e.currentTarget); toggleList(d); }} aria-pressed={saved}>
                 <Icon name={saved ? "check" : "bookmark"} size={17} /> {saved ? "In My List" : "My List"}
               </button>
-              <CollectionPicker media={d} />
+              <CollectionPicker media={d} iconOnly />
               {isYouTubeId(d.trailerYouTubeId) && (
-                <button type="button" className="btn glass" onClick={() => setTrailerOpen(true)} aria-haspopup="dialog"><Icon name="film" size={17} /> Trailer</button>
+                <button type="button" className="btn glass icon" onClick={() => setTrailerOpen(true)} aria-haspopup="dialog" aria-label="Watch trailer" title="Watch trailer"><Icon name="film" size={17} /></button>
               )}
               <ServersPopover
                 req={req}
@@ -1447,7 +1439,7 @@ function ServersPopover({
       >
         <i className={`tp-srv-dot ${readyCount > 0 ? "ok" : busy ? "busy" : ""}`} aria-hidden />
         <span>Servers</span>
-        <small>{statusText}</small>
+        {statusText !== "Pick source" && <small>{statusText}</small>}
       </button>
 
       {open && (

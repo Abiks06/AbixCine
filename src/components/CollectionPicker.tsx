@@ -10,10 +10,13 @@ import { Icon } from "./Icon";
 export function CollectionPicker({
   media,
   compact = false,
+  iconOnly = false,
   align = "left",
 }: {
   media: Media & { canonicalKey?: string };
   compact?: boolean;
+  /** Icon button (the name shows as a tooltip): for crowded action rows. */
+  iconOnly?: boolean;
   align?: "left" | "right";
 }) {
   const collections = useCollections();
@@ -54,15 +57,16 @@ export function CollectionPicker({
     <div className={`col-pick-wrap ${open ? "open" : ""}`} ref={wrapRef}>
       <button
         type="button"
-        className={`btn glass ${compact ? "sm" : ""} col-pick-btn ${memberCols.length > 0 ? "on" : ""}`}
+        className={`btn glass ${compact ? "sm" : ""} ${iconOnly ? "icon" : ""} col-pick-btn ${memberCols.length > 0 ? "on" : ""}`}
+        aria-label={iconOnly ? (memberCols.length > 0 ? `In ${memberCols.length} collection${memberCols.length === 1 ? "" : "s"}` : "Add to collection") : undefined}
         aria-expanded={open}
         aria-haspopup="dialog"
         onClick={() => setOpen((o) => !o)}
         title="Add to custom collection"
       >
         <Icon name="folder" size={16} />
-        <span>Collect</span>
-        {memberCols.length > 0 && <small>{memberCols.length}</small>}
+        {!iconOnly && <span>Collect</span>}
+        {!iconOnly && memberCols.length > 0 && <small>{memberCols.length}</small>}
       </button>
 
       {open && (
