@@ -39,7 +39,7 @@ export const ServerSheet = memo(function ServerSheet({
   const checkingMore = snap.busy && snap.checking.size > 0;
   return (
     <div className="ps-section">
-      <p className="ps-note">Every server plays in AbixCine's own player, so there are no ads. Switching keeps your place, and a server you pick here stays this show's server.</p>
+      <p className="ps-note">Switching keeps your place. The one you pick sticks for this show.</p>
       {(snap.waiting > 0 || checkingMore || onRefreshList) && (
         <div className="srv-actions">
           {(snap.waiting > 0 || checkingMore) && (
@@ -183,8 +183,10 @@ export const EpisodeSheet = memo(function EpisodeSheet({ nav, onPick }: { nav: E
               title={unaired ? `Not aired yet${e.airDate ? ` (${e.airDate})` : ""}` : undefined}
               onClick={() => !isCur && !unaired && onPick(season, e.number)}
             >
-              <span className="ep-th">
-                {still ? <img src={still} alt="" loading="lazy" /> : null}
+              {/* Until an episode's own still arrives (or if its link is dead) the show's backdrop
+                  fills the frame, so the list never shows a column of black boxes. */}
+              <span className="ep-th" style={e.still && nav.fallbackStill ? { backgroundImage: `url("${nav.fallbackStill}")` } : undefined}>
+                {still ? <img src={still} alt="" loading="lazy" onError={(ev) => { ev.currentTarget.style.display = "none"; }} /> : null}
                 <b>{e.number}</b>
                 {isCur && <span className="eq small" aria-label="Playing"><i /><i /><i /><i /></span>}
                 {!isCur && watched && <span className="ep-seen" aria-label="Watched"><Icon name="check" size={11} /></span>}

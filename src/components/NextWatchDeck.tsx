@@ -77,11 +77,8 @@ export function NextWatchDeck({
     { id: "surprise", label: "Surprise" },
   ];
 
-  const eyebrow = hasSignals
-    ? topGenres.length
-      ? `Personal curator · tuned to ${topGenres.slice(0, 3).join(" · ")}`
-      : "Personal curator · updated from your activity"
-    : "Curated discovery · watch or save titles to sharpen picks";
+  // Says what the picks are based on, when there is something to say.
+  const eyebrow = hasSignals && topGenres.length ? `Tuned to ${topGenres.slice(0, 3).join(" · ")}` : undefined;
 
   const leadMedia = lead?.media;
   if (leadMedia) registerMedia(leadMedia);

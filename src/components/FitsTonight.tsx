@@ -121,7 +121,6 @@ export function FitsTonight({ pool, loading }: { pool: Media[]; loading?: boolea
   return (
     <section className="shelf timetable">
       <SectionHead
-        eyebrow="Built around your evening"
         title="Fits"
         accentWord="tonight"
         right={

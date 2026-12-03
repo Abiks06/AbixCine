@@ -326,7 +326,7 @@ function DownloadsVaultInner({
   return (
     <section className={`shelf dlv-section ${compact ? "compact" : ""}`} id="downloads-vault">
       <SectionHead
-        eyebrow={online ? "Saved offline · Auto-sorted local server" : "Offline mode · Ready to watch right now"}
+        eyebrow={online ? undefined : "You're offline · these play now"}
         title="Downloads"
         accentWord={compact && !online ? "ready offline" : "vault"}
         to={compact && groups.length > (limit ?? 0) ? "/library" : undefined}

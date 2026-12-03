@@ -105,7 +105,6 @@ export function DriveSection({ limit, rescan = 0, bare = false }: { limit?: numb
         drive.files ? <p className="shelf-note drive-note">LOCAL FIRST · ZERO LATENCY · {drive.files.toLocaleString()} FILES · SCANNED {ago(drive.at)}</p> : null
       ) : (
         <SectionHead
-          eyebrow="Local first · zero latency · plays offline"
           title="Vault:"
           accentWord={where}
           to={limit && drive.titles.length > limit ? "/library" : undefined}

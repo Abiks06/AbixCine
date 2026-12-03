@@ -1,7 +1,7 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useMemo, useState } from "react";
-import { Link, NavLink, useNavigate } from "react-router-dom";
+import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { leaveGuest, signOut, useAuth } from "../lib/account";
 import { useDownloadBadgeState } from "../lib/downloads";
 import { useOnlineStatus } from "../lib/online";
@@ -131,6 +131,8 @@ export function WindowButtons() {
  */
 export function TitleBar({ onOpenPalette }: { onOpenPalette: () => void }) {
   const nav = useNavigate();
+  // The Search page has its own, bigger box: a second one right above it was noise (Ctrl+K still works).
+  const onSearchPage = useLocation().pathname.startsWith("/search");
   const { user } = useAuth();
   const s = useSettings();
   const isOnline = useOnlineStatus();
@@ -361,11 +363,13 @@ export function TitleBar({ onOpenPalette }: { onOpenPalette: () => void }) {
               </>
             )}
           </div>
-          <button className="topbar-search" onClick={onOpenPalette} aria-label="Search and commands">
-            <Icon name="search" size={14} />
-            <span>Search or jump…</span>
-            <span className="keys"><kbd>Ctrl</kbd><kbd>K</kbd></span>
-          </button>
+          {!onSearchPage && (
+            <button className="topbar-search" onClick={onOpenPalette} aria-label="Search and commands">
+              <Icon name="search" size={14} />
+              <span>Search or jump…</span>
+              <span className="keys"><kbd>Ctrl</kbd><kbd>K</kbd></span>
+            </button>
+          )}
           {showWin ? <WindowButtons /> : <span style={{ width: 14 }} />}
         </div>
       </header>

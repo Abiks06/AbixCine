@@ -94,7 +94,6 @@ export function ActiveReel({ items, onRemove }: { items: ProgressEntry[]; onRemo
   return (
     <section className="shelf active-reel" id="active-reel" aria-label="Continue watching">
       <SectionHead
-        eyebrow="Pick up where you left off"
         title="On the"
         accentWord="reel"
         right={

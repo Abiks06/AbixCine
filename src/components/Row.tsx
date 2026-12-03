@@ -85,7 +85,7 @@ export const Row = memo(function Row({
   return (
     <section className={`shelf ${frames ? "contact-sheet" : ""}`} id={id}>
       <SectionHead
-        eyebrow={ranked && chart ? `${eyebrow ?? "Trending today"}${moves ? " · movement since yesterday" : ""}` : eyebrow}
+        eyebrow={ranked && chart && moves && Object.keys(moves).length ? "Movement since yesterday" : eyebrow}
         title={title}
         accentWord={accentWord}
         to={to}

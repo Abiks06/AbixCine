@@ -63,7 +63,6 @@ export function AiringStrip({ lens = "all" }: { lens?: "all" | "film" | "series"
   return (
     <section className="shelf airing-shelf" id="airing-schedule" aria-label="Airing schedule">
       <SectionHead
-        eyebrow="Tracked series & anime simulcasts"
         title="Airing"
         accentWord="this week"
         to="/list"

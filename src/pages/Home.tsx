@@ -302,7 +302,6 @@ export function Home() {
         {tasteShelves.map((shelf) => (
           <Row
             key={shelf.id}
-            eyebrow={shelf.eyebrow}
             title={shelf.title}
             accentWord={shelf.accentWord}
             variant="poster"
@@ -312,7 +311,6 @@ export function Home() {
         ))}
 
         <ChartLedger
-          eyebrow="Daily charts"
           title="Top 10"
           accentWord="right now"
           tabs={chartTabs}
@@ -321,7 +319,6 @@ export function Home() {
 
         {showLane("anime") && (
           <Row
-            eyebrow="Simulcast · Airing weekly · sub & dub"
             title="Airing"
             accentWord="this season"
             to="/anime"
@@ -351,7 +348,6 @@ export function Home() {
 
         {showLane("series") && catalog && (
           <Row
-            eyebrow="Premiered recently"
             title="New"
             accentWord="series"
             to="/series"
@@ -364,7 +360,6 @@ export function Home() {
 
         {showLane("film") && catalog && (
           <Row
-            eyebrow="Out now"
             title="Popular"
             accentWord="films"
             to="/movies"
@@ -377,7 +372,6 @@ export function Home() {
 
         {showLane("series") && catalog && (
           <Row
-            eyebrow="Out now"
             title="Popular"
             accentWord="series"
             to="/series"
@@ -390,7 +384,6 @@ export function Home() {
 
         {lens === "series" && catalog && (
           <Row
-            eyebrow="Top 10 series today"
             title="Critically rated"
             accentWord="series"
             to="/series"
@@ -403,7 +396,6 @@ export function Home() {
 
         {lens === "anime" && (
           <Row
-            eyebrow="Highest rated anime"
             title="Critically acclaimed"
             accentWord="anime"
             to="/anime"
@@ -428,7 +420,6 @@ export function Home() {
 
         {showLane("film") && catalog && (
           <Row
-            eyebrow="The best of the best"
             title="Critically"
             accentWord="acclaimed"
             variant="poster"

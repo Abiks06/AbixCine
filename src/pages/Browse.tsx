@@ -15,7 +15,6 @@ import type { Media } from "../lib/types";
 import { useProgressiveFeeds } from "../lib/useAsync";
 import { useSlidingIndicator } from "../lib/useSlidingIndicator";
 
-const EYEBROWS = ["Fresh", "Everyone's watching", "All-time", "By genre", "By genre"];
 const NONE: Media[] = [];
 type Sort = "featured" | "rating" | "year" | "title";
 type ViewMode = "editorial" | "archive";
@@ -88,13 +87,11 @@ function useCatalogFilter(lists: (Media[] | undefined)[]) {
 }
 
 function BrowseToolbar({
-  kicker,
   title,
   accent,
   filter,
   count,
 }: {
-  kicker?: string;
   title: string;
   accent: string;
   filter: ReturnType<typeof useCatalogFilter>;
@@ -106,7 +103,6 @@ function BrowseToolbar({
     <div className="browse-bar pad">
       <div className="browse-bar-top">
         <div>
-          {kicker && <div className="overline">{kicker}</div>}
           <h1 className="browse-title">{title} <em>{accent}</em></h1>
         </div>
         <div className="browse-ctrls">
@@ -170,7 +166,6 @@ export function Browse({ kind }: { kind: "movie" | "tv" }) {
         <Hero items={stage} label={kind === "movie" ? "Popular films" : "Popular series"} loading={!data.settled[1] && !d[1]} />
       )}
       <BrowseToolbar
-        kicker="Browse"
         title={kind === "movie" ? "Films" : "TV"}
         accent={kind === "movie" ? "catalog" : "series"}
         filter={filter}
@@ -199,7 +194,6 @@ export function Browse({ kind }: { kind: "movie" | "tv" }) {
           <>
             {!empty && (
               <ChartLedger
-                eyebrow="Trending today"
                 title={kind === "movie" ? "Top 10" : "Top 10"}
                 accentWord={kind === "movie" ? "films" : "series"}
                 tabs={[{ id: kind, label: kind === "movie" ? "Films" : "Series", chart: TOP10[kind].id, items: d[feeds.length], loading: !data.settled[feeds.length] && !d[feeds.length] }]}
@@ -209,7 +203,6 @@ export function Browse({ kind }: { kind: "movie" | "tv" }) {
             {feeds.map((f, i) => (
               <Row
                 key={f.id}
-                eyebrow={EYEBROWS[i]}
                 title={f.title}
                 variant="poster"
                 frames
@@ -242,7 +235,6 @@ export function Anime() {
       {filter.archiveMode && filter.filtered[0] && <Ambient media={filter.filtered[0]} />}
       {!filter.archiveMode && <Hero items={stage} label="This season" loading={!data.settled[1] && !d[1]} />}
       <BrowseToolbar
-        kicker="Browse"
         title="Anime"
         accent="simulcasts"
         filter={filter}
@@ -266,7 +258,6 @@ export function Anime() {
           <>
             {!empty && (
               <ChartLedger
-                eyebrow="Ranked by viewers"
                 title="Highest"
                 accentWord="rated"
                 tabs={[{ id: "anime-top", label: "Top Rated", chart: ANIME_FEEDS[3].id, items: d[3], loading: !data.settled[3] && !d[3] }]}
@@ -274,7 +265,6 @@ export function Anime() {
               />
             )}
             <Row
-              eyebrow="Simulcast · Airing weekly"
               title="Airing"
               accentWord="this season"
               variant="poster"
@@ -284,7 +274,6 @@ export function Anime() {
               loading={!data.settled[1] && !d[1]}
             />
             <Row
-              eyebrow="Right now"
               title={ANIME_FEEDS[0].title}
               variant="poster"
               frames
@@ -293,7 +282,6 @@ export function Anime() {
               loading={!data.settled[0] && !d[0]}
             />
             <Row
-              eyebrow="Essentials"
               title={ANIME_FEEDS[2].title}
               variant="poster"
               frames

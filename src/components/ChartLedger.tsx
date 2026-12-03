@@ -28,13 +28,11 @@ export interface ChartTab {
  * a 10-row typographic ledger on the left synchronized with a live artwork + synopsis plinth on the right.
  */
 export function ChartLedger({
-  eyebrow = "Daily charts",
   title = "Top 10",
   accentWord = "right now",
   tabs,
   defaultTab,
 }: {
-  eyebrow?: string;
   title?: string;
   accentWord?: string;
   tabs: ChartTab[];
@@ -75,7 +73,7 @@ export function ChartLedger({
   return (
     <section className="shelf ledger-section">
       <SectionHead
-        eyebrow={moves ? `${eyebrow} · movement since yesterday` : eyebrow}
+        eyebrow={moves && Object.keys(moves).length ? "Movement since yesterday" : undefined}
         title={title}
         accentWord={accentWord}
         right={
