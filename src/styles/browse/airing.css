@@ -1,0 +1,349 @@
+/* Home welcome & curator seeds, airing radar, caught-up reel, per-episode vault progress */
+
+/* ---------- personalized home welcome & curator seeds ---------- */
+.home-welcome {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 22px;
+  padding-bottom: 4px;
+}
+.hw-top {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 14px 20px;
+  flex-wrap: wrap;
+}
+.hw-greeting {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.hw-hello {
+  display: flex;
+  align-items: baseline;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+}
+.hw-hello h2 {
+  font: 750 clamp(22px, 2.3vw, 30px)/1.05 var(--f-disp);
+  font-stretch: 82%;
+  letter-spacing: -0.02em;
+  color: var(--fg);
+}
+.hw-pulse {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.hw-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  font: 600 11px/1 var(--f-mono);
+  letter-spacing: 0.04em;
+  color: var(--fg2);
+  background: var(--s1);
+  border: 1px solid var(--line-2);
+  transition: background var(--fast), color var(--fast), border-color var(--fast);
+}
+.hw-pill:hover {
+  background: var(--s2);
+  color: var(--fg);
+  border-color: var(--line-3);
+}
+.hw-pill.new-ep {
+  color: var(--tone-ink);
+  border-color: color-mix(in oklab, var(--tone) 52%, var(--line));
+  background: color-mix(in oklab, var(--tone) 12%, var(--s1));
+}
+.hw-pill.caught-up {
+  color: var(--ok);
+  border-color: color-mix(in oklab, var(--ok) 44%, var(--line));
+  background: color-mix(in oklab, var(--ok) 10%, var(--s1));
+}
+.hw-pill.offline {
+  color: var(--ok);
+  border-color: color-mix(in oklab, var(--ok) 36%, var(--line));
+}
+.hw-mix {
+  font: 500 11px var(--f-mono);
+  color: var(--fg3);
+  margin-left: 2px;
+}
+.hw-seeds {
+  display: flex;
+  align-items: center;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: var(--r-md);
+  background: color-mix(in oklab, var(--s0) 80%, transparent);
+  border: 1px solid var(--line);
+  box-shadow: inset 0 1px 0 var(--ink-08);
+}
+.hw-seeds-lbl {
+  font: 600 11px var(--f-mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--fg3);
+}
+.hw-seeds-list {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.hw-seeds-done { margin-left: auto; }
+.nw-seed-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* ---------- airing radar, caught-up reel & tracking badges ---------- */
+.reel-head-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.caught-up-note {
+  color: var(--ok);
+}
+.reel-code.new-ep {
+  background: var(--tone);
+  color: var(--on-tone);
+  border-color: transparent;
+}
+.reel-item.new-ep {
+  border-color: color-mix(in oklab, var(--tone) 48%, var(--line));
+  background: color-mix(in oklab, var(--tone) 8%, var(--s1));
+}
+.reel-caught-strip {
+  display: flex;
+  align-items: center;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background: color-mix(in oklab, var(--s0) 80%, transparent);
+  border: 1px solid var(--line);
+  box-shadow: inset 0 1px 0 var(--ink-08);
+}
+.reel-caught-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font: 600 11px var(--f-mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ok);
+  flex: none;
+}
+.reel-caught-list {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex: 1;
+  min-width: 0;
+}
+.reel-caught-list::-webkit-scrollbar { display: none; }
+.reel-caught-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px 4px 4px;
+  border-radius: var(--r-sm);
+  background: var(--s1);
+  border: 1px solid var(--line);
+  flex: none;
+  max-width: 240px;
+  transition: background var(--fast), border-color var(--fast);
+}
+.reel-caught-pill:hover {
+  background: var(--s2);
+  border-color: var(--line-2);
+}
+.reel-caught-th {
+  width: 24px;
+  aspect-ratio: 2 / 3;
+  border-radius: var(--r-xs);
+  overflow: hidden;
+  flex: none;
+}
+.reel-caught-tx {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.reel-caught-tx strong {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.reel-caught-tx small {
+  font: 500 10px var(--f-mono);
+  color: var(--fg2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.airing-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  gap: 10px;
+}
+.airing-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--r-md);
+  background: color-mix(in oklab, var(--s0) 80%, transparent);
+  border: 1px solid var(--line);
+  box-shadow: inset 0 1px 0 var(--ink-08);
+  transition: background var(--fast), border-color var(--fast), transform var(--fast) var(--ease-out);
+}
+.airing-item:hover {
+  background: color-mix(in oklab, var(--s1) 88%, transparent);
+  border-color: var(--line-2);
+  transform: translateY(-1px);
+}
+.airing-item.new-episode {
+  border-color: color-mix(in oklab, var(--tone) 50%, var(--line));
+}
+.airing-hit {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.airing-th {
+  width: 34px;
+  aspect-ratio: 2 / 3;
+  border-radius: var(--r-xs);
+  overflow: hidden;
+  flex: none;
+  background: var(--s2);
+}
+.airing-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.airing-copy strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.airing-copy small {
+  font: 500 11px var(--f-mono);
+  color: var(--fg3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.airing-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font: 500 10px var(--f-mono);
+  color: var(--fg3);
+}
+.airing-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: var(--r-xs);
+  font: 700 10px/1.1 var(--f-mono);
+  background: var(--s2);
+  color: var(--fg2);
+}
+.airing-pill.new-episode {
+  background: color-mix(in oklab, var(--tone) 16%, var(--s1));
+  color: var(--tone-ink);
+}
+.airing-pill.caught-up {
+  background: color-mix(in oklab, var(--ok) 14%, var(--s1));
+  color: var(--ok);
+}
+
+.badge.tracking-new-episode {
+  color: var(--tone-ink);
+  border-color: color-mix(in oklab, var(--tone) 50%, var(--line));
+  background: color-mix(in oklab, var(--tone) 12%, var(--s1));
+}
+.badge.tracking-caught-up {
+  color: var(--ok);
+  border-color: color-mix(in oklab, var(--ok) 44%, var(--line));
+  background: color-mix(in oklab, var(--ok) 11%, var(--s1));
+}
+.badge.tracking-watching {
+  color: var(--fg);
+  border-color: var(--line-2);
+}
+.badge.tracking-completed {
+  color: var(--fg2);
+}
+
+.airing.caught-up {
+  color: var(--ok);
+}
+.airing.new-ep,
+.airing.new-episode {
+  color: var(--tone-ink);
+}
+
+/* ---------- per-episode vault progress ---------- */
+.dlv-ep.seen {
+  border-color: color-mix(in oklab, var(--ok) 28%, var(--line));
+}
+.dlv-ep.in-prog {
+  border-color: color-mix(in oklab, var(--tone) 38%, var(--line));
+}
+.dlv-ep-bar {
+  width: 100%;
+  height: 3px;
+  margin-top: 4px;
+  border-radius: 2px;
+  background: var(--s2);
+  overflow: hidden;
+}
+.dlv-ep-bar i {
+  display: block;
+  width: 100%;
+  height: 100%;
+  transform-origin: left center;
+  background: var(--tone);
+}
+.chip.play {
+  background: var(--fg);
+  color: var(--on-fg);
+  border-color: transparent;
+  font-weight: 600;
+}
+.chip.play:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--fg) 90%, var(--tone));
+}

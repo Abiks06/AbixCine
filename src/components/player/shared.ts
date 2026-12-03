@@ -268,3 +268,6 @@ export function bufferedAhead(v: HTMLVideoElement) {
   for (let i = 0; i < v.buffered.length; i++) if (v.buffered.start(i) <= t + 0.5 && v.buffered.end(i) >= t) return v.buffered.end(i);
   return t;
 }
+
+/** The toast's level bar for a volume, notched at 100% on the 0–200% boost range. */
+export const volMeter = (n: number) => ({ v: n / MAX_VOL, mark: 1 / MAX_VOL });

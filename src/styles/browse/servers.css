@@ -1,0 +1,55 @@
+/* Settings → Servers table */
+
+/* ---------- Settings → Servers: one table (switch + measured health per server) ---------- */
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.switch.sm { width: 32px; height: 18px; }
+.switch.sm::after { top: 2px; left: 2px; width: 14px; height: 14px; }
+.switch.sm:checked::after { transform: translateX(14px); }
+
+.srv { margin-top: 18px; }
+.srv-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+.srv-count { font: 500 12px var(--f-mono); color: var(--fg3); font-variant-numeric: tabular-nums; }
+.srv-count b { color: var(--fg); font-weight: 600; }
+.srv-bar-acts { display: flex; gap: 6px; flex-wrap: wrap; }
+
+.srv-table { border-top: 1px solid var(--line); }
+.srv-head, .srv-row { display: grid; grid-template-columns: minmax(0, 1fr) 150px 76px 112px; align-items: center; column-gap: 16px; }
+.srv-head { padding: 8px 10px; font: 500 10px var(--f-mono); letter-spacing: 0.09em; text-transform: uppercase; color: var(--fg3); border-bottom: 1px solid var(--line); }
+.srv-group-h { padding: 18px 10px 6px; font-size: 12px; color: var(--fg3); }
+.srv-group-h b { margin-right: 8px; font: 600 10.5px var(--f-mono); letter-spacing: 0.09em; text-transform: uppercase; color: var(--fg2); }
+.srv-row { min-height: 46px; padding: 6px 10px; border-bottom: 1px solid var(--line); transition: background var(--fast); }
+.srv-row:hover { background: color-mix(in oklab, var(--fg) 3%, transparent); }
+
+.srv-name { display: flex; align-items: center; gap: 12px; min-width: 0; cursor: pointer; }
+.srv-label { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.srv-title { display: flex; align-items: center; gap: 7px; font-size: 13.5px; font-weight: 550; color: var(--fg); }
+.srv-note { font-size: 11.5px; color: var(--fg3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.srv-tag { font: 600 9px var(--f-mono); letter-spacing: 0.06em; padding: 2px 5px; border-radius: var(--r-xs); color: var(--fg2); background: var(--s2); }
+.srv-row.off .srv-title { color: var(--fg3); }
+.srv-row.off .srv-rel, .srv-row.off .srv-lat { opacity: 0.45; }
+
+.srv-rel { display: flex; align-items: center; gap: 9px; }
+.srv-meter { position: relative; flex: 1; max-width: 84px; height: 4px; border-radius: 2px; background: var(--s2); overflow: hidden; }
+.srv-meter i { position: absolute; inset: 0 auto 0 0; border-radius: inherit; background: var(--fg3); transition: width 0.5s var(--ease); }
+.srv-rel[data-level="good"] .srv-meter i { background: var(--ok); }
+.srv-rel[data-level="fair"] .srv-meter i { background: var(--warn); }
+.srv-rel[data-level="poor"] .srv-meter i { background: var(--bad); }
+.srv-num, .srv-lat { font: 500 12px var(--f-mono); color: var(--fg2); font-variant-numeric: tabular-nums; }
+.srv-none { font: 500 11px var(--f-mono); color: var(--fg3); opacity: 0.7; }
+
+.srv-state { display: flex; justify-content: flex-end; }
+.srv-flag { font: 600 10.5px var(--f-mono); padding: 3px 8px; border-radius: var(--r-xs); white-space: nowrap; }
+.srv-flag.rest { color: var(--bad); background: color-mix(in oklab, var(--bad) 14%, transparent); transition: background var(--fast), color var(--fast); }
+.srv-flag.rest:hover { background: var(--bad); color: #fff; }
+.srv-flag.trial { color: var(--warn); background: color-mix(in oklab, var(--warn) 14%, transparent); }
+.srv-clear { font: 500 11px var(--f-ui); color: var(--fg3); padding: 3px 6px; border-radius: var(--r-xs); opacity: 0; transition: opacity var(--fast), color var(--fast), background var(--fast); }
+.srv-row:hover .srv-clear, .srv-clear:focus-visible { opacity: 1; }
+.srv-clear:hover { color: var(--fg); background: var(--s2); }
+
+@media (max-width: 760px) {
+  .srv-head, .srv-row { grid-template-columns: minmax(0, 1fr) 96px 70px; }
+  .srv-head > :last-child, .srv-state:empty { display: none; }
+  .srv-note { display: none; }
+  .srv-state { grid-column: 1 / -1; justify-content: flex-start; }
+}
+@media (hover: none) { .srv-clear { opacity: 1; } }

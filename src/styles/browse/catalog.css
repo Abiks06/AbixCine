@@ -1,0 +1,128 @@
+/* Browse toolbar, the drive vault, quick dossier drawer */
+
+/* ---------- browse toolbar ---------- */
+.browse-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-top: 24px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+}
+.browse-bar:first-child {
+  padding-top: calc(var(--top) + 28px);
+}
+.browse-bar-top { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.browse-title { font: 800 clamp(26px, 2.8vw, 38px)/1.02 var(--f-disp); font-stretch: 92%; letter-spacing: -0.025em; }
+.browse-title em { font: 400 italic 1.04em/0.92 var(--f-serif); color: var(--tone-ink); }
+.browse-ctrls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.browse-genres { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+
+/* ---------- physical media vault (your drive) ---------- */
+.drive { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 10px; }
+.file-slot { position: relative; }
+.file {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 10px 40px 10px 10px;
+  border-radius: var(--r-sm);
+  background: var(--s0);
+  text-align: left;
+  min-height: 108px;
+  transition: border-color var(--fast), background var(--fast), transform var(--base) var(--ease-out);
+  animation: rise var(--emph) var(--ease-out) both;
+  animation-delay: calc(var(--i, 0) * 24ms);
+}
+a.file:hover { transform: translateY(-2px); }
+.file-pass {
+  position: absolute;
+  right: 10px;
+  top: 10px;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--r-xs);
+  display: grid;
+  place-items: center;
+  color: var(--fg3);
+  background: var(--s1);
+  border: 1px solid var(--line);
+  transition: color var(--fast), border-color var(--fast);
+}
+.file-pass:hover { color: var(--tone-ink); border-color: var(--tone-ink); }
+.file .th { width: 60px; height: 90px; border-radius: var(--r-xs); overflow: hidden; position: relative; flex: none; background: var(--s2); border: 1px solid var(--line); }
+.file .th .art { position: absolute; inset: 0; aspect-ratio: auto; }
+.th-blank { position: absolute; inset: 0; display: grid; place-items: center; color: var(--fg3); }
+.file-body { min-width: 0; }
+.file .t { font-weight: 600; font-size: 13.5px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.file .m { font: 500 10.5px var(--f-mono); color: var(--fg3); margin-top: 4px; }
+.file-tags { margin-top: 8px; display: flex; gap: 5px; flex-wrap: wrap; }
+.file.skeleton { animation: shimmer 1.7s linear infinite; background: linear-gradient(90deg, var(--ink-04), var(--ink-08), var(--ink-04)); background-size: 200% 100%; }
+.drive-empty { display: flex; align-items: center; gap: 16px; padding: 18px 20px; border-radius: var(--r-md); border: 1px dashed var(--line-3); background: var(--s0); max-width: 680px; transition: border-color var(--fast), background var(--fast); }
+.drive-empty:hover { border-color: var(--tone-ink); background: var(--s1); }
+.drive-empty div { flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.drive-empty span:not(.drive-empty-ic) { color: var(--fg2); font-size: 13px; }
+.drive-note { margin: -8px 0 18px; }
+p.muted.drive-note { margin: 0; max-width: 64ch; line-height: 1.6; }
+.drive-empty-ic { width: 42px; height: 42px; border-radius: var(--r-sm); display: grid; place-items: center; background: var(--tone); color: var(--on-tone); flex: none; }
+
+/* ---------- quick screening dossier drawer ---------- */
+.qd-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 480;
+  display: flex;
+  justify-content: flex-end;
+  animation: fade var(--fast) var(--ease) both;
+}
+.qd-scrim::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: rgb(4 4 8 / 0.58);
+}
+.qd-scrim.closing { animation: fadeOut 180ms var(--ease) forwards; pointer-events: none; }
+.qd-drawer {
+  width: min(460px, calc(100vw - 20px));
+  height: calc(100% - 20px);
+  margin: 10px 10px 10px 0;
+  display: flex;
+  flex-direction: column;
+  border-radius: 18px;
+  overflow: hidden;
+  will-change: transform, opacity;
+  animation: qdIn 340ms var(--ease-ios) both;
+}
+.qd-scrim.closing .qd-drawer { animation: qdOut 180ms var(--ease) forwards; }
+@keyframes qdIn { from { opacity: 0; transform: translateX(36px) scale(0.985); } }
+@keyframes qdOut { to { opacity: 0; transform: translateX(28px) scale(0.99); } }
+@media (max-width: 520px) {
+  .qd-drawer { width: 100%; height: 100%; margin: 0; border-radius: 0; }
+}
+.qd-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in oklab, var(--fg) 4%, transparent);
+}
+.qd-pass-id { display: flex; flex-direction: column; gap: 2px; }
+.qd-pass-id b { font: 700 10.5px var(--f-mono); letter-spacing: 0.16em; color: var(--tone-ink); }
+.qd-pass-id span { font: 500 10.5px var(--f-mono); color: var(--fg3); font-variant-numeric: tabular-nums; }
+.qd-scroll { flex: 1; overflow-y: auto; scrollbar-width: thin; }
+.qd-frame { position: relative; aspect-ratio: 16 / 9; background: var(--bg); border-bottom: 1px solid var(--line); }
+.qd-frame .art { position: absolute; inset: 0; aspect-ratio: auto; height: 100%; }
+.qd-body { padding: 18px 20px 28px; display: flex; flex-direction: column; gap: 14px; }
+.qd-tagline { font: 400 italic 19px/1.25 var(--f-serif); color: var(--fg); }
+.qd-credits { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12.5px; color: var(--fg2); padding: 8px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.qd-credits b { font: 600 10px var(--f-mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--fg3); margin-right: 6px; }
+.qd-overview { font-size: 13.5px; line-height: 1.6; color: var(--fg2); }
+.qd-acts { display: flex; flex-wrap: wrap; gap: 6px; }
+.qd-audio { display: flex; align-items: center; justify-content: space-between; padding-top: 6px; }
+.qd-audio > span { font: 600 10.5px var(--f-mono); letter-spacing: 0.14em; text-transform: uppercase; color: var(--fg3); }
+.qd-sources .smart { max-height: none; }
