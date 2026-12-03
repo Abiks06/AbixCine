@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { waitForReachable } from "../lib/connectivity";
 import { useSettings } from "../lib/settings";
 import type { PlaybackRequest } from "../lib/types";
 import { acquireSession, invalidateSessions, sessionKey, type SessionSnapshot, type SourceSession } from "./session";
@@ -30,5 +31,19 @@ export function useSourceSession(req: PlaybackRequest | null, want = 1) {
     invalidateSessions();
     setEpoch((n) => n + 1);
   }, []);
+
+  // Servers asked while the connection was down said nothing about this title. Once it's back,
+  // look again by itself, unless something playable was found meanwhile (never disturb that).
+  const hurtByOffline = !!snap?.offline;
+  const readyRef = useRef(0);
+  readyRef.current = snap?.ready ?? 0;
+  useEffect(() => {
+    if (!hurtByOffline) return;
+    const ctl = new AbortController();
+    void waitForReachable(ctl.signal).then((back) => {
+      if (back && !ctl.signal.aborted && readyRef.current === 0) recheck();
+    });
+    return () => ctl.abort();
+  }, [session, hurtByOffline, recheck]);
   return { session, snap, recheck };
 }

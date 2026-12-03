@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { __setConnectivityFetcher, checkReachable } from "../lib/connectivity";
 import { getSettings } from "../lib/settings";
 import type { PlaybackRequest } from "../lib/types";
 import { CIRCUIT_STREAK_THRESHOLD, getHealth, isCircuitOpen, lastPick, recordLookupFailure, recordPlayback, resetHealth } from "./health";
@@ -702,3 +703,40 @@ describe("source session: local priority & server scheduler improvements", () =>
   });
 });
 
+
+describe("source session: the viewer's connection", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    __setConnectivityFetcher();
+  });
+
+  it("flags a session started with no network, and doesn't ask online servers", async () => {
+    vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    const find = vi.fn(async () => [direct("vidlink-direct")]);
+    const { session } = make([{ ...provider("vidlink-direct", "external", []), find }]);
+    session.start(1);
+    await tick(50);
+    expect(find).not.toHaveBeenCalled();
+    expect(session.getSnapshot().offline).toBe(true);
+  });
+
+  it("flags lookups that failed while the uplink was down", async () => {
+    __setConnectivityFetcher(() => Promise.reject(new TypeError("Failed to fetch")));
+    await checkReachable({ fresh: true });
+    const { session } = make([provider("vidlink-direct", "external", () => Promise.reject(new Error("fetch failed")))]);
+    session.start(1);
+    await tick(50);
+    expect(session.getSnapshot().offline).toBe(true);
+    expect(getHealth("vidlink-direct").fail).toBe(0);
+  });
+
+  it("doesn't flag ordinary server failures while online", async () => {
+    __setConnectivityFetcher(() => Promise.resolve({}));
+    await checkReachable({ fresh: true });
+    const { session } = make([provider("vidlink-direct", "external", () => Promise.reject(new Error("500")))]);
+    session.start(1);
+    await tick(50);
+    expect(session.getSnapshot().offline).toBeUndefined();
+    expect(getHealth("vidlink-direct").fail).toBeGreaterThan(0);
+  });
+});

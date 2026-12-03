@@ -597,6 +597,8 @@ export function Watch() {
               <h3>
                 {!total
                   ? "Every server is switched off."
+                  : snap?.offline && !snap.ready
+                    ? "You're offline."
                   : snap?.waiting
                     ? `${snap.waiting} server${snap.waiting === 1 ? " is" : "s are"} still on standby for this ${thing}${inAudio}.`
                     : snap?.failed || unanswered
@@ -606,6 +608,8 @@ export function Watch() {
               <p>
                 {!total
                   ? "Turn some back on in Settings, add a media folder, or paste a direct link below."
+                  : snap?.offline && !snap.ready
+                    ? "Servers can't be reached without a connection. AbixCine will look again by itself as soon as you're back online. Downloaded episodes and files on this PC still play."
                   : snap?.waiting
                     ? "Check them all, or pick one on the right to check and play it."
                     : snap?.failed || unanswered

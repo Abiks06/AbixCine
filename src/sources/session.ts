@@ -1,5 +1,6 @@
 import { getSettings, type Settings } from "../lib/settings";
 import { findDownloadedEntries, onDownloadsChanged } from "../lib/downloads";
+import { isKnownOffline } from "../lib/connectivity";
 import { reqKey, type PlaybackRequest } from "../lib/types";
 import {
   isCircuitOpen,
@@ -92,6 +93,8 @@ export interface SessionSnapshot {
   pickMs?: number;
   /** A ready stream exists, but the server chosen by hand for this show is still coming: its provider id. */
   awaitingChoice?: string;
+  /** The viewer's connection was down while servers were being asked: what's missing may just be unreachable. */
+  offline?: boolean;
 }
 
 export interface SessionDeps {
@@ -254,6 +257,9 @@ export class SourceSession {
   private notifyQueued = false;
   private snap!: SessionSnapshot;
 
+  /** Some servers were skipped or failed while the viewer was offline (see SessionSnapshot.offline). */
+  private offlineHit = false;
+
   constructor(req: PlaybackRequest, deps: Partial<SessionDeps> = {}) {
     this.req = req;
     this.s = deps.settings ?? getSettings();
@@ -328,6 +334,7 @@ export class SourceSession {
       busy,
       pickMs: this.pickMs,
       awaitingChoice: this.awaitingChoice,
+      ...(this.offlineHit ? { offline: true } : {}),
     };
   }
 
@@ -417,6 +424,7 @@ export class SourceSession {
     this.skippedCircuit.clear();
     for (const p of this.providers) {
       if (offline && p.category !== "local" && p.id !== "jellyfin") {
+        this.offlineHit = true;
         const lane = this.lanes.get(p.id);
         if (lane) this.lanes.set(p.id, { ...lane, status: "empty" });
         continue;
@@ -646,6 +654,7 @@ export class SourceSession {
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : undefined;
       failure = { status: msg === "timeout" ? "timeout" : "error", error: msg };
+      if (!this.root.signal.aborted && isKnownOffline()) this.offlineHit = true;
       if (!this.root.signal.aborted && !isDependencyOutage(e)) recordLookupFailure(p.id, Math.round(performance.now() - t0));
     } finally {
       cleanup();

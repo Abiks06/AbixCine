@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { useSlidingIndicators } from "../lib/useSlidingIndicator";
 import { useModalFocusTrap } from "../lib/useModalFocusTrap";
 import { fmtTime } from "../lib/format";
-import { checkReachable, waitForReachable } from "../lib/connectivity";
+import { browserSaysOffline, checkReachable, waitForReachable } from "../lib/connectivity";
 import { useOnlineStatus } from "../lib/online";
 import { ENHANCE_MODES, upscalerAvailable } from "../lib/enhance";
 import { useEnhance } from "./player/useEnhance";
@@ -84,6 +84,9 @@ interface Props {
 
 /** The toast's level bar for a volume, notched at 100% on the 0–200% boost range. */
 const volMeter = (n: number) => ({ v: n / MAX_VOL, mark: 1 / MAX_VOL });
+
+/** Longest the player waits on "offline" while the OS still reports a network (see holdForConnection). */
+const OFFLINE_HOLD_MAX_MS = 45_000;
 
 export function Player({ session, initialSource, title, subtitle, startAt, onProgress, onEnded, onNext, autoNext, nextLabel, onBack, onInfo, onRetry, audio, onAudio, originalLanguage, episodes, media, season, episode, nextAiring, ongoing }: Props) {
   const wrap = useRef<HTMLDivElement>(null);
@@ -307,14 +310,36 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     flash(`Back online · resuming${resumeAt.current > 5 ? ` at ${fmtTime(resumeAt.current)}` : ""}`);
   }, [clearStall]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  /** Wait for the connection without touching the server list, then pick up at the same spot. */
+  /**
+   * Wait for the connection without touching the server list, then pick up at the same spot.
+   * With the network adapter down that wait has no limit. With it up, "unreachable" only means
+   * the probe hosts didn't answer, which a network that blocks them could fake: after
+   * OFFLINE_HOLD_MAX_MS `giveUp` runs and the ordinary failover takes over.
+   */
   const holdForConnection = useCallback(
-    (ctl: AbortController, gen: number) => {
+    (ctl: AbortController, gen: number, giveUp: () => void) => {
       setRecovering(false);
       setWaiting(false);
       setOffline(true);
-      void waitForReachable(ctl.signal).then((back) => {
-        if (!back || !mountedRef.current || ctl.signal.aborted || gen !== verifyGenRef.current) return;
+      const stale = () => !mountedRef.current || ctl.signal.aborted || gen !== verifyGenRef.current;
+      const wait = new AbortController();
+      const stop = () => wait.abort();
+      ctl.signal.addEventListener("abort", stop);
+      const heldAt = performance.now();
+      const limit = window.setInterval(() => {
+        if (stale()) return window.clearInterval(limit);
+        if (browserSaysOffline() || performance.now() - heldAt < OFFLINE_HOLD_MAX_MS) return;
+        window.clearInterval(limit);
+        wait.abort();
+        setOffline(false);
+        setRecovering(true);
+        setWaiting(true);
+        giveUp();
+      }, 1000);
+      void waitForReachable(wait.signal).then((back) => {
+        window.clearInterval(limit);
+        ctl.signal.removeEventListener("abort", stop);
+        if (!back || stale()) return;
         resumeAfterReconnect();
       });
     },
@@ -351,12 +376,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     setFatal(null);
     const deadName = curRef.current?.providerName;
 
-    void checkReachable().then((reachable) => {
-      if (stale()) return;
-      if (!reachable) {
-        holdForConnection(ctl, gen);
-        return;
-      }
+    const blameAndSwitch = () => {
       reported.current.delete(deadId);
       session.report(deadId, false, { error: why || "won't play" });
       const backupReady = session.getSnapshot().candidates.some((c) => candKey(c) !== deadId && c.probe?.ok && c.kind !== "embed");
@@ -378,6 +398,11 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
         setWaiting(false);
         setFatal({ why, server: deadName });
       });
+    };
+    void checkReachable().then((reachable) => {
+      if (stale()) return;
+      if (reachable) blameAndSwitch();
+      else holdForConnection(ctl, gen, blameAndSwitch);
     });
   }, [clearStall, session, holdForConnection]); // eslint-disable-line react-hooks/exhaustive-deps
 
