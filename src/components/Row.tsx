@@ -18,6 +18,7 @@ export const Row = memo(function Row({
   children,
   variant = "landscape",
   frames = false,
+  kindless,
   ranked,
   chart,
   right,
@@ -32,6 +33,8 @@ export const Row = memo(function Row({
   children?: ReactNode;
   variant?: CardVariant;
   frames?: boolean;
+  /** Every item is the same kind (a Films/Series/Anime page). */
+  kindless?: boolean;
   ranked?: boolean;
   chart?: string;
   right?: ReactNode;
@@ -116,7 +119,7 @@ export const Row = memo(function Row({
                   variant={ranked ? "rank" : variant}
                   rank={ranked ? i + 1 : undefined}
                   move={moves?.[m.key]}
-                  frameLabel={frames ? `F${String(i + 1).padStart(2, "0")}` : undefined}
+                  kindless={kindless}
                 />
               )))}
       </div>

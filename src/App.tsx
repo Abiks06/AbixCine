@@ -1,7 +1,7 @@
 import { Component, type ErrorInfo, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { createHashRouter, Outlet, RouterProvider, useLocation, useNavigationType, useRouteError } from "react-router-dom";
+import { createHashRouter, isRouteErrorResponse, Outlet, RouterProvider, useLocation, useNavigationType, useRouteError } from "react-router-dom";
 import { CardHoverPreview } from "./components/CardHoverPreview";
 import { CommandPalette } from "./components/CommandPalette";
 import { DownloadFolderModal } from "./components/DownloadFolderModal";
@@ -91,7 +91,20 @@ function Crash({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
 
 /** A chunk that failed to load (offline mid-session) or a loader that threw. */
 function RouteCrash() {
-  return <Crash error={useRouteError()} />;
+  const error = useRouteError();
+  // An address no screen answers to (an old bookmark, a mistyped deep link) isn't a crash.
+  if (isRouteErrorResponse(error) && error.status === 404) {
+    return (
+      <div className="page empty">
+        <h3>Nothing lives at this address</h3>
+        <p>The link may be from an older version of AbixCine.</p>
+        <div className="acts" style={{ justifyContent: "center" }}>
+          <button className="btn play sm" onClick={() => { window.location.hash = "#/"; }}>Back to Home</button>
+        </div>
+      </div>
+    );
+  }
+  return <Crash error={error} />;
 }
 
 installErrorLog();

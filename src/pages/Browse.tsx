@@ -191,7 +191,7 @@ export function Browse({ kind }: { kind: "movie" | "tv" }) {
           ) : (
             <div className="grid">
               {filter.filtered.map((m, i) => (
-                <Card key={m.key} media={m} index={i} variant="poster" />
+                <Card key={m.key} media={m} index={i} variant="poster" kindless />
               ))}
             </div>
           )
@@ -213,6 +213,7 @@ export function Browse({ kind }: { kind: "movie" | "tv" }) {
                 title={f.title}
                 variant="poster"
                 frames
+                kindless
                 items={d[i]}
                 loading={!data.settled[i] && !d[i]}
               />
@@ -241,7 +242,7 @@ export function Anime() {
       {filter.archiveMode && filter.filtered[0] && <Ambient media={filter.filtered[0]} />}
       {!filter.archiveMode && <Hero items={stage} label="This season" loading={!data.settled[1] && !d[1]} />}
       <BrowseToolbar
-        kicker="Sub & Dub"
+        kicker="Browse"
         title="Anime"
         accent="simulcasts"
         filter={filter}
@@ -257,7 +258,7 @@ export function Anime() {
           ) : (
             <div className="grid">
               {filter.filtered.map((m, i) => (
-                <Card key={m.key} media={m} index={i} variant="poster" />
+                <Card key={m.key} media={m} index={i} variant="poster" kindless />
               ))}
             </div>
           )
@@ -278,6 +279,7 @@ export function Anime() {
               accentWord="this season"
               variant="poster"
               frames
+              kindless
               items={d[1]}
               loading={!data.settled[1] && !d[1]}
             />
@@ -286,6 +288,7 @@ export function Anime() {
               title={ANIME_FEEDS[0].title}
               variant="poster"
               frames
+              kindless
               items={d[0]}
               loading={!data.settled[0] && !d[0]}
             />
@@ -294,6 +297,7 @@ export function Anime() {
               title={ANIME_FEEDS[2].title}
               variant="poster"
               frames
+              kindless
               items={d[2]}
               loading={!data.settled[2] && !d[2]}
             />

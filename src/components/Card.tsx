@@ -48,8 +48,8 @@ interface Props {
   variant?: CardVariant;
   rank?: number;
   move?: Move;
-  /** Optional 35mm contact sheet frame index (e.g. "F01"). */
-  frameLabel?: string;
+  /** The shelf holds one kind only (the Films, Series or Anime page): skip the kind badge there. */
+  kindless?: boolean;
   /** Overlay inside the artwork (end-time chip, etc.). */
   extra?: ReactNode;
   sub?: ReactNode;
@@ -107,7 +107,7 @@ export const Card = memo(function Card({
   variant = "landscape",
   rank,
   move,
-  frameLabel,
+  kindless = false,
   extra,
   sub,
   right,
@@ -168,14 +168,13 @@ export const Card = memo(function Card({
         </div>
         <div className="card-info">
           <div className="card-name">
-            {frameLabel && <span className="card-frame-no">{frameLabel}</span>}
             <span className="card-name-tx">{label ?? media.title}</span>
             {aside}
           </div>
           <div className="card-sub">
             {sub ?? (
               <>
-                <span className="badge">{kindLabel(media.kind, media.format)}</span>
+                {(!kindless || media.format?.toUpperCase() === "MOVIE") && <span className="badge">{kindLabel(media.kind, media.format)}</span>}
                 {tracking?.badge ? (
                   <span className={`badge tracking-${tracking.kind}`} title={tracking.detail || tracking.badge}>
                     {tracking.badge}
@@ -186,7 +185,7 @@ export const Card = memo(function Card({
                     {unreleased ? (
                       <span className="badge dim">Soon</span>
                     ) : (
-                      media.kind === "anime" ? <span className="badge dim">Sub·Dub</span> : media.genres[0] && <span className="card-genre">{media.genres[0]}</span>
+                      media.genres[0] && <span className="card-genre">{media.genres[0]}</span>
                     )}
                   </>
                 )}

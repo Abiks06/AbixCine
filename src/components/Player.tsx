@@ -180,6 +180,14 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     }
   }, []);
   const [sheet, setSheet] = useState<Sheet | null>(null);
+  // Shortcuts open a sheet straight onto a tab that may sit past the edge of the tab strip.
+  useEffect(() => {
+    if (!sheet) return;
+    const id = requestAnimationFrame(() => {
+      document.querySelector(".psheet .ps-tabs .on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    });
+    return () => cancelAnimationFrame(id);
+  }, [sheet]);
   const [videoFit, setVideoFit] = useState<VideoFit>("contain");
   const [sleepTimer, setSleepTimer] = useState<SleepTimer>(null);
   const sleepTimerRef = useRef<SleepTimer>(null);
@@ -1131,9 +1139,9 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
           ? "off"
           : "";
   const spMeta = [
-    isActivelyStreaming ? "Playing" : isConnecting ? "Connecting" : null,
-    shownQ ? (shownQ >= 2160 ? "4K" : `${shownQ}p`) : null,
-    curLatency ? `${curLatency} ms` : null,
+    isConnecting ? "Connecting" : null,
+    isEmbed && shownQ ? (shownQ >= 2160 ? "4K" : `${shownQ}p`) : null,
+    curLatency ? (curLatency >= 1000 ? `${(curLatency / 1000).toFixed(1)} s` : `${curLatency} ms`) : null,
   ].filter(Boolean).join(" · ");
 
   // Universal intro/outro skip segments: merge candidate-provided ranges with TheIntroDB v4 / AniSkip v2.
@@ -1493,18 +1501,13 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
               <span className="sp-count" title={`${playable} ready server${playable === 1 ? "" : "s"}`}>{playable}</span>
             </button>
             {candidates.length > 1 && (
-              <button className="pbtn" onClick={nextServer} title="Not playing? Try the next server">
-                <Icon name="refresh" size={17} /><span>Next server</span>
+              <button className="pbtn icon" onClick={nextServer} aria-label="Try the next server" title="Not playing? Try the next server">
+                <Icon name="refresh" size={17} />
               </button>
             )}
             {episodes && (
               <button className={`pbtn ${sheet === "episodes" ? "on" : ""}`} onClick={() => openSheet("episodes")} title="Episodes (E)">
                 <Icon name="tv" size={17} /><span>Episodes</span>
-              </button>
-            )}
-            {onInfo && (
-              <button className="pbtn" onClick={goInfo} aria-label="Title details" title="Title details (I)">
-                <Icon name="info" size={17} /><span>Info</span>
               </button>
             )}
             {isEmbed && (
@@ -1582,10 +1585,10 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
                   onClick={() => openSheet("picture")}
                   title={enhancing === "error" && enhError ? `Native fallback: ${enhError}` : "Picture & playback"}
                 >
-                  {shownQ ? <span className={`q ${shownQ >= 2160 ? "" : "hd"}`}>{shownQ >= 2160 ? "4K" : shownQ >= 720 ? "HD" : "SD"}</span> : null}
+                  {shownQ != null && shownQ >= 2160 && <span className="q">4K</span>}
                   {enhance !== "off" && <span className={`enh-dot ${enhancing}`} title={enhancing === "error" ? enhError ?? "Native playback fallback" : enhMode.name} />}
                   <span>
-                    {shownQ ? `${shownQ}p` : "Auto"}
+                    {shownQ ? (shownQ >= 2160 ? "" : `${shownQ}p`) : "Auto"}
                     {enhance !== "off" && enhancing === "error" ? " · Native" : ""}
                     {speed !== 1 ? ` · ${speed}×` : ""}
                   </span>
@@ -1860,14 +1863,14 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
           {sheet === "picture" && (
             <div className="ps-section">
               <div className="ps-block">
-                <div className="ps-label">Enhancement <span className="ps-sub">Anime4K</span></div>
+                <div className="ps-label">{isEmbed ? "Colour" : <>Enhancement <span className="ps-sub">Anime4K</span></>}</div>
                 {isEmbed ? (
                   <>
                     <button className={`opt big ${vivid ? "on" : ""}`} onClick={() => setVivid((x) => !x)}>
                       <span>Vivid</span>
                       <small>Richer colour and contrast for this server</small>
                     </button>
-                    <p className="ps-note">Anime4K upscaling runs on streams AbixCine decodes itself: your files, Jellyfin and direct links. Online servers play inside their own sealed player, so only the colour lift applies here.</p>
+                    <p className="ps-note">Anime4K upscaling needs a stream AbixCine decodes itself: your files, Jellyfin or a direct server. This one plays inside its own sealed player.</p>
                   </>
                 ) : !upscalerAvailable() ? (
                   <p className="ps-note">Your graphics driver doesn't expose WebGPU or WebGL2 shaders, which picture enhancement needs. Playing native video.</p>

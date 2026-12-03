@@ -256,7 +256,7 @@
 .ptitle-btn:hover { opacity: 0.85; }
 .plogo { max-height: 34px; max-width: 220px; object-fit: contain; object-position: left; filter: drop-shadow(0 2px 12px rgb(0 0 0 / 0.7)); }
 .pt { font: 750 20px/1.05 var(--f-disp); font-stretch: 82%; letter-spacing: -0.015em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-shadow: 0 2px 14px rgb(0 0 0 / 0.7); }
-.ps { color: var(--fg2); font: 500 10.5px var(--f-mono); letter-spacing: 0.08em; text-transform: uppercase; text-shadow: 0 1px 8px rgb(0 0 0 / 0.8); }
+.ps { color: var(--fg2); font: 500 10.5px var(--f-mono); letter-spacing: 0.08em; text-transform: uppercase; text-shadow: 0 1px 8px rgb(0 0 0 / 0.8); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ptop-actions { display: flex; align-items: center; gap: 4px; padding: 4px 5px; border-radius: 999px;
   background-color: var(--hud); background-image: var(--hud-sheen); backdrop-filter: var(--hud-blur); -webkit-backdrop-filter: var(--hud-blur);
   border: 0; box-shadow: var(--hud-rim), 0 16px 40px -20px #000; }
@@ -364,7 +364,24 @@
 .ps-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
 .ps-tabs { flex: 1; min-width: 0; display: flex; gap: 2px; padding: 3px; border-radius: 9px; background: color-mix(in oklab, var(--fg) 5%, transparent); border: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
 .ps-tabs::-webkit-scrollbar { display: none; }
-.ps-tabs button { flex: 0 0 auto; height: 30px; padding: 0 10px; border-radius: 7px; font-size: 12px; font-weight: 600; color: var(--fg2); white-space: nowrap; transition: background var(--base) var(--ease), color var(--base) var(--ease); }
+/* Native streams add a seventh tab, more than the strip holds: fade whichever edge has more
+   tabs behind it. The fade is driven by the strip's own scroll, so it's absent when all fit. */
+@property --ps-fade-l { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --ps-fade-r { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@supports (animation-timeline: scroll()) {
+  .ps-tabs {
+    mask-image: linear-gradient(90deg, transparent, #000 var(--ps-fade-l), #000 calc(100% - var(--ps-fade-r)), transparent);
+    animation: ps-tabs-fade linear both;
+    animation-timeline: scroll(self inline);
+  }
+  @keyframes ps-tabs-fade {
+    from { --ps-fade-l: 0px; --ps-fade-r: 28px; }
+    8% { --ps-fade-l: 28px; }
+    92% { --ps-fade-r: 28px; }
+    to { --ps-fade-l: 28px; --ps-fade-r: 0px; }
+  }
+}
+.ps-tabs button { flex: 1 0 auto; height: 30px; padding: 0 8px; border-radius: 7px; font-size: 12px; font-weight: 600; color: var(--fg2); white-space: nowrap; transition: background var(--base) var(--ease), color var(--base) var(--ease); }
 .ps-tabs button:hover { color: var(--fg); }
 .ps-tabs button.on { background: var(--fg); color: #070709; }
 .ps-head .pbtn.icon, .pkeys-h .pbtn.icon { width: 32px; height: 32px; min-width: 32px; }
@@ -485,6 +502,11 @@
   .ptop .pbtn:not(.icon):not(.round) { padding: 0; width: 34px; }
   .sp-meta { display: none; }
 }
+/* With a sheet open the bar has the width left beside it: keep the title readable and let the
+   buttons fall back to their icons (the sheet itself names what's open). */
+.player.has-sheet .ptop .pbtn span { display: none; }
+.player.has-sheet .ptop .pbtn:not(.icon):not(.round) { padding: 0; width: 34px; }
+.player.has-sheet .sp-meta { display: none; }
 
 /* ---------- subtitles on screen ---------- */
 .sub-overlay { position: absolute; inset: 0; z-index: 2; pointer-events: none; overflow: hidden; transition: right var(--emph) var(--ease-ios); }

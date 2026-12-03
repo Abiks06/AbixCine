@@ -172,7 +172,6 @@ export function ChartLedger({
               >
                 <Art media={activeMedia} variant="backdrop" hd eager />
                 <span className="gate-brackets" aria-hidden><i /></span>
-                <span className="lp-rank">№ {String(Math.min(cursor, list.length - 1) + 1).padStart(2, "0")}</span>
               </Link>
               <div className="lp-body">
                 <span className="lp-watermark" aria-hidden>{String(Math.min(cursor, list.length - 1) + 1).padStart(2, "0")}</span>
@@ -198,9 +197,6 @@ export function ChartLedger({
                       <Icon name="play" size={14} /> Play
                     </button>
                   )}
-                  <button type="button" className="btn glass sm" onClick={() => openDossier(activeMedia)}>
-                    <Icon name="layers" size={14} /> Quick view
-                  </button>
                   <Link className="btn glass sm" to={`/title/${encodeKey(activeMedia.key)}`} state={seedState(activeMedia)} viewTransition>
                     Details <Icon name="arrowUR" size={13} />
                   </Link>

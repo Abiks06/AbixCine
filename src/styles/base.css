@@ -495,9 +495,6 @@ kbd { font: 500 10.5px/1.4 var(--f-mono); color: var(--fg2); padding: 1px 5px; b
   background-color: color-mix(in oklab, var(--s0) 92%, transparent);
 }
 .topbar-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
-.topbar-sep { width: 1px; height: 14px; background: var(--line-2); flex: none; }
-.topbar-edition { font: 600 10.5px/1 var(--f-mono); letter-spacing: 0.16em; text-transform: uppercase; color: var(--tone-ink); white-space: nowrap; }
-.topbar-meta { display: inline-flex; align-items: center; gap: 10px; font: 500 10.5px/1 var(--f-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--fg3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .topbar-status { display: inline-flex; align-items: center; gap: 7px; margin-left: 12px; font: 500 10.5px/1 var(--f-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--fg2); white-space: nowrap; transition: color var(--fast); }
 .topbar-status:hover { color: var(--fg); }
 .topbar-status.off { color: var(--warn); }
@@ -1349,7 +1346,6 @@ input[type="range"]:disabled::-webkit-slider-thumb { background: var(--fg3); tra
 
 /* ---------- responsive shell ---------- */
 @media (max-width: 1240px) {
-  .topbar-meta { display: none; }
 }
 @media (max-width: 900px) {
   .dl-spd { display: none; }
