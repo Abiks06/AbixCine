@@ -188,7 +188,7 @@ fn sidecar_matches_stem(sub_stem: &str, video_stem: &str) -> bool {
     }
     if rest.starts_with('_') || rest.starts_with('-') || rest.starts_with(' ') {
         let tokens: Vec<&str> = rest
-            .split(|c: char| matches!(c, '.' | '_' | '-' | ' '))
+            .split(['.', '_', '-', ' '])
             .filter(|t| !t.is_empty())
             .collect();
         return !tokens.is_empty() && tokens.iter().all(|t| is_sub_tag_token(t));
@@ -599,7 +599,7 @@ fn compute_oshash_from_path(canonical: &Path) -> Result<String, String> {
     }
 
     let sum_chunk = |buf: &[u8]| -> u64 {
-        buf.chunks_exact(8).fold(0u64, |acc, chunk| {
+        buf.as_chunks::<8>().0.iter().fold(0u64, |acc, chunk| {
             acc.wrapping_add(u64::from_le_bytes([
                 chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
             ]))
@@ -1173,7 +1173,7 @@ mod local_media_tests {
             &video,
             "Film.en.ass",
             "[Script Info]\n",
-            &[canonical_root.clone()],
+            std::slice::from_ref(&canonical_root),
         )
         .unwrap();
         assert_eq!(std::fs::read_to_string(&saved).unwrap(), "[Script Info]\n");
@@ -1183,7 +1183,7 @@ mod local_media_tests {
             &outside_video,
             "Outside.en.srt",
             "1\n",
-            &[canonical_root.clone()],
+            std::slice::from_ref(&canonical_root),
         )
         .is_err());
 
@@ -1233,7 +1233,7 @@ mod local_media_tests {
         std::fs::write(&path_tool, b"path").unwrap();
 
         let resolved_from_path =
-            resolve_tool_in_dirs_and_path(&bin, &[bundle.clone()], Some(path_dir.as_os_str()));
+            resolve_tool_in_dirs_and_path(&bin, std::slice::from_ref(&bundle), Some(path_dir.as_os_str()));
         assert_eq!(resolved_from_path.as_deref(), Some(path_tool.as_path()));
 
         let bundled_tool = bundle.join(&bin);
@@ -1271,12 +1271,12 @@ mod local_media_tests {
         // Reject files smaller than 64 KiB
         let tiny = root.0.join("tiny.mkv");
         std::fs::write(&tiny, vec![0u8; OSHASH_CHUNK_BYTES - 1]).unwrap();
-        assert!(compute_oshash_in_roots(&tiny, &[canonical_root.clone()]).is_err());
+        assert!(compute_oshash_in_roots(&tiny, std::slice::from_ref(&canonical_root)).is_err());
 
         // Reject files outside LIBRARY_ROOTS
         let outside_vid = outside.0.join("outside.mkv");
         std::fs::write(&outside_vid, vec![0u8; OSHASH_CHUNK_BYTES]).unwrap();
-        assert!(compute_oshash_in_roots(&outside_vid, &[canonical_root.clone()]).is_err());
+        assert!(compute_oshash_in_roots(&outside_vid, std::slice::from_ref(&canonical_root)).is_err());
 
         // Exact 64 KiB file: head and tail overlap completely -> file_size + 2 * sum(64 KiB)
         let exact_64k = root.0.join("exact64k.mkv");
@@ -1290,7 +1290,7 @@ mod local_media_tests {
             .wrapping_add(sum_64k)
             .wrapping_add(sum_64k);
         assert_eq!(
-            compute_oshash_in_roots(&exact_64k, &[canonical_root.clone()]).unwrap(),
+            compute_oshash_in_roots(&exact_64k, std::slice::from_ref(&canonical_root)).unwrap(),
             format!("{expected_64k:016x}")
         );
 
@@ -1377,6 +1377,8 @@ fn is_prepare_superseded(expected_gen: Option<u64>) -> bool {
     expected_gen.is_some_and(|g| LOCAL_PREPARE_GEN.load(Ordering::SeqCst) != g)
 }
 
+// Tauri command plumbing: each argument comes from the frontend or the app state.
+#[allow(clippy::too_many_arguments)]
 fn prepare_local_media_file(
     app: Option<tauri::AppHandle>,
     raw_path: Option<String>,
@@ -2810,7 +2812,7 @@ pub fn run() {
                                 let res = stream::handle(req).await;
                                 let body = res.body();
                                 let text = String::from_utf8_lossy(&body[..body.len().min(4000)]).to_string();
-                                println!("  hop{hop} status={} bytes={} head={:?}", res.status(), body.len(), &text.chars().take(40).collect::<String>());
+                                println!("  hop{hop} status={} bytes={} head={:?}", res.status(), body.len(), text.chars().take(40).collect::<String>());
                                 if std::env::var_os("ABX_DUMP").is_some() && text.starts_with("#EXTM3U") {
                                     for l in text.lines().take(14) { println!("    | {}", &l[..l.len().min(150)]); }
                                 }

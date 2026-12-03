@@ -481,12 +481,8 @@ pub(crate) fn sanitize_component(raw: &str) -> String {
     let mut cleaned = String::with_capacity(raw.len());
     let mut last_space = false;
     for ch in raw.chars() {
-        if ch.is_control() || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
-            if !last_space {
-                cleaned.push(' ');
-                last_space = true;
-            }
-        } else if ch.is_whitespace() {
+        // Reserved characters, control characters and runs of whitespace all collapse to one space.
+        if ch.is_control() || ch.is_whitespace() || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
             if !last_space {
                 cleaned.push(' ');
                 last_space = true;
@@ -760,7 +756,7 @@ pub(crate) fn parse_vault_filename(path: &Path, root: &Path) -> ParsedVaultFile 
     let mut cleaned_title = raw_title_src;
     if let Some(idx) = cleaned_title.find(" - S").or_else(|| cleaned_title.find(" - s")) {
         cleaned_title.truncate(idx);
-    } else if let Some((s, e)) = episode.and_then(|e| season.map(|s| (s, e))) {
+    } else if let Some((s, e)) = season.zip(episode) {
         let pat1 = format!("S{s:02}E{e:02}");
         let pat2 = format!("s{s:02}e{e:02}");
         if let Some(idx) = cleaned_title.find(&pat1).or_else(|| cleaned_title.find(&pat2)) {
@@ -1026,7 +1022,7 @@ fn infer_height_from_hint(name_attr: Option<&str>, uri: &str) -> Option<u32> {
         ("480p", 480),
         ("360p", 360),
     ] {
-        if tokens.iter().any(|t| *t == needle) {
+        if tokens.contains(&needle) {
             return Some(h);
         }
     }
@@ -1039,7 +1035,7 @@ fn infer_height_from_hint(name_attr: Option<&str>, uri: &str) -> Option<u32> {
         ("480", 480),
         ("360", 360),
     ] {
-        if tokens.iter().any(|t| *t == needle) {
+        if tokens.contains(&needle) {
             return Some(h);
         }
     }
@@ -1083,10 +1079,13 @@ fn is_audio_only_stream_inf(attrs: &HashMap<String, String>) -> bool {
     has_audio && !has_video
 }
 
+/// A master playlist's variants, audio renditions and subtitle renditions.
+pub(crate) type MasterPlaylist = (Vec<HlsVariant>, Vec<HlsAudioRendition>, Vec<HlsSubtitleRendition>);
+
 pub(crate) fn parse_master_playlist_full(
     text: &str,
     base_url: &str,
-) -> Result<(Vec<HlsVariant>, Vec<HlsAudioRendition>, Vec<HlsSubtitleRendition>), String> {
+) -> Result<MasterPlaylist, String> {
     let base = url::Url::parse(base_url).map_err(|e| format!("Invalid master playlist URL: {e}"))?;
     let mut variants = Vec::new();
     let mut audios = Vec::new();
@@ -1298,11 +1297,11 @@ fn has_better_untried_fallback(job: &DownloadJob, actual_h: u32, target: u32) ->
         !fallback_is_already_tried(job, fb, true)
             && stream::validate_http_url(&fb.url).is_ok()
             && if actual_h < target {
-                fb.quality.map_or(true, |q| q > actual_h)
+                fb.quality.is_none_or(|q| q > actual_h)
             } else {
                 // Actual overshot target (e.g. 1080p/4K when user wanted 720p/480p): prefer any
                 // adaptive stream or any source at/closer to target.
-                fb.kind == "hls" || fb.kind == "dash" || fb.quality.map_or(true, |q| q <= target || q < actual_h)
+                fb.kind == "hls" || fb.kind == "dash" || fb.quality.is_none_or(|q| q <= target || q < actual_h)
             }
     })
 }
@@ -2117,6 +2116,7 @@ struct PendingSourceSwitch {
     quality_policy: Option<String>,
 }
 
+#[derive(Default)]
 struct ManagerState {
     root: Option<PathBuf>,
     jobs: Vec<DownloadJob>,
@@ -2126,18 +2126,6 @@ struct ManagerState {
     pending_replace: HashMap<String, PendingSourceSwitch>,
 }
 
-impl Default for ManagerState {
-    fn default() -> Self {
-        Self {
-            root: None,
-            jobs: Vec::new(),
-            items: Vec::new(),
-            queue: VecDeque::new(),
-            active: HashMap::new(),
-            pending_replace: HashMap::new(),
-        }
-    }
-}
 
 impl ManagerState {
     fn pause_all_locked(
@@ -2336,7 +2324,9 @@ impl DownloadManager {
     fn reconcile_snapshot(&self) -> DownloadSnapshot {
         // Snapshot paths under lock, then run all filesystem checks & cached read_dir() scans
         // OUTSIDE the global mutex so active downloads and UI commands never stall on disk I/O.
-        let (root_opt, item_checks): (Option<PathBuf>, Vec<(String, String, Vec<String>)>) = {
+        // (item id, file path, subtitle paths)
+        type ItemCheck = (String, String, Vec<String>);
+        let (root_opt, item_checks): (Option<PathBuf>, Vec<ItemCheck>) = {
             let g = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let list = g
                 .items
@@ -2813,6 +2803,8 @@ impl DownloadManager {
         Ok(view)
     }
 
+    // Takes the replacement source as the frontend resolved it, field by field.
+    #[allow(clippy::too_many_arguments)]
     fn switch_source(
         self: &Arc<Self>,
         app: &tauri::AppHandle,
@@ -3770,8 +3762,8 @@ impl DownloadManager {
                                     self.emit_job(&v);
                                 }
                             }
-                            JobStop::Paused => {
-                                if !sig.resume_requested.load(Ordering::Relaxed) {
+                            JobStop::Paused
+                                if !sig.resume_requested.load(Ordering::Relaxed) => {
                                     self.update_job(&job.id, true, |j| {
                                         j.status = DownloadStatus::Paused;
                                         j.stage = Some("Paused".into());
@@ -3779,7 +3771,6 @@ impl DownloadManager {
                                         j.eta_sec = None;
                                     });
                                 }
-                            }
                             _ => {}
                         }
                         break;
@@ -3916,7 +3907,7 @@ impl DownloadManager {
                     let candidate_fb = fallback_from_job(&job, Some(actual_height));
                     if best_low_res
                         .as_ref()
-                        .map_or(true, |(best_h, _)| is_closer_quality_to_target(actual_height, *best_h, target))
+                        .is_none_or(|(best_h, _)| is_closer_quality_to_target(actual_height, *best_h, target))
                     {
                         best_low_res = Some((actual_height, candidate_fb));
                     }
@@ -5920,6 +5911,8 @@ fn wait_ffmpeg_child(
     Err(JobStop::Failed(stderr_buf.trim().to_string()))
 }
 
+// Internal worker: the arguments are the job's resolved inputs, passed straight through.
+#[allow(clippy::too_many_arguments)]
 fn remux_local_hls(
     ffmpeg: &Path,
     work_dir: &Path,
@@ -6164,11 +6157,14 @@ fn mux_subtitles_into_mkv(
     }
 }
 
+/// Each video stream as (stream index, height, bitrate), the audio stream index, and the duration in seconds.
+type DashProbe = (Vec<(usize, Option<u32>, u64)>, Option<usize>, Option<f64>);
+
 fn probe_dash_streams(
     ffprobe: &Path,
     url: &str,
     headers: &Hdrs,
-) -> Result<(Vec<(usize, Option<u32>, u64)>, Option<usize>, Option<f64>), String> {
+) -> Result<DashProbe, String> {
     let mut cmd = crate::background_command(ffprobe);
     build_ffmpeg_header_args(&mut cmd, headers);
     cmd.args([
@@ -6226,6 +6222,8 @@ fn probe_dash_streams(
     Ok((videos, audio_idx, duration_sec))
 }
 
+// Internal worker: the arguments are the job's resolved inputs, passed straight through.
+#[allow(clippy::too_many_arguments)]
 fn run_dash_ffmpeg(
     ffmpeg: &Path,
     url: &str,
@@ -7213,7 +7211,7 @@ fn prune_empty_vault_dirs(dir: &Path, root: &Path) {
 pub(crate) fn organize_vault_root(
     root: &Path,
     items: &mut Vec<DownloadedEntry>,
-    jobs: &mut Vec<DownloadJob>,
+    jobs: &mut [DownloadJob],
     ffprobe: Option<&Path>,
 ) -> (usize, usize) {
     let mut indexed_paths: HashSet<String> = items
@@ -7675,7 +7673,7 @@ seg2.m4s
         let ep2 = mk("ep2", None);
 
         // Removing ep1 deletes unreferenced poster_file, keeps shared_backdrop referenced by ep2.
-        remove_orphaned_artwork(&base, &[ep2.clone()], &ep1);
+        remove_orphaned_artwork(&base, std::slice::from_ref(&ep2), &ep1);
         assert!(!poster_file.exists());
         assert!(shared_backdrop.exists());
 
@@ -8027,14 +8025,16 @@ seg2.m4s
         ));
         std::fs::write(&part_path, b"partial-bytes").unwrap();
 
-        let mut g = ManagerState::default();
-        g.root = Some(base.clone());
-        g.jobs = vec![
-            j1,
-            mk_job("j_s1e2", "tmdb:tv:1", 1, 2, DownloadStatus::Queued),
-            mk_job("j_s2e1", "tmdb:tv:1", 2, 1, DownloadStatus::Downloading),
-            mk_job("j_done", "tmdb:tv:1", 1, 3, DownloadStatus::Completed),
-        ];
+        let mut g = ManagerState {
+            root: Some(base.clone()),
+            jobs: vec![
+                j1,
+                mk_job("j_s1e2", "tmdb:tv:1", 1, 2, DownloadStatus::Queued),
+                mk_job("j_s2e1", "tmdb:tv:1", 2, 1, DownloadStatus::Downloading),
+                mk_job("j_done", "tmdb:tv:1", 1, 3, DownloadStatus::Completed),
+            ],
+            ..Default::default()
+        };
         g.queue.push_back("j_s1e2".into());
 
         // Pause ONLY Season 1 -> pauses j_s1e1 & j_s1e2 while S2 stays Downloading
@@ -8117,12 +8117,14 @@ seg2.m4s
             media_snapshot: serde_json::json!({}),
         };
 
-        let mut g = ManagerState::default();
-        g.root = Some(base.clone());
-        g.items = vec![
-            mk_entry("dl_1", 1, &ep1, vec![sub1.to_string_lossy().into_owned()]),
-            mk_entry("dl_2", 2, &ep2, Vec::new()),
-        ];
+        let mut g = ManagerState {
+            root: Some(base.clone()),
+            items: vec![
+                mk_entry("dl_1", 1, &ep1, vec![sub1.to_string_lossy().into_owned()]),
+                mk_entry("dl_2", 2, &ep2, Vec::new()),
+            ],
+            ..Default::default()
+        };
 
         // Simulate user deleting ep2 and sub1 via File Explorer
         std::fs::remove_file(&ep2).unwrap();

@@ -28,7 +28,9 @@ const MAX_BUFFERED_BODY: usize = (RANGE_CHUNK * 4) as usize;
 
 /// Playlists fetched while verifying a capture, kept briefly so the player's first request is
 /// answered instantly (the slow part on a new host is the connection, which is now warm too).
-static PLAYLISTS: std::sync::Mutex<Option<HashMap<String, (std::time::Instant, String, Vec<u8>)>>> = std::sync::Mutex::new(None);
+/// key -> (stored at, content type, body)
+type PlaylistCache = HashMap<String, (std::time::Instant, String, Vec<u8>)>;
+static PLAYLISTS: std::sync::Mutex<Option<PlaylistCache>> = std::sync::Mutex::new(None);
 const PLAYLIST_TTL: Duration = Duration::from_secs(60);
 const EXP_BUFFER_MS: u64 = 5_000;
 
@@ -309,7 +311,7 @@ pub async fn verify_playlist(url: &str, h: &Hdrs) -> Option<u32> {
         }
         let top = text
             .match_indices("RESOLUTION=")
-            .filter_map(|(i, _)| text[i + 11..].split(|c: char| c == ',' || c == '\n' || c == '\r').next())
+            .filter_map(|(i, _)| text[i + 11..].split([',', '\n', '\r']).next())
             .filter_map(|r| {
                 let mut parts = r.split(['x', 'X']);
                 let w = parts.next().and_then(|s| s.trim().parse::<u32>().ok());
@@ -628,10 +630,12 @@ fn rewrite_mpd(text: &str, manifest_url: &str, h: &Hdrs, base: &str) -> String {
         // Closing scope tags: pop matching hierarchy level.
         for scope_tag in ["Period", "AdaptationSet", "Representation"] {
             if let Some(after) = tag_str.strip_prefix("</").and_then(|s| s.strip_prefix(scope_tag)) {
-                if after.trim_end_matches('>').trim().is_empty() && tag_str.ends_with('>') {
-                    if stack.len() > 1 && stack.last().map(|s| s.tag) == Some(scope_tag) {
-                        stack.pop();
-                    }
+                if after.trim_end_matches('>').trim().is_empty()
+                    && tag_str.ends_with('>')
+                    && stack.len() > 1
+                    && stack.last().map(|s| s.tag) == Some(scope_tag)
+                {
+                    stack.pop();
                 }
             }
         }

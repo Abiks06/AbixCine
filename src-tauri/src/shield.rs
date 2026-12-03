@@ -462,11 +462,10 @@ pub(crate) fn is_app_navigation(uri: &str) -> bool {
     match u.scheme() {
         "tauri" => true,
         "about" => matches!(u.as_str(), "about:blank" | "about:srcdoc"),
-        "http" | "https" => match u.host_str() {
-            Some("tauri.localhost") => true,
-            Some("localhost") | Some("127.0.0.1") => cfg!(debug_assertions),
-            _ => false,
-        },
+        "http" | "https" => {
+            matches!(u.host_str(), Some("tauri.localhost"))
+                || (cfg!(debug_assertions) && matches!(u.host_str(), Some("localhost") | Some("127.0.0.1")))
+        }
         _ => false,
     }
 }
@@ -1697,14 +1696,14 @@ pub fn close_all_sniff_windows(app: &AppHandle) {
 
 async fn acquire_permit_or_cancel<'a>(
     semaphore: &'a tokio::sync::Semaphore,
-    mut cancel_rx: Option<&mut tokio::sync::watch::Receiver<bool>>,
+    cancel_rx: Option<&mut tokio::sync::watch::Receiver<bool>>,
 ) -> Result<Option<tokio::sync::SemaphorePermit<'a>>, String> {
     if let Some(rx) = cancel_rx.as_deref() {
         if *rx.borrow() {
             return Ok(None);
         }
     }
-    match cancel_rx.as_deref_mut() {
+    match cancel_rx {
         Some(rx) => {
             tokio::select! {
                 p = semaphore.acquire() => Ok(Some(p.map_err(|e| e.to_string())?)),
