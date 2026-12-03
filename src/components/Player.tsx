@@ -5,6 +5,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { useSlidingIndicators } from "../lib/useSlidingIndicator";
 import { useModalFocusTrap } from "../lib/useModalFocusTrap";
 import { fmtTime } from "../lib/format";
+import { checkReachable, waitForReachable } from "../lib/connectivity";
+import { useOnlineStatus } from "../lib/online";
 import { ENHANCE_MODES, upscalerAvailable } from "../lib/enhance";
 import { useEnhance } from "./player/useEnhance";
 import { usePlayerShortcuts } from "./player/shortcuts";
@@ -158,6 +160,8 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   const [recovering, setRecovering] = useState(false);
   /** Every server failed: what went wrong, shown with the ways out. */
   const [fatal, setFatal] = useState<{ why: string; server?: string } | null>(null);
+  /** The viewer's own connection dropped: the server is kept, and playback resumes when it's back. */
+  const [offline, setOffline] = useState(false);
   /** The video reached its end (Up next stays up then, with autoplay off). */
   const [ended, setEnded] = useState(false);
   const [preparingLocal, setPreparingLocal] = useState(false);
@@ -285,7 +289,40 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   const clearStall = useCallback(() => clearTimeout(stallTimer.current), []);
   const reported = useRef(new Set<string>());
 
+  /** Back online: replay the same stream from where it stopped (a fresh attach, same server). */
+  const resumeAfterReconnect = useCallback(() => {
+    if (!mountedRef.current) return;
+    verifyCtlRef.current?.abort();
+    verifyCtlRef.current = null;
+    ++verifyGenRef.current;
+    clearStall();
+    activeSessionRef.current += 1;
+    started.current = false;
+    setOffline(false);
+    setHasStarted(false);
+    setFatal(null);
+    setRecovering(false);
+    setWaiting(true);
+    setRetrySeq((n) => n + 1);
+    flash(`Back online · resuming${resumeAt.current > 5 ? ` at ${fmtTime(resumeAt.current)}` : ""}`);
+  }, [clearStall]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** Wait for the connection without touching the server list, then pick up at the same spot. */
+  const holdForConnection = useCallback(
+    (ctl: AbortController, gen: number) => {
+      setRecovering(false);
+      setWaiting(false);
+      setOffline(true);
+      void waitForReachable(ctl.signal).then((back) => {
+        if (!back || !mountedRef.current || ctl.signal.aborted || gen !== verifyGenRef.current) return;
+        resumeAfterReconnect();
+      });
+    },
+    [resumeAfterReconnect],
+  );
+
   // The current stream died: tell the session, and play whatever it hands back at the same spot.
+  // Unless the viewer's own connection is what died: then nothing is blamed, and nothing is switched.
   const failover = useCallback((why: string, forSession?: number) => {
     if (!mountedRef.current) return;
     if (forSession != null && forSession !== activeSessionRef.current) return;
@@ -300,9 +337,6 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     setLiveStreamId(null);
 
     const deadId = activeIdRef.current;
-    reported.current.delete(deadId);
-    session.report(deadId, false, { error: why || "won't play" });
-
     verifyCtlRef.current?.abort();
     refreshCtlRef.current?.abort();
     refreshCtlRef.current = null;
@@ -311,30 +345,55 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     const ctl = new AbortController();
     verifyCtlRef.current = ctl;
     const gen = ++verifyGenRef.current;
+    const stale = () => !mountedRef.current || ctl.signal.aborted || gen !== verifyGenRef.current;
     setWaiting(true);
     setRecovering(true);
     setFatal(null);
     const deadName = curRef.current?.providerName;
-    const backupReady = session.getSnapshot().candidates.some((c) => candKey(c) !== deadId && c.probe?.ok && c.kind !== "embed");
-    if (!backupReady) flash(`Checking backup servers (${why})…`);
-    // A rejected search counts as "nothing found": it must not leave the spinner up for good.
-    void session.failover(deadId, ctl.signal).catch(() => null).then((next) => {
-      if (!mountedRef.current || ctl.signal.aborted || gen !== verifyGenRef.current) return;
-      if (verifyCtlRef.current === ctl) verifyCtlRef.current = null;
-      setRecovering(false);
-      if (next) {
-        const nextId = candKey(next);
-        activeIdRef.current = nextId;
-        setActiveId(nextId);
-        flash(`Switched to ${next.providerName} (${why})`);
+
+    void checkReachable().then((reachable) => {
+      if (stale()) return;
+      if (!reachable) {
+        holdForConnection(ctl, gen);
         return;
       }
-      // Nothing else would play: say so on screen with the ways out, instead of a toast that
-      // fades and leaves a black screen behind it.
-      setWaiting(false);
-      setFatal({ why, server: deadName });
+      reported.current.delete(deadId);
+      session.report(deadId, false, { error: why || "won't play" });
+      const backupReady = session.getSnapshot().candidates.some((c) => candKey(c) !== deadId && c.probe?.ok && c.kind !== "embed");
+      if (!backupReady) flash(`Checking backup servers (${why})…`);
+      // A rejected search counts as "nothing found": it must not leave the spinner up for good.
+      void session.failover(deadId, ctl.signal).catch(() => null).then((next) => {
+        if (stale()) return;
+        if (verifyCtlRef.current === ctl) verifyCtlRef.current = null;
+        setRecovering(false);
+        if (next) {
+          const nextId = candKey(next);
+          activeIdRef.current = nextId;
+          setActiveId(nextId);
+          flash(`Switched to ${next.providerName} (${why})`);
+          return;
+        }
+        // Nothing else would play: say so on screen with the ways out, instead of a toast that
+        // fades and leaves a black screen behind it.
+        setWaiting(false);
+        setFatal({ why, server: deadName });
+      });
     });
-  }, [clearStall, session]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [clearStall, session, holdForConnection]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The OS reports the network gone or back. Playback carries on from the buffer meanwhile; if it
+  // is already starved, hand over now instead of after the stall watchdog's 15 s.
+  const online = useOnlineStatus();
+  const wasOnline = useRef(online);
+  useEffect(() => {
+    if (wasOnline.current === online) return;
+    wasOnline.current = online;
+    if (online) return;
+    const v = video.current;
+    const starved = !!v && started.current && !v.paused && v.readyState < 3;
+    if (starved) failover("connection lost", activeSessionRef.current);
+    else if (started.current) flash("You're offline · playing what's already buffered");
+  }, [online, failover]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // First frame from a source is the proof it plays: the session marks it ready and learns from it.
   const onPlaying = useCallback(() => {
@@ -821,6 +880,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     setWaiting(true);
     setLiveStreamId(null);
     setFatal(null);
+    setOffline(false);
     setRecovering(false);
 
     if (nextId === activeIdRef.current) {
@@ -1112,7 +1172,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   const openSheet = (s: Sheet) => setSheet((x) => (x === s ? null : s));
 
   const preparing = preparingLocal || preparingTorrent;
-  const spinner = showsSpinner({ waiting, failed: !!fatal, isEmbed, hasStarted, playing, preparing });
+  const spinner = showsSpinner({ waiting, failed: !!fatal || offline, isEmbed, hasStarted, playing, preparing });
   const paused = !isEmbed && !playing && !spinner;
   const hasOtherServer = Boolean(pickNextServer(candidates, activeKey));
   const stage = loadingStage({
@@ -1578,6 +1638,39 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
                   <Icon name="info" size={15} /> Title details
                 </button>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {offline && !fatal && (
+        // The connection dropped, not the server. Nothing was marked failed; this resumes by itself.
+        <div className="perr" onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
+          <div className="perr-card offline" role="status" aria-live="polite">
+            <span className="perr-ic" aria-hidden><Icon name="offline" size={22} /></span>
+            <strong className="perr-t">You're offline</strong>
+            <p className="perr-d">
+              {cur?.providerName ? `${cur.providerName} wasn't the problem, so it's still your server. ` : ""}
+              Playback picks up{resumeAt.current > 5 ? ` at ${fmtTime(resumeAt.current)}` : ""} as soon as the connection is back.
+            </p>
+            <span className="perr-wait"><span className="perr-pulse" aria-hidden />Waiting for the network…</span>
+            <div className="perr-acts">
+              <button
+                type="button"
+                className="btn play sm"
+                autoFocus
+                onClick={() => {
+                  void checkReachable({ fresh: true }).then((ok) => {
+                    if (ok) resumeAfterReconnect();
+                    else flash("Still offline");
+                  });
+                }}
+              >
+                <Icon name="refresh" size={15} /> Try now
+              </button>
+              <button type="button" className="btn glass sm" onClick={() => setSheet("servers")}>
+                <Icon name="layers" size={15} /> All servers
+              </button>
             </div>
           </div>
         </div>

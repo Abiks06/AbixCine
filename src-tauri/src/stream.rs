@@ -737,6 +737,32 @@ fn cors(b: tauri::http::response::Builder) -> tauri::http::response::Builder {
 }
 
 /// Content types a browser would render or execute. The proxy forwards bytes for a media
+/// A network error as text for the webview, without the request URL.
+///
+/// `reqwest::Error`'s own text ends in `for url (...)`, and those URLs carry Jellyfin API keys and
+/// signed CDN tokens. The text reaches the player's error card, server notes and (through the
+/// renderer's unhandled-rejection hook) startup.log on disk, so it names the host and what went
+/// wrong, never the full address.
+pub(crate) fn net_error_text(e: reqwest::Error) -> String {
+    let what = if e.is_timeout() {
+        "timed out"
+    } else if e.is_connect() {
+        "could not connect"
+    } else if e.is_redirect() {
+        "too many redirects"
+    } else if e.is_body() || e.is_decode() {
+        "connection dropped mid-response"
+    } else {
+        "network error"
+    };
+    let host = e.url().and_then(|u| u.host_str()).map(str::to_owned);
+    let detail = e.without_url().to_string();
+    match host {
+        Some(h) => format!("{what} ({h}): {detail}"),
+        None => format!("{what}: {detail}"),
+    }
+}
+
 /// player; served as one of these, an upstream page would run with the proxy's origin.
 fn is_active_document_type(ct: &str) -> bool {
     let base = ct.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
@@ -1148,7 +1174,7 @@ pub(crate) async fn handle_with(req: Request<Vec<u8>>, base: &str, streaming: bo
                 }
                 b.body(Vec::new()).unwrap()
             }
-            Err(e) => fail(StatusCode::BAD_GATEWAY, &e.to_string()),
+            Err(e) => fail(StatusCode::BAD_GATEWAY, &net_error_text(e)),
         }.into();
     }
     if req.method() != tauri::http::Method::GET {
@@ -1188,7 +1214,7 @@ pub(crate) async fn handle_with(req: Request<Vec<u8>>, base: &str, streaming: bo
                     tokio::time::sleep(Duration::from_millis(300)).await;
                     continue;
                 }
-                return fail(StatusCode::BAD_GATEWAY, &e.to_string()).into();
+                return fail(StatusCode::BAD_GATEWAY, &net_error_text(e)).into();
             }
         }
     }
@@ -1258,7 +1284,7 @@ pub(crate) async fn handle_with(req: Request<Vec<u8>>, base: &str, streaming: bo
         let mut window = RangeWindow::new(start, max_len as usize);
         while let Some(chunk) = match res.chunk().await {
             Ok(c) => c,
-            Err(e) => return fail(StatusCode::BAD_GATEWAY, &e.to_string()).into(),
+            Err(e) => return fail(StatusCode::BAD_GATEWAY, &net_error_text(e)).into(),
         } {
             if window.push_chunk(&chunk) {
                 break;
@@ -1300,7 +1326,7 @@ pub(crate) async fn handle_with(req: Request<Vec<u8>>, base: &str, streaming: bo
                         eof = true;
                         break;
                     }
-                    Err(e) => return fail(StatusCode::BAD_GATEWAY, &e.to_string()).into(),
+                    Err(e) => return fail(StatusCode::BAD_GATEWAY, &net_error_text(e)).into(),
                 }
             }
             // Image-disguised TS segments are small and need up to 64 KiB scanned: buffered path.
@@ -1334,7 +1360,7 @@ pub(crate) async fn handle_with(req: Request<Vec<u8>>, base: &str, streaming: bo
                     buf.extend_from_slice(&c);
                 }
                 Ok(None) => eof = true,
-                Err(e) => return fail(StatusCode::BAD_GATEWAY, &e.to_string()).into(),
+                Err(e) => return fail(StatusCode::BAD_GATEWAY, &net_error_text(e)).into(),
             }
         }
         drop(res);
@@ -1690,7 +1716,7 @@ pub async fn http_fetch(
 ) -> Result<FetchResult, String> {
     validate_http_url(&url)?;
     let rb = build_http_request(&url, headers, method, body.map(String::into_bytes))?;
-    let mut res = rb.send().await.map_err(|e| e.to_string())?;
+    let mut res = rb.send().await.map_err(net_error_text)?;
     let status = res.status().as_u16();
     let url = res.url().to_string();
     if res.content_length().is_some_and(|n| n as usize > MAX_FETCH_BYTES) {
@@ -1699,7 +1725,7 @@ pub async fn http_fetch(
     // Read in chunks against the cap: a server that lies about (or omits) its length can't make
     // us buffer an unbounded body.
     let mut buf: Vec<u8> = Vec::new();
-    while let Some(chunk) = res.chunk().await.map_err(|e| e.to_string())? {
+    while let Some(chunk) = res.chunk().await.map_err(net_error_text)? {
         if buf.len() + chunk.len() > MAX_FETCH_BYTES {
             return Err(format!("Response body exceeds {} MiB limit", MAX_FETCH_BYTES / (1024 * 1024)));
         }
@@ -1726,7 +1752,7 @@ pub async fn http_fetch_bytes(
         None => body.map(String::into_bytes),
     };
     let rb = build_http_request(parsed.as_str(), headers, method, raw_body)?;
-    let mut res = rb.send().await.map_err(|e| e.to_string())?;
+    let mut res = rb.send().await.map_err(net_error_text)?;
     validate_http_url(res.url().as_str())?;
     if let Some(len) = res.content_length() {
         if len > MAX_FETCH_BYTES as u64 {
@@ -1741,7 +1767,7 @@ pub async fn http_fetch_bytes(
         .map(|n| n.min(MAX_FETCH_BYTES))
         .unwrap_or(0);
     let mut buf = Vec::with_capacity(initial_cap);
-    while let Some(chunk) = res.chunk().await.map_err(|e| e.to_string())? {
+    while let Some(chunk) = res.chunk().await.map_err(net_error_text)? {
         if buf.len().saturating_add(chunk.len()) > MAX_FETCH_BYTES {
             return Err(format!("Response body exceeds {} MiB limit", MAX_FETCH_BYTES / (1024 * 1024)));
         }
@@ -1752,6 +1778,23 @@ pub async fn http_fetch_bytes(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn network_errors_name_the_host_but_never_the_url() {
+        // Nothing listens on port 9 of the loopback: a connect error carrying a secret-laden URL.
+        let err = tauri::async_runtime::block_on(async {
+            super::client()
+                .get("http://127.0.0.1:9/Videos/1/master.m3u8?api_key=SECRET123&token=sig456")
+                .send()
+                .await
+                .unwrap_err()
+        });
+        assert!(err.to_string().contains("SECRET123"), "precondition: reqwest's own text has the URL");
+        let text = super::net_error_text(err);
+        assert!(!text.contains("SECRET123") && !text.contains("sig456") && !text.contains("master.m3u8"), "{text}");
+        assert!(text.contains("127.0.0.1"), "{text}");
+        assert!(text.starts_with("could not connect"), "{text}");
+    }
+
     use super::*;
 
     /// PERF-07: in streaming mode a ranged media request is passed through unbuffered (the

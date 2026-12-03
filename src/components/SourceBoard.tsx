@@ -1,6 +1,7 @@
 import { isTauri } from "@tauri-apps/api/core";
 import type { KeyboardEvent } from "react";
 import { isDownloadableCandidate } from "../lib/downloadRank";
+import { isKnownOffline } from "../lib/connectivity";
 import {
   findDownloadedEntries,
   findDownloadJob,
@@ -70,7 +71,9 @@ export function suspectNote(c: StreamCandidate) {
 }
 
 /** Why a provider that returned nothing is listed as unavailable, in words. */
-function laneNote(lane: Lane) {
+function laneNote(lane: Lane, offline = isKnownOffline()) {
+  // Every lookup fails when the viewer's connection is down: say that, not that the server is.
+  if (offline) return "You're offline";
   if (lane.status === "timeout") return "Didn't answer in time";
   const e = lane.error ?? "";
   if (/circuit open|cooling down/i.test(e)) return "Resting after recent errors";

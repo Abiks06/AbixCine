@@ -222,12 +222,67 @@ pub fn reset_safe_mode() {
 /// Renderer-side errors worth keeping (uncaught errors before/after first render).
 #[tauri::command]
 pub fn log_frontend_error(message: String) {
-    log(format!("frontend {}", message.chars().take(4000).collect::<String>()));
+    let clipped: String = message.chars().take(4000).collect();
+    log(format!("frontend {}", redact_secrets(&clipped)));
+}
+
+/// Query parameters whose values are credentials or signed grants (case-insensitive).
+const SECRET_KEYS: &[&str] = &[
+    "api_key", "apikey", "access_token", "token", "auth", "key", "sig", "signature",
+    "x-emby-token", "x-mediabrowser-token", "password", "pass", "secret",
+];
+
+/// Mask credential-looking `name=value` pairs in text bound for the log file. startup.log is
+/// what a user attaches to a bug report, so an error that quoted a Jellyfin or CDN URL must not
+/// carry its key along.
+pub fn redact_secrets(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        // A parameter name starts after `?`, `&` or `;` (also the start of the text after one of those).
+        if matches!(bytes[i], b'?' | b'&' | b';') {
+            out.push(bytes[i] as char);
+            i += 1;
+            let name_start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'_' | b'-' | b'.')) {
+                i += 1;
+            }
+            let name = &text[name_start..i];
+            out.push_str(name);
+            if i < bytes.len() && bytes[i] == b'=' && SECRET_KEYS.iter().any(|k| k.eq_ignore_ascii_case(name)) {
+                out.push_str("=REDACTED");
+                i += 1;
+                while i < bytes.len() && !matches!(bytes[i], b'&' | b';' | b'#' | b'"' | b'\'' | b')' | b' ' | b'\n' | b'\r' | b'\t') {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        // Copy one whole UTF-8 character.
+        let ch = text[i..].chars().next().unwrap_or('\u{fffd}');
+        out.push(ch);
+        i += ch.len_utf8().max(1);
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn log_redaction_masks_credentials_and_keeps_the_rest() {
+        let raw = "fetch failed: error sending request for url (http://nas:8096/Videos/9/stream?static=true&api_key=abc123&Container=mkv) — retry";
+        let out = redact_secrets(raw);
+        assert!(!out.contains("abc123"), "{out}");
+        assert!(out.contains("api_key=REDACTED&Container=mkv)"), "{out}");
+        assert!(out.contains("static=true") && out.ends_with("— retry"), "{out}");
+        assert_eq!(redact_secrets("cdn.example/a.m3u8?Token=x.y-z#t=3"), "cdn.example/a.m3u8?Token=REDACTED#t=3");
+        assert_eq!(redact_secrets("no secrets here: ?q=naruto&page=2"), "no secrets here: ?q=naruto&page=2");
+        assert_eq!(redact_secrets("ünïcode ok ?sig=✓✓&n=1"), "ünïcode ok ?sig=REDACTED&n=1");
+        assert_eq!(redact_secrets("dangling ?api_key"), "dangling ?api_key");
+    }
 
     fn temp_dir(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("abx-diag-{tag}-{}", std::process::id()));

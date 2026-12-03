@@ -222,6 +222,13 @@
 .perr-d { margin: 0; color: var(--fg2); font-size: 13.5px; line-height: 1.5; }
 .perr-why { max-width: 100%; font: 500 10.5px var(--f-mono); color: var(--fg3); padding: 3px 8px; border-radius: var(--r-xs); background: rgb(0 0 0 / 0.4); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .perr-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+/* Offline hold: not an error, so it reads calm (neutral icon, a slow pulse) rather than warning-yellow. */
+.perr-card.offline .perr-ic { color: var(--fg2); background: color-mix(in oklab, var(--fg2) 10%, transparent); border-color: color-mix(in oklab, var(--fg2) 22%, transparent); }
+.perr-wait { display: inline-flex; align-items: center; gap: 8px; font: 500 12px var(--f-mono); color: var(--fg3); }
+.perr-pulse { width: 7px; height: 7px; border-radius: 50%; background: var(--fg3); animation: perr-pulse 1.6s var(--ease-ios, ease-in-out) infinite; }
+@keyframes perr-pulse { 0%, 100% { opacity: 0.35; transform: scale(0.8); } 50% { opacity: 1; transform: scale(1); } }
+@media (prefers-reduced-motion: reduce) { .perr-pulse { animation: none; } }
+:root.reduce-motion .perr-pulse { animation: none; }
 
 /* top hover wake */
 .ptop-hover-zone { position: absolute; top: 0; left: 0; right: 0; height: 96px; z-index: 2; }

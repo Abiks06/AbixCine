@@ -1,3 +1,4 @@
+import { isKnownOffline, noteReachable } from "../lib/connectivity";
 import type { PlaybackRequest } from "../lib/types";
 import { isUrlTokenExpired, unwrapProxyUrl } from "./native";
 import type { StreamCandidate } from "./types";
@@ -219,6 +220,9 @@ export function circuitRemainingMs(providerId: string): number {
 export function recordProbe(c: StreamCandidate) {
   if (c.providerId === "manual") return;
   const ok = !!c.probe?.ok;
+  if (ok) noteReachable();
+  // With the viewer's own connection down, every server fails: that is not evidence against any of them.
+  else if (isKnownOffline()) return;
   bump(c.providerId, ok, c.probe?.latencyMs);
   if (!ok) {
     let changed = false;
@@ -238,7 +242,10 @@ export function recordProbe(c: StreamCandidate) {
 }
 
 /** A provider lookup threw or timed out. */
-export const recordLookupFailure = (providerId: string, elapsedMs?: number) => bump(providerId, false, elapsedMs);
+export const recordLookupFailure = (providerId: string, elapsedMs?: number) => {
+  if (isKnownOffline()) return;
+  bump(providerId, false, elapsedMs);
+};
 
 /** How long a successful lookup took, so its timeout is based on searches, not on stream probes. */
 export function recordLookup(providerId: string, ms: number) {
@@ -269,6 +276,9 @@ export function isStaleStreamUrl(url: string, savedAt?: number): boolean {
 /** Playback outcome: the strongest signal, so it counts double. */
 export function recordPlayback(req: PlaybackRequest, c: StreamCandidate, ok: boolean, opts: { manual?: boolean } = {}) {
   if (c.providerId === "manual") return;
+  if (ok) noteReachable();
+  // A stream that died because the viewer went offline keeps its record, its URL and the show's pick.
+  else if (isKnownOffline()) return;
   const existing = getHealth(c.providerId);
   const probeLat =
     c.probe?.latencyMs != null && Number.isFinite(c.probe.latencyMs) && c.probe.latencyMs >= 0
