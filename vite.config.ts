@@ -21,9 +21,30 @@ function dropLegacyJassub(): Plugin {
   };
 }
 
+/**
+ * Vite's chunk-size warning, minus the one chunk that can't be split: anime4k-webgpu ships as a
+ * single prebuilt webpack bundle (3.4 MB of WGSL with the CNN weights inlined), loads only when
+ * the upscaler is switched on, and is read from local disk. Every other chunk still warns past 1 MB.
+ */
+const CHUNK_WARN_KB = 1000;
+const UNSPLITTABLE = /^assets\/anime4k-/;
+function chunkSizeGuard(): Plugin {
+  return {
+    name: "abx-chunk-size-guard",
+    apply: "build",
+    generateBundle(_opts, bundle) {
+      for (const [file, out] of Object.entries(bundle)) {
+        if (out.type !== "chunk" || UNSPLITTABLE.test(file)) continue;
+        const kb = Buffer.byteLength(out.code) / 1000;
+        if (kb > CHUNK_WARN_KB) this.warn(`${file} is ${kb.toFixed(0)} kB, over the ${CHUNK_WARN_KB} kB budget: split it or load it on demand.`);
+      }
+    },
+  };
+}
+
 // Tauri expects a fixed port in dev and no screen clearing so Rust errors stay visible.
 export default defineConfig({
-  plugins: [react(), dropLegacyJassub()],
+  plugins: [react(), dropLegacyJassub(), chunkSizeGuard()],
   clearScreen: false,
   // Never watch the Rust side: cargo locks files in target/ and the watcher would crash.
   server: { port: 1420, strictPort: true, watch: { ignored: ["**/src-tauri/**", "**/server/**"] } },
@@ -53,7 +74,7 @@ export default defineConfig({
         },
       },
     },
-    // The player engines and the upscaler are big by nature and load only on demand.
-    chunkSizeWarningLimit: 1000,
+    // Vite's own warning is off past the upscaler's size; chunkSizeGuard() enforces 1 MB on the rest.
+    chunkSizeWarningLimit: 4000,
   },
 });

@@ -26,12 +26,13 @@ import { toggleList, useSaved } from "../lib/watchlist";
 import { Art } from "./Art";
 import { AudioToggle } from "./AudioToggle";
 import { kindLabel, seedState } from "./Card";
-import { DownloadMenu } from "./DownloadMenu";
 import { Icon } from "./Icon";
 import { TitleArt } from "./TitleArt";
 import { TrailerModal } from "./TrailerModal";
 
 const LazySmartSource = lazy(() => import("./SmartSource").then((m) => ({ default: m.SmartSource })));
+// Downloads pull in the whole source layer; the drawer loads it when it first opens, not at startup.
+const LazyDownloadMenu = lazy(() => import("./DownloadMenu").then((m) => ({ default: m.DownloadMenu })));
 
 const CLOSE_MS = 180;
 
@@ -253,12 +254,14 @@ function DrawerBody({ media, closing }: { media: Media; closing: boolean }) {
                   </button>
                 )}
                 {req && (
-                  <DownloadMenu
-                    req={req}
-                    detail={d}
-                    size="sm"
-                    what={film ? "this film" : `S${startS ?? 1} E${startE ?? 1}`}
-                  />
+                  <Suspense fallback={null}>
+                    <LazyDownloadMenu
+                      req={req}
+                      detail={d}
+                      size="sm"
+                      what={film ? "this film" : `S${startS ?? 1} E${startE ?? 1}`}
+                    />
+                  </Suspense>
                 )}
                 <button type="button" className="btn glass sm" onClick={openMonograph}>
                   Details <Icon name="arrowR" size={14} />

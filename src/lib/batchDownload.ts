@@ -1,6 +1,5 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { useSyncExternalStore } from "react";
-import { acquireSession } from "../sources/session";
 import type { StreamCandidate } from "../sources/types";
 import { isUnairedEpisode, resolvePlaybackRequest } from "./catalog";
 import { bestKnownQuality, candidateMeetsTargetQuality, formatResolution, rankDownloadOptions } from "./downloadRank";
@@ -244,7 +243,11 @@ function resolveBestDownloadServer(
   preferredFormat?: DownloadFormat,
   qualityPolicy?: DownloadQualityPolicy,
 ): Promise<ResolveServerOutcome> {
-  return new Promise((resolve) => {
+  // Taken at call time, so a cancel while the source layer loads still counts as a cancel.
+  const resolveGen = drainGen;
+  // The source layer (extractors, Stremio, debrid) loads with the first download, not at startup:
+  // this file is reached from Home and the title bar.
+  return import("../sources/session").then(({ acquireSession }) => new Promise<ResolveServerOutcome>((resolve) => {
     const settings = getSettings();
     const targetQ = preferredQuality ?? getDownloadQuality(settings);
     const targetFmt = normalizeDownloadFormat(preferredFormat ?? settings.downloadFormat);
@@ -257,7 +260,6 @@ function resolveBestDownloadServer(
     }
 
     const stickyProvider = seasonStickyProviders.get(seasonKey);
-    const resolveGen = drainGen;
     const session = acquireSession(req);
     session.retain();
     session.start(6);
@@ -382,7 +384,7 @@ function resolveBestDownloadServer(
     hardTimer = setTimeout(() => finish(0), RESOLVE_TIMEOUT_MS);
     const unsub = session.subscribe(check);
     check();
-  });
+  }));
 }
 
 function taskMatchesScope(
