@@ -724,6 +724,8 @@ button.chip:active:not(:disabled) { transform: scale(0.97); }
 /* ---------- artwork & smart framing ---------- */
 .art { position: relative; overflow: hidden; background: oklch(0.18 0.03 var(--h, 250)); }
 :root[data-mode="light"] .art { background: var(--s1); }
+.art.has-c { background: color-mix(in oklab, var(--art-c) 42%, #0b0b10); }
+:root[data-mode="light"] .art.has-c { background: color-mix(in oklab, var(--art-c) 24%, var(--s1)); }
 .art-stage { background: var(--s0); }
 .art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity var(--slow) var(--ease), transform var(--amb) var(--ease-out); }
 .art img.in { opacity: 1; }

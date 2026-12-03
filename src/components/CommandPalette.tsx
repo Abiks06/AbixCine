@@ -68,6 +68,7 @@ function CommandPaletteInner({ open, onClose }: { open: boolean; onClose: () => 
   const [q, setQ] = useState("");
   const [results, setResults] = useState<Media[]>([]);
   const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
   const [sel, setSel] = useState(0);
   const input = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -110,6 +111,7 @@ function CommandPaletteInner({ open, onClose }: { open: boolean; onClose: () => 
 
   useEffect(() => {
     const term = q.trim();
+    setFailed(false);
     if (term.length < 2) {
       setBusy(false);
       return setResults([]);
@@ -133,6 +135,7 @@ function CommandPaletteInner({ open, onClose }: { open: boolean; onClose: () => 
           .catch(() => {
             if (!live) return;
             setResults([]);
+            setFailed(true);
             setBusy(false);
           }),
       180,
@@ -372,7 +375,13 @@ function CommandPaletteInner({ open, onClose }: { open: boolean; onClose: () => 
               );
             })}
             {searching && Array.from({ length: 3 }, (_, i) => <div key={i} className="pal-item pal-skel"><span className="pal-thumb" /><span className="sk-line" /></div>)}
-            {items.length === 0 && !busy && <div className="pal-empty">Nothing matches “{q}”. Check the spelling, or try the original title.</div>}
+            {items.length === 0 && !busy && (
+              <div className="pal-empty">
+                {failed
+                  ? "Couldn't reach the catalogs. Check your connection, then type again."
+                  : <>Nothing matches “{q}”. Check the spelling, or try the original title.</>}
+              </div>
+            )}
           </div>
           <aside className="pal-preview" aria-label="Preview">
             {cur?.media ? <Preview key={cur.media.key} m={cur.media} /> : (

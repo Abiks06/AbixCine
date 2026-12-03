@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../lib/account";
 import { getTrackingState, useAiringMap, useNowMinute } from "../lib/airing";
@@ -18,6 +19,16 @@ const LENSES: { id: HomeLens; label: string }[] = [
 ];
 
 const STARTER_MOODS = ["Sci-Fi", "Thriller", "Action", "Drama", "Fantasy", "Comedy", "Mystery", "Romance", "Horror"] as const;
+
+/** Set once the genre picker has been put away, so it stays a pill on later visits. */
+const SEEDS_CLOSED_KEY = "abx.home.seedsClosed.v1";
+function seedsClosed(): boolean {
+  try {
+    return localStorage.getItem(SEEDS_CLOSED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
 
 function greetingForHour(h: number): string {
   if (h >= 5 && h < 12) return "Good morning";
@@ -59,6 +70,17 @@ export function HomeWelcome({
   const airingMap = useAiringMap();
   const nowMs = useNowMinute();
   const seeds = useTasteSeeds();
+  // The picker is for a first visit. Once genres are chosen (or it's waved off) it folds into a
+  // pill in the row below the greeting instead of sitting above the programme every time.
+  const [pickerOpen, setPickerOpen] = useState(() => seeds.length === 0 && !seedsClosed());
+  const closePicker = () => {
+    setPickerOpen(false);
+    try {
+      localStorage.setItem(SEEDS_CLOSED_KEY, "1");
+    } catch {
+      /* storage unavailable: it simply opens again next visit */
+    }
+  };
 
   const firstName = user?.name?.trim().split(/\s+/)[0];
   const greeting = greetingForHour(new Date(nowMs).getHours());
@@ -73,6 +95,8 @@ export function HomeWelcome({
     else if (st.kind === "caught-up") caughtUpCount += 1;
     else if (p.position > 15 || p.upNext) inProgressCount += 1;
   }
+
+  const coldStart = !allProgress.length && !watchlist.length;
 
   return (
     <section className="home-welcome pad" aria-label="Your screening room">
@@ -142,6 +166,11 @@ export function HomeWelcome({
                 <Icon name="clock" size={12} /> Activity
               </Link>
             )}
+            {coldStart && !pickerOpen && (
+              <button type="button" className="hw-pill" aria-expanded={false} onClick={() => setPickerOpen(true)}>
+                <Icon name="sliders" size={12} /> {seeds.length ? "Edit taste" : "Personalize Home"}
+              </button>
+            )}
           </div>
         </div>
 
@@ -160,7 +189,7 @@ export function HomeWelcome({
         </div>
       </div>
 
-      {!allProgress.length && !watchlist.length && (
+      {coldStart && pickerOpen && (
         <div className="hw-seeds" aria-label="Shape your initial recommendations">
           <span className="hw-seeds-lbl">Pick genres you love to personalize Home:</span>
           <div className="hw-seeds-list">
@@ -180,6 +209,9 @@ export function HomeWelcome({
               );
             })}
           </div>
+          <button type="button" className="btn glass sm hw-seeds-done" onClick={closePicker}>
+            {seeds.length ? "Done" : "Not now"}
+          </button>
         </div>
       )}
     </section>

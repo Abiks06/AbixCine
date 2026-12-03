@@ -73,8 +73,21 @@ export function peekSearch(term: string): Media[] | undefined {
 }
 
 /** Both catalogs for one piece of text, ranked against the query the viewer actually typed. */
+/** Every catalog that was asked failed, or the ones that answered found nothing while another failed. */
+export class SearchUnavailableError extends Error {
+  constructor() {
+    super("The catalogs couldn't be reached");
+    this.name = "SearchUnavailableError";
+  }
+}
+
 async function fetchBoth(text: string, term: string): Promise<Media[]> {
-  const [a, b] = await Promise.all([searchTmdb(text).catch(() => [] as Media[]), searchAnime(text).catch(() => [] as Media[])]);
+  const [ra, rb] = await Promise.allSettled([searchTmdb(text), searchAnime(text)]);
+  const a = ra.status === "fulfilled" ? ra.value : [];
+  const b = rb.status === "fulfilled" ? rb.value : [];
+  // An empty answer only means "nothing by that name" if every catalog really answered. A rate
+  // limit or a dropped connection used to show up as "No results" for titles that exist.
+  if (!a.length && !b.length && (ra.status === "rejected" || rb.status === "rejected")) throw new SearchUnavailableError();
   const aniTitles = new Set(b.flatMap((m) => [normTitle(m.title), m.originalTitle ? normTitle(m.originalTitle) : ""]).filter(Boolean));
   // AniList films by title -> years, so a TMDB anime film (kind "movie") collapses into its AniList
   // twin while a same-titled live-action film from another year survives.

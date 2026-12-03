@@ -12,6 +12,19 @@ const SIZES: Record<"poster" | "backdrop", Record<ArtSize, string>> = {
   backdrop: { xs: "w300", sm: "w780", md: "w1280", lg: "w1280" },
 };
 
+/**
+ * AniList covers come in three widths, picked by a path segment: large = 460px (the API's
+ * "extraLarge"), medium = 230px, small = 100px. The catalog stores the 460px one; a card or a
+ * list thumbnail asking for that pulled ~3x the bytes it can show (measured: 913 KB vs 282 KB
+ * for five covers, one PNG alone 389 KB).
+ */
+const ANILIST_COVER = /^(https:\/\/s\d+\.anilist\.co\/file\/anilistcdn\/media\/(?:anime|manga)\/cover\/)(?:large|medium|small)(\/.+)$/;
+export function anilistCover(url: string | undefined, width: "large" | "medium" | "small") {
+  const m = url?.match(ANILIST_COVER);
+  return m ? `${m[1]}${width}${m[2]}` : url;
+}
+const HEX = /^#[0-9a-f]{6}$/i;
+
 /** Ask TMDB for an image close to the size it's drawn at, instead of 4K for a 300px card. */
 export function sized(url: string | undefined, size: string) {
   const m = url?.match(TMDB);
@@ -28,7 +41,7 @@ export const Art = memo(function Art({
   eager = false,
   className = "",
 }: {
-  media: Pick<Media, "key" | "title" | "poster" | "backdrop" | "hue">;
+  media: Pick<Media, "key" | "title" | "poster" | "backdrop" | "hue"> & { color?: string };
   variant?: "poster" | "backdrop";
   /** Explicit rendition. Left out, `hd` picks the stage size and everything else gets a card size. */
   size?: ArtSize;
@@ -47,7 +60,10 @@ export const Art = memo(function Art({
 
   const raw = variant === "poster" || usingPosterFallback ? media.poster : media.backdrop ?? media.poster;
   const kind = variant === "poster" || usingPosterFallback || !media.backdrop ? "poster" : "backdrop";
-  const src = sized(raw, SIZES[kind][effectiveSize]);
+  const isAniList = kind === "poster" && ANILIST_COVER.test(raw ?? "");
+  const src = isAniList
+    ? anilistCover(raw, effectiveSize === "xs" ? "small" : "medium")
+    : sized(raw, SIZES[kind][effectiveSize]);
   const isTmdb = TMDB.test(raw ?? "");
 
   let srcSet: string | undefined;
@@ -63,6 +79,10 @@ export const Art = memo(function Art({
       srcSet = `${sized(raw, "w342")} 342w, ${sized(raw, "w500")} 500w, ${sized(raw, "w780")} 780w`;
       sizesAttr = effectiveSize === "lg" ? "(max-width: 1100px) 220px, 320px" : "(max-width: 900px) 160px, 220px";
     }
+  } else if (isAniList && (effectiveSize === "md" || effectiveSize === "lg")) {
+    // 230px covers a card on a 1x screen; HiDPI screens take the 460px one.
+    srcSet = `${anilistCover(raw, "medium")} 230w, ${anilistCover(raw, "large")} 460w`;
+    sizesAttr = effectiveSize === "lg" ? "(max-width: 1100px) 220px, 320px" : "(max-width: 900px) 160px, 220px";
   }
 
   const [loadedSrc, setLoadedSrc] = useState<string | undefined>();
@@ -73,6 +93,9 @@ export const Art = memo(function Art({
   const loaded = loadedSrc === src;
   const failed = failedSrc === src;
   const hue = media.hue ?? hash(media.key) % 360;
+  // While the image loads, the frame takes the artwork's own dominant colour when the catalog
+  // gives one, so the picture fades in over its colour rather than an unrelated tint.
+  const tint = media.color && HEX.test(media.color) ? media.color : undefined;
 
   const needsPortraitFrame =
     variant === "backdrop" &&
@@ -119,7 +142,10 @@ export const Art = memo(function Art({
   const posterFg = media.poster ? (sized(media.poster, "w500") ?? media.poster) : undefined;
 
   return (
-    <div className={`art art-${variant} ${stageClass} ${className}`} style={{ ["--h" as string]: hue }}>
+    <div
+      className={`art art-${variant} ${stageClass} ${tint ? "has-c" : ""} ${className}`}
+      style={{ ["--h" as string]: hue, ...(tint ? { ["--art-c" as string]: tint } : {}) }}
+    >
       {src && !failed ? (
         <>
           {fitMode === "portrait-in-wide" && (

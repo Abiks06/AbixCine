@@ -227,78 +227,74 @@ export function baseTitle(t: string) {
 export async function searchAnime(q: string): Promise<Media[]> {
   const cleanQ = q.trim().toLowerCase();
   if (!cleanQ) return [];
-  try {
-    return await cached(`anilist:search:v2:${cleanQ}`, 30 * 60_000, async () => {
-      const d = await gql<{ Page?: { media?: AnilistMediaItem[] } }>(
-        `query($q:String){ Page(perPage:25){ media(type:ANIME,search:$q,isAdult:false,sort:SEARCH_MATCH){ ${FIELDS} nextAiringEpisode { episode } relations { edges { relationType node { id format } } } } } }`,
-        { q: q.trim() },
-      );
-      const list: AnilistMediaItem[] = d.Page?.media ?? [];
-      const parent = new Map<number, number>(list.map((m) => [m.id, m.id]));
-      const find = (x: number): number => {
-        const p = parent.get(x);
-        if (p == null || p === x) return x;
-        const root = find(p);
-        parent.set(x, root);
-        return root;
-      };
-      const union = (a: number, b: number) => parent.set(find(a), find(b));
-      const byBase = new Map<string, number>();
-      for (const m of list) {
-        if (!m.format || !MAINLINE_SEARCH_FORMATS.has(m.format)) continue;
-        for (const e of m.relations?.edges ?? []) {
-          if (e.node && parent.has(e.node.id) && (e.relationType === "SEQUEL" || e.relationType === "PREQUEL") && e.node.format && MAINLINE_SEARCH_FORMATS.has(e.node.format)) {
-            union(m.id, e.node.id);
-          }
+  return cached(`anilist:search:v2:${cleanQ}`, 30 * 60_000, async () => {
+    const d = await gql<{ Page?: { media?: AnilistMediaItem[] } }>(
+      `query($q:String){ Page(perPage:25){ media(type:ANIME,search:$q,isAdult:false,sort:SEARCH_MATCH){ ${FIELDS} nextAiringEpisode { episode } relations { edges { relationType node { id format } } } } } }`,
+      { q: q.trim() },
+    );
+    const list: AnilistMediaItem[] = d.Page?.media ?? [];
+    const parent = new Map<number, number>(list.map((m) => [m.id, m.id]));
+    const find = (x: number): number => {
+      const p = parent.get(x);
+      if (p == null || p === x) return x;
+      const root = find(p);
+      parent.set(x, root);
+      return root;
+    };
+    const union = (a: number, b: number) => parent.set(find(a), find(b));
+    const byBase = new Map<string, number>();
+    for (const m of list) {
+      if (!m.format || !MAINLINE_SEARCH_FORMATS.has(m.format)) continue;
+      for (const e of m.relations?.edges ?? []) {
+        if (e.node && parent.has(e.node.id) && (e.relationType === "SEQUEL" || e.relationType === "PREQUEL") && e.node.format && MAINLINE_SEARCH_FORMATS.has(e.node.format)) {
+          union(m.id, e.node.id);
         }
-        const base = baseTitle(m.title?.english || m.title?.romaji || "");
-        if (!base) continue;
-        const existingBase = byBase.get(base);
-        if (existingBase != null) union(m.id, existingBase);
-        else byBase.set(base, m.id);
       }
-      const order = (m: AnilistMediaItem) => (m.startDate?.year ?? m.seasonYear ?? 9999) * 12 + (m.startDate?.month ?? 0);
-      const groups = new Map<number, AnilistMediaItem[]>();
-      for (const m of list) {
-        const root = m.format && MAINLINE_SEARCH_FORMATS.has(m.format) ? find(m.id) : m.id;
-        groups.set(root, [...(groups.get(root) ?? []), m]);
-      }
-      const seen = new Set<number>();
-      const out: Media[] = [];
-      for (const m of list) {
-        const root = m.format && MAINLINE_SEARCH_FORMATS.has(m.format) ? find(m.id) : m.id;
-        if (seen.has(root)) continue;
-        seen.add(root);
-        const members = groups.get(root) ?? [m];
-        const airedMembers = members.filter((x) => resolveAnilistEpisodeCount(x) > 0);
-        const pool = airedMembers.length > 0 ? airedMembers : members;
-        const first = [...pool].sort((x, y) => order(x) - order(y))[0];
-        const reconciled = reconcileAnimeSeasons(members);
-        // Propagate active airing sequel status & nextAiring onto the folded franchise card.
-        const airingMember = [...members]
-          .filter((x) => x.nextAiringEpisode && typeof x.nextAiringEpisode.airingAt === "number")
-          .sort((a, b) => (a.nextAiringEpisode!.airingAt) - (b.nextAiringEpisode!.airingAt))[0];
-        const releasingMember = members.find((x) => x.status === "RELEASING") ?? airingMember;
-        const firstMedia = toMedia(first);
-        out.push({
-          ...firstMedia,
-          ...(releasingMember ? { status: releasingMember.status ?? "RELEASING" } : {}),
-          ...(airingMember?.nextAiringEpisode
-            ? {
-                nextAiring: {
-                  episode: airingMember.nextAiringEpisode.episode,
-                  at: airingMember.nextAiringEpisode.airingAt * 1000,
-                },
-              }
-            : {}),
-          seasonCount: reconciled.seasons.length > 1 ? reconciled.seasons.length : undefined,
-        });
-      }
-      return out;
-    });
-  } catch {
-    return [];
-  }
+      const base = baseTitle(m.title?.english || m.title?.romaji || "");
+      if (!base) continue;
+      const existingBase = byBase.get(base);
+      if (existingBase != null) union(m.id, existingBase);
+      else byBase.set(base, m.id);
+    }
+    const order = (m: AnilistMediaItem) => (m.startDate?.year ?? m.seasonYear ?? 9999) * 12 + (m.startDate?.month ?? 0);
+    const groups = new Map<number, AnilistMediaItem[]>();
+    for (const m of list) {
+      const root = m.format && MAINLINE_SEARCH_FORMATS.has(m.format) ? find(m.id) : m.id;
+      groups.set(root, [...(groups.get(root) ?? []), m]);
+    }
+    const seen = new Set<number>();
+    const out: Media[] = [];
+    for (const m of list) {
+      const root = m.format && MAINLINE_SEARCH_FORMATS.has(m.format) ? find(m.id) : m.id;
+      if (seen.has(root)) continue;
+      seen.add(root);
+      const members = groups.get(root) ?? [m];
+      const airedMembers = members.filter((x) => resolveAnilistEpisodeCount(x) > 0);
+      const pool = airedMembers.length > 0 ? airedMembers : members;
+      const first = [...pool].sort((x, y) => order(x) - order(y))[0];
+      const reconciled = reconcileAnimeSeasons(members);
+      // Propagate active airing sequel status & nextAiring onto the folded franchise card.
+      const airingMember = [...members]
+        .filter((x) => x.nextAiringEpisode && typeof x.nextAiringEpisode.airingAt === "number")
+        .sort((a, b) => (a.nextAiringEpisode!.airingAt) - (b.nextAiringEpisode!.airingAt))[0];
+      const releasingMember = members.find((x) => x.status === "RELEASING") ?? airingMember;
+      const firstMedia = toMedia(first);
+      out.push({
+        ...firstMedia,
+        ...(releasingMember ? { status: releasingMember.status ?? "RELEASING" } : {}),
+        ...(airingMember?.nextAiringEpisode
+          ? {
+              nextAiring: {
+                episode: airingMember.nextAiringEpisode.episode,
+                at: airingMember.nextAiringEpisode.airingAt * 1000,
+              },
+            }
+          : {}),
+        seasonCount: reconciled.seasons.length > 1 ? reconciled.seasons.length : undefined,
+      });
+    }
+    return out;
+  });
 }
 
 export interface AnimeSeason {

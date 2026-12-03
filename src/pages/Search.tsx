@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { encodeKey } from "../lib/catalog";
+import { encodeKey, isUnreleasedMedia } from "../lib/catalog";
+import { burst } from "../lib/burst";
+import { playHref } from "../lib/play";
+import { toggleList, useSaved } from "../lib/watchlist";
 import { peekSearch, searchAll } from "../lib/search";
 import { clearHistory, forgetQuery, rememberQuery, rememberTitle, useSearchHistory } from "../lib/history";
 import type { Media } from "../lib/types";
@@ -17,6 +20,41 @@ const TABS = [
 ] as const;
 type Tab = (typeof TABS)[number]["id"];
 
+/** Play and save for the top result, beside its link (buttons can't sit inside an anchor). */
+function TopHitActions({ media, onOpen }: { media: Media; onOpen: () => void }) {
+  const nav = useNavigate();
+  const saved = useSaved(media.key);
+  return (
+    <div className="th-acts">
+      {!isUnreleasedMedia(media) && (
+        <button
+          type="button"
+          className="btn play sm"
+          onClick={() => {
+            onOpen();
+            nav(playHref(media), { viewTransition: true, state: { from: "app" } });
+          }}
+        >
+          <Icon name="play" size={14} /> Play
+        </button>
+      )}
+      <button
+        type="button"
+        className={`btn glass sm icon ${saved ? "on" : ""}`}
+        aria-pressed={saved}
+        aria-label={saved ? "Remove from My List" : "Add to My List"}
+        title={saved ? "In My List" : "Add to My List"}
+        onClick={(e) => {
+          if (!saved) burst(e.currentTarget);
+          toggleList(media);
+        }}
+      >
+        <Icon name={saved ? "check" : "plus"} size={15} />
+      </button>
+    </div>
+  );
+}
+
 export function Search() {
   const [params, setParams] = useSearchParams();
   // setSearchParams gets a new identity on every navigation. The search effect below must not
@@ -29,6 +67,8 @@ export function Search() {
   const [tab, setTab] = useState<Tab>("all");
   const [results, setResults] = useState<Media[] | null>(() => (urlQ ? peekSearch(urlQ) ?? null : null));
   const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const input = useRef<HTMLInputElement>(null);
   const history = useSearchHistory();
   const nav = useNavigate();
@@ -46,6 +86,7 @@ export function Search() {
   useEffect(() => {
     const term = q.trim();
     writeParams.current(term ? { q: term } : {}, { replace: true });
+    setFailed(false);
     if (term.length < 2) {
       setBusy(false);
       return setResults(null);
@@ -65,7 +106,10 @@ export function Search() {
         // Settled on a query that found something: remember it.
         if (r.length) rememberQuery(term);
       } catch {
-        if (live) setResults([]);
+        if (live) {
+          setResults([]);
+          setFailed(true);
+        }
       } finally {
         if (live) setBusy(false);
       }
@@ -74,7 +118,7 @@ export function Search() {
       live = false;
       clearTimeout(t);
     };
-  }, [q]);
+  }, [q, attempt]);
 
   const count = (t: Tab) => (t === "all" ? results?.length ?? 0 : results?.filter((m) => m.kind === t).length ?? 0);
   // A filter with nothing in it for this query falls back to All.
@@ -162,6 +206,17 @@ export function Search() {
             </div>
           </div>
         )
+      ) : shown.length === 0 && failed ? (
+        busy ? null : (
+          <div className="empty">
+            <span className="empty-ic"><Icon name="offline" size={26} /></span>
+            <h3>Couldn't search right now</h3>
+            <p>The catalogs didn't answer, so this isn't a "no results". Check your connection, then try again.</p>
+            <button type="button" className="btn play sm" onClick={() => setAttempt((n) => n + 1)}>
+              <Icon name="refresh" size={15} /> Try again
+            </button>
+          </div>
+        )
       ) : shown.length === 0 ? (
         busy ? null : (
           <div className="empty">
@@ -173,7 +228,8 @@ export function Search() {
       ) : (
         <div className={`results ${busy ? "stale" : ""}`}>
           {top?.backdrop && (
-            <Link className="top-hit" to={`/title/${encodeKey(top.key)}`} state={seedState(top)} viewTransition onClick={(e) => (tagForMorph(e), opened(top))} key={top.key}>
+            <div className="top-hit-box" key={top.key}>
+            <Link className="top-hit" to={`/title/${encodeKey(top.key)}`} state={seedState(top)} viewTransition onClick={(e) => (tagForMorph(e), opened(top))}>
               <div className="art-wrap"><Art media={top} variant="backdrop" eager /></div>
               <div className="th-shade" />
               <div className="th-copy">
@@ -187,8 +243,10 @@ export function Search() {
                 </span>
                 {top.overview && <p>{top.overview}</p>}
               </div>
-              <span className="th-go"><Icon name="arrowR" size={18} /></span>
+              <span className="th-go" aria-hidden><Icon name="arrowR" size={18} /></span>
             </Link>
+            <TopHitActions media={top} onOpen={() => opened(top)} />
+            </div>
           )}
           <div className="grid" key={`${active}`}>
             {rest.map((m, i) => (
