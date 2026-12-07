@@ -17,7 +17,7 @@
 //!
 //! The frontend health-checks the gateway and keeps using `abxs:` when it isn't reachable.
 
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use http_body_util::{combinators::BoxBody, BodyExt, Full, StreamBody};
 use hyper::body::{Frame, Incoming};
 use hyper::service::service_fn;
@@ -143,21 +143,26 @@ fn with_allowed_origin<T>(mut res: Response<T>, origin: Option<&str>) -> Respons
     if let Some(o) = origin.filter(|o| stream::is_allowed_app_origin(o)) {
         if let Ok(val) = tauri::http::HeaderValue::from_str(o) {
             res.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, val);
+            res.headers_mut().insert(header::VARY, tauri::http::HeaderValue::from_static("Origin"));
+            res.headers_mut().insert(
+                tauri::http::HeaderName::from_static("cross-origin-resource-policy"),
+                tauri::http::HeaderValue::from_static("cross-origin"),
+            );
         }
     }
     res
 }
 
 async fn route(req: Request<Incoming>) -> Result<Response<Body>, Infallible> {
+    let origin = req.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok()).map(str::to_string);
     let Some(gw) = GATEWAY.get() else {
-        return Ok(plain(StatusCode::SERVICE_UNAVAILABLE, "gateway not ready"));
+        return Ok(with_allowed_origin(plain(StatusCode::SERVICE_UNAVAILABLE, "gateway not ready"), origin.as_deref()));
     };
     let host = req.headers().get(header::HOST).and_then(|v| v.to_str().ok());
-    let origin = req.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok()).map(str::to_string);
     let pq = req.uri().path_and_query().map(|p| p.as_str()).unwrap_or("/");
     let rest = match authorize(pq, host, origin.as_deref(), gw) {
         Ok(r) => r.to_string(),
-        Err(code) => return Ok(plain(code, "forbidden")),
+        Err(code) => return Ok(with_allowed_origin(plain(code, "forbidden"), origin.as_deref())),
     };
 
     if rest == "/ping" {
@@ -197,7 +202,7 @@ async fn route(req: Request<Incoming>) -> Result<Response<Body>, Infallible> {
         return Ok(serve_local_hls_asset(&rest, range_hdr.as_deref(), is_head, origin.as_deref()).await);
     }
     if !rest.starts_with("/p?") {
-        return Ok(plain(StatusCode::NOT_FOUND, "not found"));
+        return Ok(with_allowed_origin(plain(StatusCode::NOT_FOUND, "not found"), origin.as_deref()));
     }
 
     // Same request shape the abxs: handler sees: method, Range header, proxy query.
@@ -206,7 +211,7 @@ async fn route(req: Request<Incoming>) -> Result<Response<Body>, Infallible> {
         b = b.header(header::RANGE, r.clone());
     }
     let Ok(inner) = b.body(Vec::new()) else {
-        return Ok(plain(StatusCode::BAD_REQUEST, "bad request"));
+        return Ok(with_allowed_origin(plain(StatusCode::BAD_REQUEST, "bad request"), origin.as_deref()));
     };
     drop(req);
 
@@ -219,13 +224,17 @@ async fn route(req: Request<Incoming>) -> Result<Response<Body>, Infallible> {
                 match res.chunk().await {
                     Ok(Some(c)) => Some((Ok(Frame::data(c)), Some(res))),
                     Ok(None) => None,
-                    Err(e) => Some((Err(std::io::Error::other(e)), None)),
+                    Err(e) => {
+                        let msg = stream::net_error_text(e);
+                        crate::diagnostics::log(format!("gateway upstream body error: {msg}"));
+                        Some((Err(std::io::Error::other(msg)), None))
+                    }
                 }
             });
             let body = StreamBody::new(futures_util::stream::iter(first).chain(tail));
             match head.body(BodyExt::boxed(body)) {
                 Ok(r) => with_allowed_origin(r, origin.as_deref()),
-                Err(_) => plain(StatusCode::BAD_GATEWAY, "bad upstream headers"),
+                Err(_) => with_allowed_origin(plain(StatusCode::BAD_GATEWAY, "bad upstream headers"), origin.as_deref()),
             }
         }
     })
@@ -238,9 +247,9 @@ fn full(r: Response<Vec<u8>>) -> Response<Body> {
 
 use futures_util::StreamExt as _;
 use std::path::{Path, PathBuf};
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio::io::AsyncSeekExt;
 
-const LOCAL_CHUNK_BYTES: usize = 256 * 1024;
+const LOCAL_CHUNK_BYTES: usize = 512 * 1024;
 
 fn local_mime_type(path: &Path) -> &'static str {
     match path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
@@ -362,57 +371,39 @@ async fn serve_local_hls_asset(
         return with_allowed_origin(plain(StatusCode::NOT_FOUND, "cache not ready"), origin);
     };
     let target = cache_root.join(dir).join(file);
-    let target_check = target.clone();
-    let canonical = match tokio::task::spawn_blocking(move || crate::ensure_in_library_roots(&target_check)).await {
-        Ok(Ok(p)) => p,
-        _ => return with_allowed_origin(plain(StatusCode::NOT_FOUND, "not found"), origin),
-    };
+    if !target.starts_with(cache_root.as_ref()) {
+        return with_allowed_origin(plain(StatusCode::FORBIDDEN, "forbidden path"), origin);
+    }
 
-    // EVENT playlists are updated in place by FFmpeg on Windows: retry briefly if caught mid-write.
+    // FFmpeg renames playlist.m3u8 atomically via temp_file; retry once after 15 ms on brief NTFS rename lock.
     if file.ends_with(".m3u8") {
-        let mut last_bytes: Option<Vec<u8>> = None;
-        for attempt in 0..8 {
-            if let Ok(bytes) = tokio::fs::read(&canonical).await {
-                if bytes.starts_with(b"#EXTM3U") {
-                    let res = Response::builder()
-                        .status(StatusCode::OK)
-                        .header(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")
-                        .header(header::CONTENT_LENGTH, bytes.len().to_string())
-                        .header(header::CACHE_CONTROL, "no-store")
-                        .body(
-                            Full::new(if is_head { Bytes::new() } else { Bytes::from(bytes) })
-                                .map_err(|e| match e {})
-                                .boxed(),
-                        )
-                        .unwrap();
-                    return with_allowed_origin(res, origin);
-                }
-                if !bytes.is_empty() {
-                    last_bytes = Some(bytes);
-                }
+        let read_res = match tokio::fs::read(&target).await {
+            Ok(b) => Ok(b),
+            Err(_) => {
+                tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+                tokio::fs::read(&target).await
             }
-            if attempt < 7 {
-                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        };
+        if let Ok(bytes) = read_res {
+            if bytes.starts_with(b"#EXTM3U") {
+                let res = Response::builder()
+                    .status(StatusCode::OK)
+                    .header(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")
+                    .header(header::CONTENT_LENGTH, bytes.len().to_string())
+                    .header(header::CACHE_CONTROL, "no-store")
+                    .body(
+                        Full::new(if is_head { Bytes::new() } else { Bytes::from(bytes) })
+                            .map_err(|e| match e {})
+                            .boxed(),
+                    )
+                    .unwrap();
+                return with_allowed_origin(res, origin);
             }
-        }
-        if let Some(bytes) = last_bytes {
-            let res = Response::builder()
-                .status(StatusCode::OK)
-                .header(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")
-                .header(header::CONTENT_LENGTH, bytes.len().to_string())
-                .header(header::CACHE_CONTROL, "no-store")
-                .body(
-                    Full::new(if is_head { Bytes::new() } else { Bytes::from(bytes) })
-                        .map_err(|e| match e {})
-                        .boxed(),
-                )
-                .unwrap();
-            return with_allowed_origin(res, origin);
         }
         return with_allowed_origin(plain(StatusCode::NOT_FOUND, "playlist not ready"), origin);
     }
 
-    serve_local_canonical_file(canonical, range_hdr, is_head, origin, "public, max-age=3600").await
+    serve_local_canonical_file(target, range_hdr, is_head, origin, "public, max-age=3600").await
 }
 
 async fn serve_local_canonical_file(
@@ -470,20 +461,32 @@ async fn serve_local_canonical_file(
         return with_allowed_origin(plain(StatusCode::INTERNAL_SERVER_ERROR, "seek failed"), origin);
     }
 
-    let body_stream = futures_util::stream::unfold((file, len), |(mut f, remaining)| async move {
-        if remaining == 0 {
-            return None;
-        }
-        let want = (remaining as usize).min(LOCAL_CHUNK_BYTES);
-        let mut buf = vec![0u8; want];
-        match f.read(&mut buf).await {
-            Ok(0) => None,
-            Ok(n) => {
-                buf.truncate(n);
-                Some((Ok::<_, std::io::Error>(Frame::data(Bytes::from(buf))), (f, remaining - n as u64)))
+    let mut f = file.into_std().await;
+    let (tx, rx) = tokio::sync::mpsc::channel::<std::io::Result<Bytes>>(4);
+    tokio::task::spawn_blocking(move || {
+        use std::io::{ErrorKind, Read};
+        let mut remaining = len;
+        while remaining > 0 {
+            let mut buf = BytesMut::zeroed((remaining as usize).min(LOCAL_CHUNK_BYTES));
+            match f.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    buf.truncate(n);
+                    remaining -= n as u64;
+                    if tx.blocking_send(Ok(buf.freeze())).is_err() {
+                        break;
+                    }
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    let _ = tx.blocking_send(Err(e));
+                    break;
+                }
             }
-            Err(e) => Some((Err(e), (f, 0))),
         }
+    });
+    let body_stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|r| (r.map(Frame::data), rx))
     });
     match builder.body(BodyExt::boxed(StreamBody::new(body_stream))) {
         Ok(res) => with_allowed_origin(res, origin),

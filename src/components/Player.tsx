@@ -128,6 +128,8 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   const [dur, setDur] = useState(0);
   /** Full media duration known from ffprobe for live-growing local HLS transmuxes. */
   const knownDurationRef = useRef(0);
+  const mediaOffsetRef = useRef(0);
+  const [mediaOffsetSec, setMediaOffsetSec] = useState(0);
   const setBuffered = playhead.setBuffered;
   // Never start nearly silent: a saved volume under 15% (or an unreadable one) resets to 100%,
   // preventing accidental trackpad wheel drains from keeping every future launch quiet.
@@ -275,12 +277,11 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   const position = () => {
     const v = video.current;
     if (curRef.current?.kind === "embed") return embedPos.current;
+    const off = mediaOffsetRef.current;
     const rawDur = v?.duration ?? 0;
-    const duration =
-      Number.isFinite(rawDur) && rawDur > 0
-        ? Math.max(rawDur, knownDurationRef.current)
-        : knownDurationRef.current;
-    return { time: v?.currentTime ?? 0, duration };
+    const mediaDur = Number.isFinite(rawDur) && rawDur > 0 ? off + rawDur : 0;
+    const duration = Math.max(mediaDur, knownDurationRef.current);
+    return { time: off + (v?.currentTime ?? 0), duration };
   };
   /** Save the playhead now (before switching source or audio) so the next stream resumes there. */
   const saveNow = () => {
@@ -297,6 +298,12 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   const stallTimer = useRef<number>();
   const clearStall = useCallback(() => clearTimeout(stallTimer.current), []);
   const reported = useRef(new Set<string>());
+  const localRetriesRef = useRef(0);
+  const forceLocalRemuxRef = useRef(false);
+  useEffect(() => {
+    localRetriesRef.current = 0;
+    forceLocalRemuxRef.current = false;
+  }, [cur?.localPath]);
 
   /** Back online: replay the same stream from where it stopped (a fresh attach, same server). */
   const resumeAfterReconnect = useCallback(() => {
@@ -373,6 +380,26 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     refreshCtlRef.current = null;
     setChecking(null);
 
+    if (curRef.current?.localPath) {
+      if (localRetriesRef.current < 2) {
+        localRetriesRef.current += 1;
+        if (localRetriesRef.current === 2) forceLocalRemuxRef.current = true;
+        const v = video.current;
+        if (v && v.currentTime > 1) resumeAt.current = mediaOffsetRef.current + v.currentTime;
+        activeSessionRef.current += 1;
+        setFatal(null);
+        setRecovering(true);
+        setWaiting(true);
+        setRetrySeq((n) => n + 1);
+        flash(localRetriesRef.current === 2 ? "Re-preparing this download…" : "Reloading this download…");
+        return;
+      }
+      setRecovering(false);
+      setWaiting(false);
+      setFatal({ why, server: curRef.current.providerName });
+      return;
+    }
+
     const ctl = new AbortController();
     verifyCtlRef.current = ctl;
     const gen = ++verifyGenRef.current;
@@ -420,6 +447,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     if (wasOnline.current === online) return;
     wasOnline.current = online;
     if (online) return;
+    if (curRef.current?.localPath) return;
     const v = video.current;
     const starved = !!v && started.current && !v.paused && v.readyState < 3;
     if (starved) failover("connection lost", activeSessionRef.current);
@@ -500,7 +528,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     toggleSub,
     trackData,
     cycleSub,
-  } = useSubtitles({ media, flash, cur, mountedRef, isEmbed, title, originalLanguage, video, hlsRef, curRef, playing, episodes, dashSubIdRef, audio, shakaRef, season, initPtsRef, episode, dashCollectorRef, activeKey });
+  } = useSubtitles({ media, flash, cur, mountedRef, isEmbed, title, originalLanguage, video, hlsRef, curRef, playing, episodes, dashSubIdRef, audio, shakaRef, season, initPtsRef, episode, dashCollectorRef, activeKey, mediaOffsetRef });
 
   // Scrub previews (player/useTrickplay.ts).
   const thumb = useTrickplay({ video, curRef, hoverStore, sourceUrl: cur?.url, retrySeq, isEmbed });
@@ -541,6 +569,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     evaluateCuesRef,
     failover,
     flash,
+    forceLocalRemuxRef,
     hlsRef,
     initPtsRef,
     keepPausedRef,
@@ -548,6 +577,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     localAudioModeRef,
     localAudioRef,
     manualAudio,
+    mediaOffsetRef,
     mountedRef,
     originalLanguage,
     patchTrackData,
@@ -573,6 +603,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     setLevel,
     setLevels,
     setLiveStreamId,
+    setMediaOffsetSec,
     setNativeSubs,
     setPlaying,
     setPreparingLocal,
@@ -686,7 +717,10 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
       if (curRef.current?.kind === "embed") {
         const p = embedPos.current;
         if (p.duration && p.time > 0) onProgress?.(p.time, p.duration);
-      } else if (v && v.duration && !v.paused) onProgress?.(v.currentTime, v.duration);
+      } else if (v && (v.duration || knownDurationRef.current) && !v.paused) {
+        const p = position();
+        if (p.duration) onProgress?.(p.time, p.duration);
+      }
     }, 5000);
     return () => clearInterval(t);
   }, [onProgress]);
@@ -700,15 +734,29 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   };
   const seekTo = (t: number) => {
     const v = video.current;
-    if (!v || curRef.current?.kind === "embed" || !v.duration) return;
-    v.currentTime = Math.max(0, Math.min(v.duration - 0.25, t));
+    if (!v || curRef.current?.kind === "embed") return;
+    const off = mediaOffsetRef.current;
+    const rawDur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
+    const maxDur = Math.max(off + rawDur, knownDurationRef.current);
+    if (!maxDur) return;
+    const clamped = Math.max(0, Math.min(maxDur - 0.25, t));
+    if (off > 0 && (clamped < off || (rawDur > 0 && clamped - off > rawDur + 10))) {
+      resumeAt.current = clamped;
+      activeSessionRef.current += 1;
+      setWaiting(true);
+      setTime(clamped);
+      setRetrySeq((n) => n + 1);
+      return;
+    }
+    const relMax = rawDur > 0 ? Math.max(0, rawDur - 0.25) : Math.max(0, maxDur - off - 0.25);
+    v.currentTime = Math.max(0, Math.min(relMax, clamped - off));
     // Move the playhead on screen now, not at the next timeupdate.
-    setTime(v.currentTime);
+    setTime(off + v.currentTime);
   };
   const seek = (d: number) => {
     const v = video.current;
-    if (!v || curRef.current?.kind === "embed" || !v.duration) return;
-    seekTo(v.currentTime + d);
+    if (!v || curRef.current?.kind === "embed" || (!v.duration && !knownDurationRef.current)) return;
+    seekTo(mediaOffsetRef.current + v.currentTime + d);
     setBump((b) => {
       const again = !!b && Math.sign(b.total) === Math.sign(d);
       return { total: again ? b!.total + d : d, n: (b?.n ?? 0) + 1, again };
@@ -1010,6 +1058,8 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     toggle,
     seek,
     seekTo,
+    getTime: () => position().time,
+    getDuration: () => position().duration,
     changeVol,
     toggleMute,
     changeSpeed,
@@ -1083,7 +1133,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     setDragging(false);
     hoverStore.set(null);
     const v = video.current;
-    if (v) setTime(v.currentTime);
+    if (v) setTime(mediaOffsetRef.current + v.currentTime);
   };
   const onScrubLeave = () => {
     if (!draggingRef.current) hoverStore.set(null);
@@ -1180,13 +1230,13 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   const skipActive = () => {
     const v = video.current;
     const target = inIntro ? sk?.intro?.[1] : inOutro ? sk?.outro?.[1] : undefined;
+    const maxDur = position().duration;
     if (!v || target == null) return;
     const clamped = Number.isFinite(target)
-      ? (v.duration ? Math.min(v.duration - 0.25, target) : target)
-      : (v.duration ? Math.max(0, v.duration - 0.25) : undefined);
+      ? (maxDur ? Math.min(maxDur - 0.25, target) : target)
+      : (maxDur ? Math.max(0, maxDur - 0.25) : undefined);
     if (clamped != null && Number.isFinite(clamped)) {
-      v.currentTime = clamped;
-      setTime(clamped);
+      seekTo(clamped);
       flash(inIntro ? "Skipped intro" : "Skipped credits");
     }
   };
@@ -1357,8 +1407,9 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
               }}
               onTimeUpdate={(e) => {
                 const v = e.currentTarget;
-                if (!draggingRef.current) setTime(v.currentTime);
-                setBuffered(bufferedAhead(v));
+                const off = mediaOffsetRef.current;
+                if (!draggingRef.current) setTime(off + v.currentTime);
+                setBuffered(off + bufferedAhead(v));
               }}
               onLoadedMetadata={(e) => {
                 const h = e.currentTarget.videoHeight || undefined;
@@ -1370,15 +1421,19 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
                 videoHeightRef.current = h;
                 setVideoHeight(h);
               }}
-              onProgress={(e) => setBuffered(bufferedAhead(e.currentTarget))}
+              onProgress={(e) => setBuffered(mediaOffsetRef.current + bufferedAhead(e.currentTarget))}
               onDurationChange={(e) => {
                 const raw = e.currentTarget.duration;
-                setDur(Number.isFinite(raw) && raw > 0 ? Math.max(raw, knownDurationRef.current) : knownDurationRef.current);
+                const off = mediaOffsetRef.current;
+                setDur(Number.isFinite(raw) && raw > 0 ? Math.max(off + raw, knownDurationRef.current) : knownDurationRef.current);
               }}
               onSeeking={() => setEnded(false)}
               onEnded={() => {
                 const v = video.current;
-                if (v) onProgress?.(v.duration, v.duration);
+                if (v) {
+                  const endPos = knownDurationRef.current || (mediaOffsetRef.current + v.duration);
+                  onProgress?.(endPos, endPos);
+                }
                 setEnded(true);
                 if (sleepTimerRef.current?.kind === "episode") {
                   setSleepTimer(null);
@@ -1436,7 +1491,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
               videoRef={video}
               assRaw={overlayAss?.raw}
               assFormat={overlayAss?.format}
-              offsetSec={offset}
+              offsetSec={offset - mediaOffsetSec}
               subEnabled={Boolean(primTrack)}
             />
           </>

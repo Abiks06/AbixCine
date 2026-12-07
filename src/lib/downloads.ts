@@ -539,11 +539,11 @@ async function attachProgressListener() {
     });
     if (typeof window !== "undefined" && !reconcileCleanup) {
       const onFocus = () => {
-        if (state.root) void refreshDownloads({ minIntervalMs: 1500 });
+        if (state.root) void refreshDownloads({ minIntervalMs: 30_000 });
       };
       const onVis = () => {
         if (typeof document !== "undefined" && document.visibilityState === "visible" && state.root) {
-          void refreshDownloads({ minIntervalMs: 1500 });
+          void refreshDownloads({ minIntervalMs: 30_000 });
         }
       };
       window.addEventListener("focus", onFocus);

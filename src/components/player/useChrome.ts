@@ -66,6 +66,17 @@ export function useIdleChrome(wrap: RefObject<HTMLElement>, playing: boolean) {
 }
 
 const SETTLE_MS = 450;
+const FS_TIMEOUT = "fs-timeout";
+
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  let t: number | undefined;
+  return Promise.race([
+    p,
+    new Promise<never>((_, r) => {
+      t = window.setTimeout(() => r(new Error(FS_TIMEOUT)), ms);
+    }),
+  ]).finally(() => window.clearTimeout(t));
+}
 
 /**
  * Shared last-known fullscreen state across `<Player>` remounts (e.g. Next Episode),
@@ -81,10 +92,13 @@ export function useFullscreen(wrap: RefObject<HTMLElement>, mountedRef: MutableR
   const [isFull, setIsFull] = useState(lastKnownFull);
   const isFullRef = useRef(lastKnownFull);
   const inFlightRef = useRef(false);
+  const inFlightSinceRef = useRef(0);
+  const fsGenRef = useRef(0);
   const pendingWantRef = useRef<boolean | null>(null);
   const settlingUntilRef = useRef(0);
   const settleTimerRef = useRef<number>();
   const win = useMemo(() => (isTauri() ? getCurrentWindow() : null), []);
+  const busy = () => inFlightRef.current && performance.now() - inFlightSinceRef.current < 3000;
 
   const commitFull = (next: boolean) => {
     lastKnownFull = next;
@@ -94,9 +108,9 @@ export function useFullscreen(wrap: RefObject<HTMLElement>, mountedRef: MutableR
 
   const readTauriFull = async (): Promise<boolean> => {
     try {
-      return await invoke<boolean>("get_window_fullscreen");
+      return await withTimeout(invoke<boolean>("get_window_fullscreen"), 1000);
     } catch {
-      return win ? await win.isFullscreen() : false;
+      return win ? await withTimeout(win.isFullscreen(), 1000).catch(() => isFullRef.current) : false;
     }
   };
 
@@ -112,19 +126,21 @@ export function useFullscreen(wrap: RefObject<HTMLElement>, mountedRef: MutableR
       if (win) {
         let actual = on;
         try {
-          actual = await invoke<boolean>("set_window_fullscreen", { fullscreen: on });
-        } catch {
-          await win.setFullscreen(on);
-          actual = await win.isFullscreen();
+          actual = await withTimeout(invoke<boolean>("set_window_fullscreen", { fullscreen: on }), 1500);
+        } catch (e) {
+          // Main thread is busy: don't queue a second Win32 call behind the stuck one.
+          if (e instanceof Error && e.message === FS_TIMEOUT) throw e;
+          await withTimeout(win.setFullscreen(on), 1500);
+          actual = await withTimeout(win.isFullscreen(), 1000);
         }
         if (!mountedRef.current) return;
         commitFull(actual || !!document.fullscreenElement);
         settlingUntilRef.current = performance.now() + SETTLE_MS;
         settleTimerRef.current = window.setTimeout(() => {
-          if (!mountedRef.current || inFlightRef.current) return;
+          if (!mountedRef.current || busy()) return;
           void readTauriFull()
             .then((f) => {
-              if (mountedRef.current && !inFlightRef.current) {
+              if (mountedRef.current && !busy()) {
                 commitFull(f || !!document.fullscreenElement);
               }
             })
@@ -140,7 +156,7 @@ export function useFullscreen(wrap: RefObject<HTMLElement>, mountedRef: MutableR
       if (win) {
         void readTauriFull()
           .then((f) => {
-            if (mountedRef.current && !inFlightRef.current) {
+            if (mountedRef.current && !busy()) {
               commitFull(f || !!document.fullscreenElement);
             }
           })
@@ -155,21 +171,23 @@ export function useFullscreen(wrap: RefObject<HTMLElement>, mountedRef: MutableR
   // overlap Win32 SetWindowPos / SetWindowPlacement calls on the main thread.
   const setFull = async (on: boolean) => {
     commitFull(on);
-    if (inFlightRef.current) {
+    if (busy()) {
       pendingWantRef.current = on;
       return;
     }
+    const gen = ++fsGenRef.current;
     inFlightRef.current = true;
     try {
       let target: boolean | null = on;
-      while (target !== null) {
+      while (target !== null && fsGenRef.current === gen) {
         const curTarget = target;
         pendingWantRef.current = null;
+        inFlightSinceRef.current = performance.now();
         await applyOne(curTarget);
         target = pendingWantRef.current;
       }
     } finally {
-      inFlightRef.current = false;
+      if (fsGenRef.current === gen) inFlightRef.current = false;
     }
   };
 
@@ -182,10 +200,10 @@ export function useFullscreen(wrap: RefObject<HTMLElement>, mountedRef: MutableR
       } else if (win) {
         // Defer briefly so WebView2's ContainsFullScreenElementChanged handler finishes syncing the window.
         window.setTimeout(() => {
-          if (!mountedRef.current || inFlightRef.current) return;
+          if (!mountedRef.current || busy()) return;
           void readTauriFull()
             .then((full) => {
-              if (mountedRef.current && !inFlightRef.current) commitFull(full);
+              if (mountedRef.current && !busy()) commitFull(full);
             })
             .catch(() => {});
         }, 60);
@@ -206,21 +224,21 @@ export function useFullscreen(wrap: RefObject<HTMLElement>, mountedRef: MutableR
     let offEvent: UnlistenFn | undefined;
     let resizeTimer: number | undefined;
     const sync = () => {
-      if (inFlightRef.current || performance.now() < settlingUntilRef.current) return;
+      if (busy() || performance.now() < settlingUntilRef.current) return;
       void readTauriFull()
         .then((f) => {
-          if (live && !inFlightRef.current && performance.now() >= settlingUntilRef.current) {
+          if (live && !busy() && performance.now() >= settlingUntilRef.current) {
             commitFull(f || !!document.fullscreenElement);
           }
         })
         .catch(() => {});
     };
     void readTauriFull()
-      .then((f) => live && !inFlightRef.current && commitFull(f || !!document.fullscreenElement))
+      .then((f) => live && !busy() && commitFull(f || !!document.fullscreenElement))
       .catch(() => {});
     // Direct notification from Rust on window fullscreen changes & WebView2 embed fullscreen events.
     void listen<boolean>("abx://fullscreen-changed", (e) => {
-      if (!live || inFlightRef.current) return;
+      if (!live || busy()) return;
       if (typeof e.payload === "boolean") {
         commitFull(e.payload || !!document.fullscreenElement);
       }

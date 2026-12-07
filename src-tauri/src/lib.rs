@@ -8,18 +8,130 @@ mod torrent;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use tauri::{Emitter, Manager};
 
 static LIBRARY_ROOTS: OnceLock<Mutex<Vec<PathBuf>>> = OnceLock::new();
 static DOWNLOADS_ROOT: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
-static LOCAL_MEDIA_CACHE_ROOT: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+static LOCAL_MEDIA_CACHE_ROOT: OnceLock<Arc<PathBuf>> = OnceLock::new();
 static MEDIA_PREPARE_LOCK: Mutex<()> = Mutex::new(());
 static ACTIVE_MEDIA_PIDS: OnceLock<Mutex<HashSet<u32>>> = OnceLock::new();
 static LOCAL_PREPARE_GEN: AtomicU64 = AtomicU64::new(0);
 static LOCAL_PREPARE_PID: OnceLock<Mutex<Option<(u64, u32)>>> = OnceLock::new();
+static PRUNE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+static ACTIVE_HLS_SESSION_DIR: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+type FfprobeCacheKey = (PathBuf, u64, u128);
+static FFPROBE_CACHE: OnceLock<Mutex<Vec<(FfprobeCacheKey, serde_json::Value)>>> = OnceLock::new();
+const FFPROBE_CACHE_MAX: usize = 32;
 const LOCAL_MEDIA_CACHE_CAP_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+
+fn ffprobe_cache_get_from(
+    entries: &mut Vec<(FfprobeCacheKey, serde_json::Value)>,
+    key: &FfprobeCacheKey,
+) -> Option<serde_json::Value> {
+    let idx = entries.iter().position(|(k, _)| k == key)?;
+    let entry = entries.remove(idx);
+    let val = entry.1.clone();
+    entries.push(entry);
+    Some(val)
+}
+
+fn ffprobe_cache_insert_into(
+    entries: &mut Vec<(FfprobeCacheKey, serde_json::Value)>,
+    key: FfprobeCacheKey,
+    val: serde_json::Value,
+    cap: usize,
+) {
+    if let Some(idx) = entries.iter().position(|(k, _)| k == &key) {
+        entries.remove(idx);
+    }
+    entries.push((key, val));
+    while entries.len() > cap {
+        entries.remove(0);
+    }
+}
+
+fn probe_local_media_cached(canonical: &Path, ffprobe: &Path) -> Result<serde_json::Value, String> {
+    let meta = std::fs::metadata(canonical).map_err(|e| e.to_string())?;
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|time| time.as_nanos())
+        .unwrap_or_default();
+    let key = (canonical.to_path_buf(), meta.len(), modified);
+    if let Ok(mut cache) = FFPROBE_CACHE.get_or_init(|| Mutex::new(Vec::new())).lock() {
+        if let Some(hit) = ffprobe_cache_get_from(&mut cache, &key) {
+            return Ok(hit);
+        }
+    }
+
+    let mut probe_cmd = background_command(ffprobe);
+    probe_cmd
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration:stream=index,codec_type,codec_name,channels:stream_tags=language,title:stream_disposition=attached_pic,default,forced,hearing_impaired",
+            "-of",
+            "json",
+        ])
+        .arg(canonical);
+    let probe = run_background_output(&mut probe_cmd)
+        .map_err(|e| format!("Could not inspect local media: {e}"))?;
+    if !probe.status.success() {
+        return Err(format!(
+            "Could not inspect local media: {}",
+            String::from_utf8_lossy(&probe.stderr)
+        ));
+    }
+    let parsed: serde_json::Value = serde_json::from_slice(&probe.stdout).map_err(|e| e.to_string())?;
+    if let Ok(mut cache) = FFPROBE_CACHE.get_or_init(|| Mutex::new(Vec::new())).lock() {
+        ffprobe_cache_insert_into(&mut cache, key, parsed.clone(), FFPROBE_CACHE_MAX);
+    }
+    Ok(parsed)
+}
+
+fn set_active_hls_session_dir(next: Option<PathBuf>) {
+    let prev = {
+        let mut slot = ACTIVE_HLS_SESSION_DIR
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let old = slot.take();
+        *slot = next.clone();
+        old
+    };
+    if let Some(dir) = prev {
+        if next.as_ref() != Some(&dir) {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
+fn cleanup_hls_session_dir() {
+    set_active_hls_session_dir(None);
+}
+
+fn spawn_prune_local_media_cache(cache_dir: PathBuf, preserve: Option<PathBuf>) {
+    if PRUNE_IN_FLIGHT
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    std::thread::spawn(move || {
+        struct ResetFlag;
+        impl Drop for ResetFlag {
+            fn drop(&mut self) {
+                PRUNE_IN_FLIGHT.store(false, Ordering::Release);
+            }
+        }
+        let _reset = ResetFlag;
+        prune_local_media_cache(&cache_dir, LOCAL_MEDIA_CACHE_CAP_BYTES, preserve.as_deref());
+    });
+}
 
 fn active_media_pids() -> &'static Mutex<HashSet<u32>> {
     ACTIVE_MEDIA_PIDS.get_or_init(|| Mutex::new(HashSet::new()))
@@ -63,6 +175,10 @@ fn cancel_local_prepare() {
     if let Some(pid) = pid_opt {
         terminate_pid(pid);
     }
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        cleanup_hls_session_dir();
+    });
 }
 
 pub(crate) struct ActivePidGuard(u32);
@@ -531,23 +647,15 @@ fn ensure_in_allowed_roots(path: &Path, allowed_roots: &[PathBuf]) -> Result<Pat
 }
 
 fn register_local_media_cache_root(dir: &Path) {
+    let _ = std::fs::create_dir_all(dir);
     if let Ok(canon) = std::fs::canonicalize(dir) {
         let clean = strip_verbatim_prefix(canon);
-        if let Ok(mut slot) = LOCAL_MEDIA_CACHE_ROOT
-            .get_or_init(|| Mutex::new(None))
-            .lock()
-        {
-            *slot = Some(clean);
-        }
+        let _ = LOCAL_MEDIA_CACHE_ROOT.set(Arc::new(clean));
     }
 }
 
-pub(crate) fn local_media_cache_root() -> Option<PathBuf> {
-    LOCAL_MEDIA_CACHE_ROOT
-        .get_or_init(|| Mutex::new(None))
-        .lock()
-        .ok()
-        .and_then(|g| g.clone())
+pub(crate) fn local_media_cache_root() -> Option<Arc<PathBuf>> {
+    LOCAL_MEDIA_CACHE_ROOT.get().cloned()
 }
 
 fn all_allowed_roots() -> Result<Vec<PathBuf>, String> {
@@ -566,14 +674,10 @@ fn all_allowed_roots() -> Result<Vec<PathBuf>, String> {
             allowed_roots.push(dl_root);
         }
     }
-    if let Some(cache_root) = LOCAL_MEDIA_CACHE_ROOT
-        .get_or_init(|| Mutex::new(None))
-        .lock()
-        .map_err(|e| e.to_string())?
-        .clone()
-    {
-        if !allowed_roots.contains(&cache_root) {
-            allowed_roots.push(cache_root);
+    if let Some(cache_root) = LOCAL_MEDIA_CACHE_ROOT.get() {
+        let cache_pb = cache_root.as_ref().clone();
+        if !allowed_roots.contains(&cache_pb) {
+            allowed_roots.push(cache_pb);
         }
     }
     Ok(allowed_roots)
@@ -802,10 +906,12 @@ fn sweep_partials(dir: &Path) {
         if path.is_file() && name.contains(".partial.") {
             let _ = std::fs::remove_file(&path);
         } else if path.is_dir() && name.starts_with("hls-") {
+            let is_session = name.starts_with("hls-sess-");
             let playlist = path.join("playlist.m3u8");
-            let complete = std::fs::read_to_string(&playlist)
-                .map(|t| hls_playlist_complete(&t))
-                .unwrap_or(false);
+            let complete = !is_session
+                && std::fs::read_to_string(&playlist)
+                    .map(|t| hls_playlist_complete(&t))
+                    .unwrap_or(false);
             if !complete {
                 let _ = std::fs::remove_dir_all(&path);
             }
@@ -1321,6 +1427,41 @@ mod local_media_tests {
         let set = active_media_pids().lock().unwrap_or_else(|e| e.into_inner());
         assert!(!set.contains(&TEST_PID));
     }
+
+    #[test]
+    fn parse_local_audio_tracks_filters_non_audio_when_codec_type_present() {
+        let combined = serde_json::json!({
+            "streams": [
+                { "index": 0, "codec_type": "video", "codec_name": "h264" },
+                { "index": 1, "codec_type": "audio", "codec_name": "eac3", "channels": 6, "tags": { "language": "jpn" }, "disposition": { "default": 1 } },
+                { "index": 2, "codec_type": "subtitle", "codec_name": "ass" },
+                { "index": 3, "codec_type": "audio", "codec_name": "aac", "channels": 2, "tags": { "language": "eng" }, "disposition": { "default": 0 } }
+            ]
+        });
+        let tracks = parse_local_audio_tracks(&combined);
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0].index, 0);
+        assert_eq!(tracks[0].codec, "eac3");
+        assert!(tracks[0].is_default);
+        assert_eq!(tracks[1].index, 1);
+        assert_eq!(tracks[1].codec, "aac");
+    }
+
+    #[test]
+    fn ffprobe_cache_evicts_lru_over_capacity() {
+        let mut cache = Vec::new();
+        let k1 = (PathBuf::from("a.mkv"), 10, 1);
+        let k2 = (PathBuf::from("b.mkv"), 20, 2);
+        let k3 = (PathBuf::from("c.mkv"), 30, 3);
+        ffprobe_cache_insert_into(&mut cache, k1.clone(), serde_json::json!({"id": 1}), 2);
+        ffprobe_cache_insert_into(&mut cache, k2.clone(), serde_json::json!({"id": 2}), 2);
+        // Touch k1 so k2 becomes the LRU entry.
+        assert_eq!(ffprobe_cache_get_from(&mut cache, &k1), Some(serde_json::json!({"id": 1})));
+        ffprobe_cache_insert_into(&mut cache, k3.clone(), serde_json::json!({"id": 3}), 2);
+        assert_eq!(ffprobe_cache_get_from(&mut cache, &k2), None);
+        assert_eq!(ffprobe_cache_get_from(&mut cache, &k1), Some(serde_json::json!({"id": 1})));
+        assert_eq!(ffprobe_cache_get_from(&mut cache, &k3), Some(serde_json::json!({"id": 3})));
+    }
 }
 
 /// The codec of the `n`-th audio stream (audio-relative, as in `-map 0:a:n`).
@@ -1371,6 +1512,8 @@ struct PreparedLocalMedia {
     url: String,
     is_hls: bool,
     duration_sec: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    start_offset_sec: Option<f64>,
 }
 
 fn is_prepare_superseded(expected_gen: Option<u64>) -> bool {
@@ -1393,9 +1536,11 @@ fn prepare_local_media_file(
 ) -> Result<PreparedLocalMedia, String> {
     use std::io::{BufRead, BufReader, Read};
     use std::process::Stdio;
-    use std::sync::atomic::AtomicBool;
-    use std::sync::Arc;
 
+    if is_prepare_superseded(expected_gen) {
+        return Err("cancelled".into());
+    }
+    let mut prep_lock = Some(MEDIA_PREPARE_LOCK.lock().map_err(|e| e.to_string())?);
     if is_prepare_superseded(expected_gen) {
         return Err("cancelled".into());
     }
@@ -1444,6 +1589,7 @@ fn prepare_local_media_file(
                     url: hls_url,
                     is_hls: true,
                     duration_sec: (dur > 0.0).then_some(dur),
+                    start_offset_sec: None,
                 });
             }
         }
@@ -1454,26 +1600,11 @@ fn prepare_local_media_file(
             url: fast_output.to_string_lossy().into_owned(),
             is_hls: false,
             duration_sec: None,
+            start_offset_sec: None,
         });
     }
 
-    let mut probe_cmd = background_command(&ffprobe);
-    probe_cmd
-        .args([
-            "-v",
-            "error",
-            "-show_entries",
-            "format=duration:stream=index,codec_type,codec_name,channels:stream_disposition=attached_pic",
-            "-of",
-            "json",
-        ])
-        .arg(&canonical);
-    let probe = run_background_output(&mut probe_cmd)
-        .map_err(|e| format!("Could not inspect local media: {e}"))?;
-    if !probe.status.success() {
-        return Err(format!("Could not inspect local media: {}", String::from_utf8_lossy(&probe.stderr)));
-    }
-    let probe: serde_json::Value = serde_json::from_slice(&probe.stdout).map_err(|e| e.to_string())?;
+    let probe = probe_local_media_cached(&canonical, &ffprobe)?;
     let duration_sec = probe
         .get("format")
         .and_then(|f| f.get("duration"))
@@ -1490,6 +1621,7 @@ fn prepare_local_media_file(
             url: canonical.to_string_lossy().into_owned(),
             is_hls: false,
             duration_sec,
+            start_offset_sec: None,
         });
     }
     let ffmpeg = ffmpeg?;
@@ -1505,6 +1637,7 @@ fn prepare_local_media_file(
                     url: hls_url,
                     is_hls: true,
                     duration_sec: duration_sec.or((dur > 0.0).then_some(dur)),
+                    start_offset_sec: None,
                 });
             }
         }
@@ -1516,6 +1649,7 @@ fn prepare_local_media_file(
             url: output.to_string_lossy().into_owned(),
             is_hls: false,
             duration_sec,
+            start_offset_sec: None,
         });
     }
     if is_prepare_superseded(expected_gen) {
@@ -1535,10 +1669,33 @@ fn prepare_local_media_file(
     // Preferred instant-start path: live streaming HLS transmux via the loopback gateway.
     // Playback begins as soon as the first segment (~0.4–1s) covers the start/resume timestamp,
     // while FFmpeg finishes the rest of the file in the background with ZERO +faststart rewrite.
-    if let Some(hls_url) = gateway::local_hls_url(&hls_name, "playlist.m3u8") {
-        let _ = std::fs::remove_dir_all(&hls_dir);
-        std::fs::create_dir_all(&hls_dir).map_err(|e| e.to_string())?;
-        prune_local_media_cache(&cache_dir, LOCAL_MEDIA_CACHE_CAP_BYTES, Some(&hls_dir));
+    // For deep resumes (>30 s) that require audio transcoding, seek directly with `-ss` into an
+    // uncached session folder so playback starts immediately without transcoding from 0:00.
+    let seek_offset_sec = if !copy_audio {
+        start_at_sec
+            .filter(|s| s.is_finite() && *s > 30.0 && duration_sec.is_none_or(|d| *s < d - 10.0))
+            .map(|s| (s - 4.0).max(0.0))
+            .unwrap_or(0.0)
+    } else {
+        0.0
+    };
+    let is_session_seek = seek_offset_sec > 0.0;
+    let active_hls_name = if is_session_seek {
+        let session_id = expected_gen.unwrap_or_else(|| LOCAL_PREPARE_GEN.fetch_add(1, Ordering::SeqCst).wrapping_add(1));
+        format!("hls-sess-{session_id:x}")
+    } else {
+        hls_name.clone()
+    };
+    let active_hls_dir = cache_dir.join(&active_hls_name);
+
+    if let Some(hls_url) = gateway::local_hls_url(&active_hls_name, "playlist.m3u8") {
+        if is_session_seek {
+            set_active_hls_session_dir(Some(active_hls_dir.clone()));
+        } else {
+            cleanup_hls_session_dir();
+        }
+        let _ = std::fs::remove_dir_all(&active_hls_dir);
+        std::fs::create_dir_all(&active_hls_dir).map_err(|e| e.to_string())?;
 
         let use_fmp4 = matches!(
             v_codec.as_deref(),
@@ -1547,11 +1704,16 @@ fn prepare_local_media_file(
         let is_hevc = matches!(v_codec.as_deref(), Some("hevc" | "h265"));
         let mut command = background_command(&ffmpeg);
         command
-            .current_dir(&hls_dir)
+            .current_dir(&active_hls_dir)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
+            .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]);
+        if seek_offset_sec > 0.0 {
+            command.args(["-ss", &format!("{seek_offset_sec:.3}")]);
+        }
+        command
+            .arg("-i")
             .arg(&canonical)
             // `V` (capital) skips attached pictures: `v:0` picked an MKV's embedded cover JPEG over the film.
             .args(["-map", "0:V:0", "-map"])
@@ -1599,12 +1761,12 @@ fn prepare_local_media_file(
                 "-hls_fmp4_init_filename",
                 "init.mp4",
                 "-hls_flags",
-                "independent_segments",
+                "independent_segments+temp_file",
                 "-hls_segment_filename",
                 "seg_%05d.m4s",
             ]);
         } else {
-            command.args(["-hls_segment_filename", "seg_%05d.ts"]);
+            command.args(["-hls_flags", "temp_file", "-hls_segment_filename", "seg_%05d.ts"]);
         }
         command.args(["-progress", "pipe:1", "playlist.m3u8"]);
 
@@ -1619,18 +1781,27 @@ fn prepare_local_media_file(
             if is_prepare_superseded(expected_gen) {
                 let _ = child.kill();
                 let _ = child.wait();
-                let _ = std::fs::remove_dir_all(&hls_dir);
+                let _ = std::fs::remove_dir_all(&active_hls_dir);
                 return Err("cancelled".into());
             }
         }
+        drop(prep_lock.take());
+        spawn_prune_local_media_cache(cache_dir.clone(), Some(active_hls_dir.clone()));
 
-        let start_target = start_at_sec
-            .filter(|s| s.is_finite() && *s > 4.0)
-            .map(|s| {
-                let capped = duration_sec.map(|d| s.min((d - 6.0).max(0.0))).unwrap_or(s);
-                (capped + 4.0).max(2.0)
-            })
-            .unwrap_or(2.0);
+        let start_target = if seek_offset_sec > 0.0 {
+            start_at_sec
+                .filter(|s| s.is_finite() && *s > seek_offset_sec)
+                .map(|s| ((s - seek_offset_sec) + 2.0).max(2.0))
+                .unwrap_or(4.0)
+        } else {
+            start_at_sec
+                .filter(|s| s.is_finite() && *s > 4.0)
+                .map(|s| {
+                    let capped = duration_sec.map(|d| s.min((d - 6.0).max(0.0))).unwrap_or(s);
+                    (capped + 4.0).max(2.0)
+                })
+                .unwrap_or(2.0)
+        };
         let startup_done = Arc::new(AtomicBool::new(false));
         let bg_done = Arc::new(AtomicBool::new(false));
         let bg_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
@@ -1638,7 +1809,7 @@ fn prepare_local_media_file(
         let startup_done_bg = Arc::clone(&startup_done);
         let bg_done_bg = Arc::clone(&bg_done);
         let bg_error_bg = Arc::clone(&bg_error);
-        let hls_dir_bg = hls_dir.clone();
+        let hls_dir_bg = active_hls_dir.clone();
         let app_bg = app.clone();
         let event_path = raw_path.unwrap_or_else(|| canonical.to_string_lossy().into_owned());
 
@@ -1714,15 +1885,15 @@ fn prepare_local_media_file(
                         *err_slot = Some(msg);
                     }
                 }
-                if !pl_complete {
+                if !superseded && !pl_complete {
                     let _ = std::fs::remove_dir_all(&hls_dir_bg);
                 }
             }
             bg_done_bg.store(true, Ordering::Release);
         });
 
-        let playlist_path = hls_dir.join("playlist.m3u8");
-        let init_path = hls_dir.join("init.mp4");
+        let playlist_path = active_hls_dir.join("playlist.m3u8");
+        let init_path = active_hls_dir.join("init.mp4");
         let wait_started = std::time::Instant::now();
         let max_wait = std::time::Duration::from_secs(if start_target > 10.0 { 180 } else { 30 });
         loop {
@@ -1743,6 +1914,7 @@ fn prepare_local_media_file(
                             url: hls_url,
                             is_hls: true,
                             duration_sec: duration_sec.or((covered > 0.0).then_some(covered)),
+                            start_offset_sec: (seek_offset_sec > 0.0).then_some(seek_offset_sec),
                         });
                     }
                 }
@@ -1766,8 +1938,6 @@ fn prepare_local_media_file(
     }
 
     // Fallback when loopback gateway is unavailable: write cached MP4 file.
-    prune_local_media_cache(&cache_dir, LOCAL_MEDIA_CACHE_CAP_BYTES, Some(&output));
-
     let partial = output.with_extension("partial.mp4");
     let _ = std::fs::remove_file(&partial);
     let mut command = background_command(&ffmpeg);
@@ -1821,6 +1991,8 @@ fn prepare_local_media_file(
             return Err("cancelled".into());
         }
     }
+    drop(prep_lock.take());
+    spawn_prune_local_media_cache(cache_dir.clone(), Some(output.clone()));
     let stderr_handle = child.stderr.take().map(|mut se| {
         std::thread::spawn(move || {
             let mut s = String::new();
@@ -1895,6 +2067,7 @@ fn prepare_local_media_file(
         url: output.to_string_lossy().into_owned(),
         is_hls: false,
         duration_sec,
+        start_offset_sec: None,
     })
 }
 
@@ -1917,25 +2090,7 @@ async fn probe_local_audio(app: tauri::AppHandle, path: String) -> Result<Vec<Lo
     let ffprobe = ffprobe_tool(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         let canonical = ensure_in_library_roots(&path)?;
-        let mut out_cmd = background_command(&ffprobe);
-        out_cmd
-            .args([
-                "-v",
-                "error",
-                "-select_streams",
-                "a",
-                "-show_entries",
-                "stream=index,codec_name,channels:stream_tags=language,title:stream_disposition=default",
-                "-of",
-                "json",
-            ])
-            .arg(&canonical);
-        let out = run_background_output(&mut out_cmd)
-            .map_err(|e| format!("Could not inspect local audio: {e}"))?;
-        if !out.status.success() {
-            return Err(format!("Could not inspect local audio: {}", String::from_utf8_lossy(&out.stderr)));
-        }
-        let probe: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
+        let probe = probe_local_media_cached(&canonical, &ffprobe)?;
         Ok(parse_local_audio_tracks(&probe))
     })
     .await
@@ -1956,6 +2111,11 @@ fn parse_local_audio_tracks(probe: &serde_json::Value) -> Vec<LocalAudioTrack> {
         .and_then(serde_json::Value::as_array)
         .into_iter()
         .flatten()
+        .filter(|s| {
+            s.get("codec_type")
+                .and_then(serde_json::Value::as_str)
+                .is_none_or(|t| t == "audio")
+        })
         .enumerate()
         .map(|(i, s)| LocalAudioTrack {
             index: i as u32,
@@ -2005,7 +2165,6 @@ async fn prepare_local_media(
         terminate_pid(pid);
     }
     tauri::async_runtime::spawn_blocking(move || {
-        let _guard = MEDIA_PREPARE_LOCK.lock().map_err(|e| e.to_string())?;
         prepare_local_media_file(
             Some(app_handle),
             Some(raw_path),
@@ -2097,21 +2256,7 @@ fn parse_ffprobe_subtitles(probe: &serde_json::Value) -> Vec<EmbeddedSubtitle> {
 }
 
 fn probe_subtitles_sync(canonical: &Path, ffprobe: &Path) -> Result<Vec<EmbeddedSubtitle>, String> {
-    let mut out_cmd = background_command(ffprobe);
-    out_cmd
-        .args(["-v", "quiet", "-print_format", "json", "-show_streams", "-select_streams", "s"])
-        .arg(canonical);
-    let out = run_background_output(&mut out_cmd)
-        .map_err(|e| format!("Could not probe local subtitles: {e}"))?;
-    if !out.status.success() {
-        let detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if detail.is_empty() {
-            format!("Could not probe local subtitles (exit {})", out.status)
-        } else {
-            format!("Could not probe local subtitles: {detail}")
-        });
-    }
-    let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
+    let parsed = probe_local_media_cached(canonical, ffprobe)?;
     Ok(parse_ffprobe_subtitles(&parsed))
 }
 

@@ -116,6 +116,29 @@ export function proxyUrl(url: string, headers: StreamHeaders = {}, fallbackPageU
 const ABXS_PREFIX_RX = /^(?:https?:\/\/abxs\.localhost|abxs:\/\/localhost)(?=\/p\?)/i;
 let gatewayBase: string | null = null;
 let gatewayInit: Promise<void> | null = null;
+let gatewayRetry: number | undefined;
+let gatewayInitFails = 0;
+
+async function pingGateway(base: string, ms: number): Promise<boolean> {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), ms);
+  try {
+    const r = await fetch(`${base}/ping`, { signal: ctl.signal, cache: "no-store" });
+    return r.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+function scheduleGatewayRetry(ms = 30_000) {
+  window.clearTimeout(gatewayRetry);
+  gatewayRetry = window.setTimeout(() => {
+    gatewayInit = null;
+    void initStreamGateway();
+  }, ms);
+}
 
 /**
  * Find the loopback streaming gateway and check this webview can actually reach it (a policy
@@ -127,24 +150,34 @@ export function initStreamGateway(): Promise<void> {
     try {
       const base = await invoke<string | null>("stream_gateway");
       if (typeof base !== "string" || !/^https?:\/\//i.test(base)) return;
-      const ctl = new AbortController();
-      const t = setTimeout(() => ctl.abort(), 2000);
-      try {
-        const r = await fetch(`${base}/ping`, { signal: ctl.signal, cache: "no-store" });
-        if (r.ok) gatewayBase = base;
-      } finally {
-        clearTimeout(t);
+      if (await pingGateway(base, 2000)) {
+        gatewayBase = base;
+        gatewayInitFails = 0;
+        return;
       }
     } catch {
-      gatewayBase = null;
+      /* fall through */
     }
+    gatewayBase = null;
+    // Not listening yet at boot, or loopback is blocked: retry a few times, not forever.
+    if (++gatewayInitFails <= 5) scheduleGatewayRetry();
   })();
   return gatewayInit;
 }
 
-/** Stop using the gateway for the rest of this launch (e.g. after it failed mid-playback). */
-export function disableStreamGateway() {
+/**
+ * Status 0 on a gateway URL: turn the gateway off only if it really stopped answering,
+ * then retry in 30 s (never for the whole launch).
+ */
+export async function reportGatewayFailure(): Promise<boolean> {
+  const base = gatewayBase;
+  if (!base) return false;
+  if (await pingGateway(base, 1000)) return false; // the upstream failed, not the gateway
+  if (gatewayBase !== base) return false;
   gatewayBase = null;
+  gatewayInitFails = 0;
+  scheduleGatewayRetry();
+  return true;
 }
 
 export const streamGatewayActive = () => gatewayBase != null;

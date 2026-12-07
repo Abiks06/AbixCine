@@ -38,9 +38,15 @@ const pages = {
   watch: () => import("./pages/Watch"),
 };
 function preloadPages() {
-  const run = () => Object.values(pages).forEach((load) => void load().catch(() => {}));
-  if ("requestIdleCallback" in window) window.requestIdleCallback(run, { timeout: 4000 });
-  else setTimeout(run, 1500);
+  const order = [pages.title, pages.browse, pages.search, pages.library, pages.list, pages.settings, pages.watch];
+  const idle = (fn: () => void) =>
+    "requestIdleCallback" in window ? window.requestIdleCallback(fn, { timeout: 4000 }) : setTimeout(fn, 1500);
+  const next = () => {
+    const load = order.shift();
+    if (!load) return;
+    void load().catch(() => {}).finally(() => idle(next));
+  };
+  idle(next);
 }
 
 class RouteErrorBoundary extends Component<{ resetKey: string; children: ReactNode }, { error: Error | null }> {

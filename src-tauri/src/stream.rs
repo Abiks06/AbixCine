@@ -214,6 +214,11 @@ pub(crate) fn looks_like_dash_url(url: &str) -> bool {
     path.ends_with(".mpd") || path.contains(".mpd/")
 }
 
+fn looks_like_segment_url(url: &str) -> bool {
+    let path = url_path_lower(url);
+    matches!(path.rsplit('.').next(), Some("ts" | "m4s" | "m4a" | "cmfv" | "cmfa" | "aac" | "key"))
+}
+
 pub(crate) fn is_extm3u_bytes(body: &[u8]) -> bool {
     let stripped = body.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(body);
     let idx = stripped.iter().position(|b| !b.is_ascii_whitespace());
@@ -332,7 +337,8 @@ pub fn client() -> &'static reqwest::Client {
         reqwest::Client::builder()
             .user_agent(UA)
             .pool_max_idle_per_host(16)
-            .pool_idle_timeout(Duration::from_secs(90))
+            .pool_idle_timeout(Duration::from_secs(30))
+            .tcp_keepalive(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(10))
             // A stalled socket gives up quickly; open-ended progressive media streams must not
             // have a total request lifetime cap (per-request timeouts are applied on short fetches).
@@ -403,6 +409,10 @@ fn proxied(base: &str, url: &str, h: &Hdrs) -> String {
     format!("{base}/p?u={}&h={}", B64.encode(url), B64.encode(hj))
 }
 
+fn proxied_seg(base: &str, url: &str, h: &Hdrs) -> String {
+    format!("{}&k=seg", proxied(base, url, h))
+}
+
 fn xml_unescape(s: &str) -> String {
     if !s.contains('&') {
         return s.to_string();
@@ -427,7 +437,7 @@ fn xml_escape(s: &str) -> String {
 fn proxied_mpd_attr(base: &str, effective_base: &url::Url, val: &str, h: &Hdrs) -> String {
     let unescaped = xml_unescape(val.trim());
     let Some(dollar_idx) = unescaped.find('$') else {
-        return xml_escape(&proxied(base, &resolve(effective_base, &unescaped), h));
+        return xml_escape(&proxied_seg(base, &resolve(effective_base, &unescaped), h));
     };
     // A template inside the query (`seg?path=/a/b/$Number$.m4s`) must not be split at a `/` of the
     // query: the base would lose its query when the proxy re-joins it. Split right at the `$` instead;
@@ -440,7 +450,7 @@ fn proxied_mpd_attr(base: &str, effective_base: &url::Url, val: &str, h: &Hdrs) 
     };
     let hj = serde_json::to_vec(h).unwrap_or_default();
     let tail_escaped = escape_tail(tail);
-    xml_escape(&format!("{base}/p?u={}&h={}&t={tail_escaped}", B64.encode(base_str), B64.encode(hj)))
+    xml_escape(&format!("{base}/p?u={}&h={}&k=seg&t={tail_escaped}", B64.encode(base_str), B64.encode(hj)))
 }
 
 /// Escape a template tail for the `t=` parameter: `%` (so a literal `%26` in a token survives the
@@ -521,7 +531,7 @@ fn rewrite_playlist(text: &str, playlist_url: &str, h: &Hdrs, base: &str) -> Str
                     {
                         out.push_str(uri);
                     } else {
-                        let p = proxied(base, &resolve(&pu, uri), h);
+                        let p = proxied_seg(base, &resolve(&pu, uri), h);
                         out.push_str(&p);
                     }
                     out.push('"');
@@ -535,7 +545,7 @@ fn rewrite_playlist(text: &str, playlist_url: &str, h: &Hdrs, base: &str) -> Str
         } else if is_already_proxied_uri(l, base) {
             out.push_str(l);
         } else {
-            out.push_str(&proxied(base, &resolve(&pu, l), h));
+            out.push_str(&proxied_seg(base, &resolve(&pu, l), h));
         }
         out.push('\n');
     }
@@ -1194,6 +1204,10 @@ pub(crate) async fn handle_with(req: Request<Vec<u8>>, base: &str, streaming: bo
     let suffix_len = raw_range.and_then(parse_suffix_range);
     let can_retry = req.method() == tauri::http::Method::GET;
 
+    let is_seg_or_manifest = looks_playlist
+        || looks_dash
+        || q.get("k").is_some_and(|v| v == "seg")
+        || looks_like_segment_url(&target);
     let mut res_opt = None;
     for attempt in 0..2 {
         let mut rb = apply(client().get(&target), &h);
@@ -1203,8 +1217,14 @@ pub(crate) async fn handle_with(req: Request<Vec<u8>>, base: &str, streaming: bo
         if let Some(ref rng) = outbound_range {
             rb = rb.header(header::RANGE, rng.as_str());
         }
-        match rb.send().await {
-            Ok(r) => {
+        let send_res = if is_seg_or_manifest {
+            let cap = Duration::from_secs(if attempt == 0 { 6 } else { 7 });
+            tokio::time::timeout(cap, rb.send()).await.map_err(|_| ())
+        } else {
+            Ok(rb.send().await)
+        };
+        match send_res {
+            Ok(Ok(r)) => {
                 if can_retry && attempt == 0 && is_retryable_status(r.status().as_u16()) {
                     drop(r);
                     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -1213,12 +1233,20 @@ pub(crate) async fn handle_with(req: Request<Vec<u8>>, base: &str, streaming: bo
                 res_opt = Some(r);
                 break;
             }
-            Err(e) => {
+            Ok(Err(e)) => {
                 if can_retry && attempt == 0 {
                     tokio::time::sleep(Duration::from_millis(300)).await;
                     continue;
                 }
-                return fail(StatusCode::BAD_GATEWAY, &net_error_text(e)).into();
+                let code = if e.is_timeout() { StatusCode::GATEWAY_TIMEOUT } else { StatusCode::BAD_GATEWAY };
+                return fail(code, &net_error_text(e)).into();
+            }
+            Err(()) => {
+                if can_retry && attempt == 0 {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    continue;
+                }
+                return fail(StatusCode::GATEWAY_TIMEOUT, "upstream headers timed out").into();
             }
         }
     }
@@ -1317,7 +1345,12 @@ pub(crate) async fn handle_with(req: Request<Vec<u8>>, base: &str, streaming: bo
     } else {
         // Read against a cap: an extensionless video labelled octet-stream slips past the guard
         // above, and buffering it whole could take gigabytes of RAM.
-        let mut buf: Vec<u8> = Vec::with_capacity(upstream_cl.map(|n| n.min(MAX_BUFFERED_BODY as u64) as usize).unwrap_or(0));
+        let initial_cap = if streaming && status.is_success() {
+            MPD_SNIFF_WINDOW
+        } else {
+            upstream_cl.map(|n| n.min(MAX_BUFFERED_BODY as u64) as usize).unwrap_or(0)
+        };
+        let mut buf: Vec<u8> = Vec::with_capacity(initial_cap);
         let mut overflow = false;
         let mut eof = false;
         // Streaming gateway: read just enough to tell a manifest (rewritten, so buffered) from
@@ -1352,6 +1385,14 @@ pub(crate) async fn handle_with(req: Request<Vec<u8>>, base: &str, streaming: bo
             }
         }
         // The rest of the body, unless the sniff above already reached its end.
+        if !eof {
+            if let Some(cl) = upstream_cl {
+                let want = cl.min(MAX_BUFFERED_BODY as u64) as usize;
+                if want > buf.len() {
+                    buf.reserve(want - buf.len());
+                }
+            }
+        }
         while !eof {
             match res.chunk().await {
                 Ok(Some(c)) => {

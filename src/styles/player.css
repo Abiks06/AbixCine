@@ -163,7 +163,7 @@
 .player.idle { cursor: none; }
 .player.is-paused { --hud: rgb(14 15 22 / 0.78); }
 .screen { position: absolute; inset: 0; z-index: 1; background: #000; }
-.ambi { position: absolute; inset: -8%; width: 116%; height: 116%; pointer-events: none; filter: blur(34px) saturate(1.35) brightness(0.6); opacity: 0.9; animation: fade var(--slow) var(--ease) both; }
+.ambi { position: absolute; inset: -8%; width: 116%; height: 116%; pointer-events: none; filter: blur(8px) saturate(1.35) brightness(0.6); opacity: 0.9; animation: fade var(--slow) var(--ease) both; }
 .screen video, .enhance-canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; transition: object-fit 0s; }
 .screen.fit-cover video, .screen.fit-cover .enhance-canvas { object-fit: cover; }
 .screen.fit-fill video, .screen.fit-fill .enhance-canvas { object-fit: fill; }
@@ -266,7 +266,7 @@
 .pbtn:active { transform: scale(0.95); }
 .pbtn.icon { padding: 0; width: 34px; }
 .pbtn.round { padding: 0; width: 38px; height: 38px; border-radius: 999px;
-  background-color: var(--hud); background-image: var(--hud-sheen); backdrop-filter: var(--hud-blur); -webkit-backdrop-filter: var(--hud-blur);
+  background-color: var(--hud); background-image: var(--hud-sheen);
   border: 0; box-shadow: var(--hud-rim), 0 10px 26px -14px #000; }
 .pbtn.round:hover { background-color: rgb(32 32 42 / 0.72); box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.24), inset 0 0 0 1px rgb(255 255 255 / 0.18), 0 12px 30px -14px #000; }
 .pbtn.play-toggle { width: 38px; height: 38px; padding: 0; border-radius: 999px; background: var(--fg); background-image: none; backdrop-filter: none; -webkit-backdrop-filter: none; color: #070709; box-shadow: 0 0 28px -8px var(--glow); }
@@ -295,7 +295,7 @@
 .center-controls.show { pointer-events: auto; visibility: visible; transform: translate(-50%, -50%); transition: left var(--emph) var(--ease-ios), transform var(--emph) var(--ease-ios), visibility 0s; }
 .player.idle .center-controls.show { pointer-events: none; }
 .cc-btn { width: 48px; height: 48px; border-radius: 999px; display: grid; place-items: center; opacity: 0;
-  background-color: var(--hud); background-image: var(--hud-sheen); backdrop-filter: var(--hud-blur); -webkit-backdrop-filter: var(--hud-blur);
+  background-color: var(--hud); background-image: var(--hud-sheen);
   border: 0; box-shadow: var(--hud-rim), 0 18px 40px -18px #000;
   transition: opacity var(--base) var(--ease), transform var(--fast) var(--ease-ios), background-color var(--fast), box-shadow var(--fast); }
 .center-controls.show .cc-btn { opacity: 1; }
@@ -360,6 +360,10 @@
   border: 0; box-shadow: var(--hud-rim), 0 30px 90px rgb(0 0 0 / 0.78);
   transform: translateX(calc(100% + 24px)); opacity: 0; visibility: hidden; pointer-events: none; transition: transform var(--emph) var(--ease-ios), opacity var(--base) var(--ease), visibility 0s linear var(--emph); }
 .psheet:not(.open) { backdrop-filter: none; -webkit-backdrop-filter: none; }
+.player:not(.is-paused) :is(.ptop-actions, .pbot, .skip-btn, .upnext, .ptoast, .seek-bump, .scrub-tip, .pload-card) {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
 .psheet.open { transform: none; opacity: 1; visibility: visible; pointer-events: auto; will-change: transform, opacity; transition-delay: 0s; }
 .ps-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
 .ps-tabs { flex: 1; min-width: 0; display: flex; gap: 2px; padding: 3px; border-radius: 9px; background: color-mix(in oklab, var(--fg) 5%, transparent); border: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }

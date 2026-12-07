@@ -20,6 +20,7 @@ const LOG_NAME: &str = "startup.log";
 const PENDING_NAME: &str = "startup.pending";
 const SAFE_NAME: &str = "safe-graphics";
 const MAX_LOG_BYTES: u64 = 256 * 1024;
+const SAFE_MODE_FAIL_THRESHOLD: u32 = 2;
 
 /// Base WebView2 arguments (also `additionalBrowserArgs` in tauri.conf.json, overridden at
 /// startup). Autoplay with sound is allowed: pressing Play in the app is the gesture, and the
@@ -88,19 +89,36 @@ pub fn log(msg: impl AsRef<str>) {
     }
 }
 
-/// Decide safe mode from the marker files: pure so it can be tested.
-fn decide_safe_mode(dir: &Path, forced: bool) -> (bool, bool) {
+fn read_pending_fails(pending: &Path) -> u32 {
+    let Ok(raw) = std::fs::read_to_string(pending) else {
+        return 0;
+    };
+    raw.lines()
+        .find_map(|l| l.strip_prefix("fails="))
+        .and_then(|n| n.trim().parse::<u32>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(1) // legacy PID-only startup.pending counts as 1
+}
+
+fn decide_safe_mode_with(dir: &Path, forced: bool, auto_latch: bool) -> (bool, bool) {
     let safe_flag = dir.join(SAFE_NAME);
     let pending = dir.join(PENDING_NAME);
     let already = safe_flag.exists();
     // Dev builds get killed mid-start all the time (Ctrl-C, hot restarts): only honour --safe-mode there.
-    let previous_failed = pending.exists() && !cfg!(debug_assertions);
-    let new = !already && (previous_failed || forced);
-    if new && previous_failed {
-        let _ = std::fs::write(&safe_flag, b"previous launch did not finish starting\n");
+    let prior_fails = if auto_latch { read_pending_fails(&pending) } else { 0 };
+    let latch = prior_fails >= SAFE_MODE_FAIL_THRESHOLD;
+    let new = !already && (latch || forced);
+    if new && latch {
+        let _ = std::fs::write(&safe_flag, b"2 consecutive launches did not finish starting\n");
     }
-    let _ = std::fs::write(&pending, std::process::id().to_string());
+    let next_fails = if already || latch { 1 } else { prior_fails.saturating_add(1) };
+    let _ = std::fs::write(&pending, format!("fails={next_fails}\npid={}\n", std::process::id()));
     (already || new, new)
+}
+
+/// Decide safe mode from the marker files: pure so it can be tested.
+fn decide_safe_mode(dir: &Path, forced: bool) -> (bool, bool) {
+    decide_safe_mode_with(dir, forced, !cfg!(debug_assertions))
 }
 
 /// Call first thing in `run()`: panic hook, header line, safe-mode decision.
@@ -119,7 +137,7 @@ pub fn init() -> &'static StartupInfo {
             std::env::consts::ARCH,
             std::process::id(),
             safe_mode,
-            if safe_mode_new { " (enabled after an unfinished launch)" } else { "" },
+            if safe_mode_new { " (enabled after 2 unfinished launches)" } else { "" },
         ));
         StartupInfo { safe_mode, safe_mode_new, log_path: log_path().map(|p| p.display().to_string()) }
     })
@@ -299,16 +317,26 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(debug_assertions, ignore = "auto safe mode is release-only")]
     fn unfinished_launch_turns_on_persistent_safe_mode() {
         let d = temp_dir("crash");
-        decide_safe_mode(&d, false); // launch 1 never calls app_ready
-        assert_eq!(decide_safe_mode(&d, false), (true, true));
-        std::fs::remove_file(d.join(PENDING_NAME)).unwrap(); // launch 2 got ready
-        assert_eq!(decide_safe_mode(&d, false), (true, false)); // stays on
+        // 1 unfinished launch does not latch yet and recovers cleanly.
+        assert_eq!(decide_safe_mode_with(&d, false, true), (false, false));
+        std::fs::remove_file(d.join(PENDING_NAME)).unwrap();
+        assert_eq!(decide_safe_mode_with(&d, false, true), (false, false));
+
+        // 2 consecutive unfinished launches latch safe-graphics on launch 3.
+        assert_eq!(decide_safe_mode_with(&d, false, true), (false, false)); // fails=2
+        assert_eq!(decide_safe_mode_with(&d, false, true), (true, true)); // latched!
+        std::fs::remove_file(d.join(PENDING_NAME)).unwrap(); // clean launch
+        assert_eq!(decide_safe_mode_with(&d, false, true), (true, false)); // stays on
         std::fs::remove_file(d.join(SAFE_NAME)).unwrap(); // viewer turned it off
         std::fs::remove_file(d.join(PENDING_NAME)).unwrap();
-        assert_eq!(decide_safe_mode(&d, false), (false, false));
+        assert_eq!(decide_safe_mode_with(&d, false, true), (false, false));
+
+        // Legacy PID-only pending marker counts as 1 prior failure (latches after 1 more failure).
+        std::fs::write(d.join(PENDING_NAME), b"12345").unwrap();
+        assert_eq!(decide_safe_mode_with(&d, false, true), (false, false)); // fails=2
+        assert_eq!(decide_safe_mode_with(&d, false, true), (true, true));
     }
 
     #[test]

@@ -59,7 +59,7 @@ export async function scanLibrary(
   const registerRoots = opts?.registerRoots ?? true;
   const key = normalizeScanKey(paths);
   const cached = indexCache.get(key);
-  if (!force && cached && Date.now() - cached.at < 300_000) {
+  if (!force && cached && cached.at > 0) {
     lastScanErrors = cached.errors;
     return cached.files;
   }

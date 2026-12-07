@@ -182,6 +182,26 @@ function artOf(m: Media | undefined) {
   const raw = m?.backdrop ?? m?.poster;
   return raw ? sized(raw, m?.backdrop ? "w300" : "w185") ?? raw : undefined;
 }
+function preblurArt(img: HTMLImageElement): string | undefined {
+  try {
+    const c = document.createElement("canvas");
+    c.width = 64;
+    c.height = 36;
+    const ctx = c.getContext("2d");
+    if (!ctx) return undefined;
+    const light = isLightTheme(resolveTheme(getSettings().theme));
+    if ("filter" in ctx) {
+      ctx.filter = light
+        ? "blur(4px) contrast(0.85) saturate(1.3) brightness(1.06)"
+        : "blur(4px) contrast(0.84) saturate(1.35) brightness(0.56)";
+    }
+    ctx.drawImage(img, 0, 0, c.width, c.height);
+    return c.toDataURL("image/jpeg", 0.6);
+  } catch {
+    return undefined;
+  }
+}
+
 function paintArt(src: string | undefined) {
   if (typeof document === "undefined") return;
   if (prefersReducedMotion()) src = undefined;
@@ -198,8 +218,9 @@ function paintArt(src: string | undefined) {
   };
   if (!src) return show();
   const img = new Image();
+  img.crossOrigin = "anonymous";
   img.decoding = "async";
-  img.onload = () => show(src);
+  img.onload = () => show(preblurArt(img));
   img.onerror = () => show();
   img.src = src;
 }

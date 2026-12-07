@@ -14,7 +14,7 @@ import { langLabel, preferredAudioTrackIndex } from "../../lib/subtitles";
 import { getSettings, type Audio } from "../../lib/settings";
 import type { StreamCandidate } from "../../sources/types";
 import { shouldHandlePlainVideoError } from "../../lib/playerControls";
-import { disableStreamGateway, isUrlTokenExpired, localFileUrl, native, playbackUrl, proxyUrl, streamGatewayActive, unwrapProxyUrl } from "../../sources/native";
+import { initStreamGateway, isUrlTokenExpired, localFileUrl, native, playbackUrl, proxyUrl, reportGatewayFailure, streamGatewayActive, unwrapProxyUrl } from "../../sources/native";
 import type { SourceSession } from "../../sources/session";
 import { type UnifiedSubTrack } from "../SubtitleSheet";
 import { candKey, type TrackCueCache } from "./shared";
@@ -38,6 +38,7 @@ export interface StreamEngineContext {
   evaluateCuesRef: React.MutableRefObject<() => void>;
   failover: (why: string, forSession?: number) => void;
   flash: (msg: string) => void;
+  forceLocalRemuxRef: React.MutableRefObject<boolean>;
   hlsRef: React.MutableRefObject<Hls | null>;
   initPtsRef: React.MutableRefObject<number | null>;
   keepPausedRef: React.MutableRefObject<boolean>;
@@ -45,6 +46,7 @@ export interface StreamEngineContext {
   localAudioModeRef: React.MutableRefObject<boolean>;
   localAudioRef: React.MutableRefObject<number | null>;
   manualAudio: React.MutableRefObject<boolean>;
+  mediaOffsetRef: React.MutableRefObject<number>;
   mountedRef: React.MutableRefObject<boolean>;
   originalLanguage: string | undefined;
   patchTrackData: (url: string, id: string, entry: TrackCueCache) => void;
@@ -70,6 +72,7 @@ export interface StreamEngineContext {
   setLevel: React.Dispatch<React.SetStateAction<number>>;
   setLevels: React.Dispatch<React.SetStateAction<{ height: number; }[]>>;
   setLiveStreamId: React.Dispatch<React.SetStateAction<string | null>>;
+  setMediaOffsetSec: React.Dispatch<React.SetStateAction<number>>;
   setNativeSubs: (tracks: UnifiedSubTrack[]) => void;
   setPlaying: React.Dispatch<React.SetStateAction<boolean>>;
   setPreparingLocal: React.Dispatch<React.SetStateAction<boolean>>;
@@ -108,6 +111,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
     evaluateCuesRef,
     failover,
     flash,
+    forceLocalRemuxRef,
     hlsRef,
     initPtsRef,
     keepPausedRef,
@@ -115,6 +119,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
     localAudioModeRef,
     localAudioRef,
     manualAudio,
+    mediaOffsetRef,
     mountedRef,
     originalLanguage,
     patchTrackData,
@@ -140,6 +145,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
     setLevel,
     setLevels,
     setLiveStreamId,
+    setMediaOffsetSec,
     setNativeSubs,
     setPlaying,
     setPreparingLocal,
@@ -244,7 +250,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
       const v = video.current;
       manualAudio.current = true;
       localAudioRef.current = id;
-      if (v && v.currentTime > 1) resumeAt.current = v.currentTime;
+      if (v && v.currentTime > 1) resumeAt.current = mediaOffsetRef.current + v.currentTime;
       keepPausedRef.current = Boolean(v?.paused && v.currentTime > 1);
       setSelectedAudioTrack(id);
       flash(`Audio: ${audioTracks.find((t) => t.id === id)?.label ?? `Track ${id + 1}`} · preparing…`);
@@ -368,6 +374,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
   // Then move on to the next one at the same spot instead of spinning forever.
   const START_TIMEOUT = 20_000;
   const STALL_TIMEOUT = 15_000;
+  const LOCAL_STALL_TIMEOUT = 30_000;
   const armStall = useCallback(() => {
     clearStall();
     const v = video.current;
@@ -380,7 +387,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
       if (vv && !(vv.paused && started.current) && vv.readyState < 3) {
         failover(started.current ? "stalled" : "didn't start", armedSession);
       }
-    }, started.current ? STALL_TIMEOUT : START_TIMEOUT);
+    }, started.current ? (curRef.current?.localPath ? LOCAL_STALL_TIMEOUT : STALL_TIMEOUT) : START_TIMEOUT);
   }, [clearStall, failover]);
   const armStallRef = useRef(armStall);
   armStallRef.current = armStall;
@@ -422,6 +429,8 @@ export function useStreamEngine(ctx: StreamEngineContext) {
     setPreparingLocal(false);
     setLocalPreparePct(null);
     setPreparingTorrent(false);
+    mediaOffsetRef.current = 0;
+    setMediaOffsetSec(0);
     stopActiveTorrent();
     setAudioTracks([]);
     // A token refresh of the same stream keeps the viewer's audio pick (re-applied once tracks list).
@@ -475,8 +484,12 @@ export function useStreamEngine(ctx: StreamEngineContext) {
         retry();
         return;
       }
-      const knownDur = Math.max(Number.isFinite(v.duration) ? v.duration : 0, knownDurationRef.current || 0);
-      if (resumeAt.current > 0 && resumeAt.current < (knownDur || Infinity) - 5) v.currentTime = resumeAt.current;
+      const off = mediaOffsetRef.current;
+      const knownDur = Math.max(Number.isFinite(v.duration) ? off + v.duration : 0, knownDurationRef.current || 0);
+      const relTarget = resumeAt.current - off;
+      if (resumeAt.current > 0 && resumeAt.current < (knownDur || Infinity) - 5 && relTarget > 0) {
+        v.currentTime = relTarget;
+      }
       pickAudioTrack();
       // A refreshed link for a paused video stays paused at the same spot.
       if (keepPausedRef.current) {
@@ -503,7 +516,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
     ) => {
       const targetId = candKey(target);
       lastRefreshedAtRef.current.set(targetId, Date.now());
-      if (v.currentTime > 1) resumeAt.current = v.currentTime;
+      if (v.currentTime > 1) resumeAt.current = mediaOffsetRef.current + v.currentTime;
       keepPausedRef.current = v.paused && v.currentTime > 1;
       saveNowRef.current();
       clearStall();
@@ -709,7 +722,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
           unwrapProxyUrl(target.url).proxied
         ) {
           gatewayFallbackKeyRef.current = targetId;
-          disableStreamGateway();
+          void reportGatewayFailure();
           if (hlsRef.current === hls) hlsRef.current = null;
           hls.destroy();
           attachHls(H, target.url, target);
@@ -855,7 +868,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
           unwrapProxyUrl(rawProxyUrl).proxied
         ) {
           gatewayFallbackKeyRef.current = targetId;
-          disableStreamGateway();
+          void reportGatewayFailure();
           if (shakaRef.current === player) {
             shakaRef.current = null;
             dashHeightsRef.current = [];
@@ -917,7 +930,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
         }
       })();
     };
-    const attachStream = (target: StreamCandidate) => {
+    const attachStreamNow = (target: StreamCandidate) => {
       // hls.js (~600 kB) and shaka-player are dynamically loaded only for HLS / DASH streams.
       if (target.kind === "hls") {
         // playbackUrl: the zero-copy loopback gateway when reachable, else the abxs: proxy as-is.
@@ -1008,8 +1021,10 @@ export function useStreamEngine(ctx: StreamEngineContext) {
       } else if (target.localPath) {
         const localPath = target.localPath;
         const audioIndex = localAudioRef.current;
+        const forceRemux = forceLocalRemuxRef.current;
+        forceLocalRemuxRef.current = false;
         const shouldFastPath = Boolean(
-          target.localWebReady && audioIndex == null && !localRemuxAttemptedRef.current,
+          !forceRemux && target.localWebReady && audioIndex == null && !localRemuxAttemptedRef.current,
         );
 
         const loadLocalAudioTracks = () => {
@@ -1065,7 +1080,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
             })
             .catch(() => {});
 
-          type PreparedResult = string | { url: string; isHls?: boolean; durationSec?: number | null };
+          type PreparedResult = string | { url: string; isHls?: boolean; durationSec?: number | null; startOffsetSec?: number | null };
           const startAtSec = resumeAt.current > 4 ? resumeAt.current : undefined;
           invoke<PreparedResult>("prepare_local_media", {
             path: localPath,
@@ -1086,6 +1101,12 @@ export function useStreamEngine(ctx: StreamEngineContext) {
                 typeof raw !== "string" && typeof raw.durationSec === "number" && Number.isFinite(raw.durationSec) && raw.durationSec > 0
                   ? raw.durationSec
                   : undefined;
+              const startOffsetSec =
+                typeof raw !== "string" && typeof raw.startOffsetSec === "number" && Number.isFinite(raw.startOffsetSec) && raw.startOffsetSec > 0
+                  ? raw.startOffsetSec
+                  : 0;
+              mediaOffsetRef.current = startOffsetSec;
+              setMediaOffsetSec(startOffsetSec);
               if (knownDurationSec) {
                 knownDurationRef.current = knownDurationSec;
                 setDur(knownDurationSec);
@@ -1096,7 +1117,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
                     if (shakaDestroyRef.current) await shakaDestroyRef.current;
                     if (!isCurrentAttach()) return;
                     attachHls(m.default, preparedUrl, target, {
-                      startPosition: resumeAt.current > 0 ? resumeAt.current : 0,
+                      startPosition: resumeAt.current > 0 ? Math.max(0, resumeAt.current - startOffsetSec) : 0,
                       isLocalTransmux: true,
                       knownDurationSec,
                     });
@@ -1133,11 +1154,17 @@ export function useStreamEngine(ctx: StreamEngineContext) {
           loadLocalAudioTracks();
         } else {
           localRetryFnRef.current = null;
-          runPrepareLocal(false);
+          runPrepareLocal(forceRemux);
         }
       } else {
         loadFile(playbackUrl(target.url));
       }
+    };
+    const attachStream = (target: StreamCandidate) => {
+      if (!native) return attachStreamNow(target);
+      void initStreamGateway().finally(() => {
+        if (isCurrentAttach()) attachStreamNow(target);
+      });
     };
     // Re-validate and refresh stale/expired stream URLs before playback.
     const candidateId = candKey(c);
@@ -1179,7 +1206,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
         refreshCtl.abort();
         if (refreshCtlRef.current === refreshCtl) refreshCtlRef.current = null;
         v.removeEventListener("loadedmetadata", seekAndPlay);
-        if (v.currentTime > 1) resumeAt.current = v.currentTime;
+        if (v.currentTime > 1) resumeAt.current = mediaOffsetRef.current + v.currentTime;
         stopActiveTorrent();
         destroyAttachedPlayers();
         releaseMediaIfUnmounted(v);
@@ -1200,7 +1227,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
       refreshCtlRef.current?.abort();
       refreshCtlRef.current = null;
       v.removeEventListener("loadedmetadata", seekAndPlay);
-      if (v.currentTime > 1) resumeAt.current = v.currentTime;
+      if (v.currentTime > 1) resumeAt.current = mediaOffsetRef.current + v.currentTime;
       stopActiveTorrent();
       destroyAttachedPlayers();
       releaseMediaIfUnmounted(v);
@@ -1260,7 +1287,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
         gatewayFallbackKeyRef.current !== candKey(target)
       ) {
         gatewayFallbackKeyRef.current = candKey(target);
-        disableStreamGateway();
+        void reportGatewayFailure();
         v.crossOrigin = "anonymous";
         v.src = target.url;
         v.load();

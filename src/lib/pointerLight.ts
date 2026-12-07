@@ -6,13 +6,13 @@ import { getSettings } from "./settings";
  * on liquid-glass surfaces and frosted cards.
  */
 const MAGNETS = ":is(.hero, .tp-top) .btn.play:not(:disabled), .cc-btn.main";
-const GLASS =
-  ".topbar-search, .topbar-theme, .topbar-dl, .search-box, .btn.glass, .btn-glass, .palette, .theme-popover, .dl-queue-pop, .dl-pop, .dl-modal, .qd-drawer, .person-modal, .trailer-pane, .col-pick-pop, .tp-servers-pop > .smart, .race-grid-wrap, .tp-telemetry-card, .nw-spotlight, .lp-card, .spread-lead, .reel-lead, .top-hit, .hover-preview";
+const GLASS = ".topbar-search, .topbar-theme, .topbar-dl, .search-box, .btn.glass, .btn-glass, .top-hit";
 const MAGNET_PX = 4;
 
 export function installPointerLight() {
   if (typeof window === "undefined" || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
   let last: PointerEvent | null = null;
+  let lastTarget: Element | null = null;
   let frame = 0;
   let mag: HTMLElement | null = null;
   let magRect: DOMRect | null = null;
@@ -55,6 +55,8 @@ export function installPointerLight() {
       return;
     }
     const target = e.target as Element | null;
+    if (target === lastTarget && !mag && !glass) return;
+    lastTarget = target;
     if (target?.closest?.(".player.idle")) {
       unmag();
       unglass();
@@ -88,8 +90,8 @@ export function installPointerLight() {
       glassRect ??= g.getBoundingClientRect();
       const r = glassRect;
       if (r.width && r.height) {
-        const px = `${Math.round(Math.max(0, Math.min(100, ((e.clientX - r.left) / r.width) * 100)))}%`;
-        const py = `${Math.round(Math.max(0, Math.min(100, ((e.clientY - r.top) / r.height) * 100)))}%`;
+        const px = `${Math.round(Math.max(0, Math.min(100, ((e.clientX - r.left) / r.width) * 100)) / 5) * 5}%`;
+        const py = `${Math.round(Math.max(0, Math.min(100, ((e.clientY - r.top) / r.height) * 100)) / 5) * 5}%`;
         if (px !== lastGx) {
           lastGx = px;
           g.style.setProperty("--gx", px);
@@ -115,6 +117,7 @@ export function installPointerLight() {
   );
   document.documentElement.addEventListener("pointerleave", () => {
     last = null;
+    lastTarget = null;
     unmag();
     unglass();
   });

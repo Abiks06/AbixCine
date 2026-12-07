@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { toast } from "./toast";
 
@@ -8,7 +9,36 @@ interface StartupInfo {
   logPath?: string | null;
 }
 
+interface SafeGpuState {
+  active: boolean;
+  resetQueued: boolean;
+}
+
 let reported = false;
+let safeGpu: SafeGpuState = { active: false, resetQueued: false };
+const listeners = new Set<() => void>();
+const emit = () => listeners.forEach((fn) => fn());
+
+export async function resetSafeGraphicsMode(): Promise<void> {
+  if (!isTauri()) return;
+  await invoke("reset_safe_mode");
+  safeGpu = { ...safeGpu, resetQueued: true };
+  emit();
+  toast("GPU will be used again from the next launch.");
+}
+
+export function useSafeGraphicsMode() {
+  const [state, setState] = useState(safeGpu);
+  useEffect(() => {
+    const onChange = () => setState(safeGpu);
+    listeners.add(onChange);
+    onChange();
+    return () => {
+      listeners.delete(onChange);
+    };
+  }, []);
+  return { ...state, reset: resetSafeGraphicsMode };
+}
 
 /**
  * Tell the native side the window rendered, so the next launch doesn't fall back to safe
@@ -20,19 +50,19 @@ export function reportAppReady() {
   invoke<StartupInfo>("app_ready")
     .then((info) => {
       if (!info?.safeMode) return;
-      toast(
-        info.safeModeNew
-          ? "The last launch didn't finish starting, so AbixCine is using safe graphics mode (GPU off). Picture enhancement may be unavailable."
-          : "Safe graphics mode is on (GPU off).",
-        {
-          action: {
-            label: "Use GPU again",
-            run: () => {
-              void invoke("reset_safe_mode").then(() => toast("GPU will be used again from the next launch."));
+      safeGpu = { active: true, resetQueued: false };
+      emit();
+      if (info.safeModeNew) {
+        toast(
+          "Two launches didn't finish starting, so AbixCine switched to safe graphics mode (GPU off).",
+          {
+            action: {
+              label: "Use GPU again",
+              run: () => void resetSafeGraphicsMode(),
             },
           },
-        },
-      );
+        );
+      }
     })
     .catch(() => {});
 }

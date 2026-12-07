@@ -46,10 +46,11 @@ export interface SubtitlesContext {
   episode: number | undefined;
   dashCollectorRef: MutableRefObject<DashCueCollector | null>;
   activeKey: string;
+  mediaOffsetRef?: MutableRefObject<number>;
 }
 
 export function useSubtitles(ctx: SubtitlesContext) {
-  const { media, flash, cur, mountedRef, isEmbed, title, originalLanguage, video, hlsRef, curRef, playing, episodes, dashSubIdRef, audio, shakaRef, season, initPtsRef, episode, dashCollectorRef, activeKey } = ctx;
+  const { media, flash, cur, mountedRef, isEmbed, title, originalLanguage, video, hlsRef, curRef, playing, episodes, dashSubIdRef, audio, shakaRef, season, initPtsRef, episode, dashCollectorRef, activeKey, mediaOffsetRef } = ctx;
   /* -------------------------------------------------------------- subtitles */
 
   const [pref, setPref] = useState<SubPref>(() => loadSubPref());
@@ -1040,7 +1041,7 @@ export function useSubtitles(ctx: SubtitlesContext) {
     const list = subTracksRef.current;
     const primTrack = selectedSubRef.current ? list.find((t) => t.id === selectedSubRef.current) : undefined;
     const secTrack = secondarySubRef.current ? list.find((t) => t.id === secondarySubRef.current) : undefined;
-    const tSec = v.currentTime || 0;
+    const tSec = (mediaOffsetRef?.current ?? 0) + (v.currentTime || 0);
     const hls = hlsRef.current;
 
     const resolve = (track: UnifiedSubTrack | undefined, offSec: number): { cues: SubtitleCue[]; activeFallback: boolean } => {
@@ -1165,7 +1166,7 @@ export function useSubtitles(ctx: SubtitlesContext) {
     const delayMs = (): number => {
       const list = subTracksRef.current;
       const ids = [selectedSubRef.current, secondarySubRef.current].filter((id): id is string => !!id);
-      const t = v.currentTime || 0;
+      const t = (mediaOffsetRef?.current ?? 0) + (v.currentTime || 0);
       let boundary = Infinity;
       for (const id of ids) {
         const track = list.find((x) => x.id === id);

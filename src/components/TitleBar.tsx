@@ -6,6 +6,7 @@ import { leaveGuest, signOut, useAuth } from "../lib/account";
 import { useDownloadBadgeState } from "../lib/downloads";
 import { useOnlineStatus } from "../lib/online";
 import { updateSettings, useSettings, type Settings } from "../lib/settings";
+import { useSafeGraphicsMode } from "../lib/startup";
 import { THEMES, resolveTheme } from "../lib/themes";
 import { availableSources } from "../sources/embeds";
 import { Avatar } from "./Avatar";
@@ -28,6 +29,17 @@ const NAV = [
   { to: "/list", code: "06", label: "List", full: "My List", icon: "bookmark" },
 ] as const;
 
+const SERVER_COUNT_KEY = "abx.serverCount.v1";
+
+function readCachedServerCount(sig: string): number | null {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SERVER_COUNT_KEY) || "null") as { sig?: string; count?: number } | null;
+    return raw && raw.sig === sig && typeof raw.count === "number" ? raw.count : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * How many servers will answer a Play press. The registry (every extractor) is a large module the
  * shell shouldn't pull into the startup bundle, so it is counted lazily; until it arrives the
@@ -35,19 +47,34 @@ const NAV = [
  */
 function useServerCount(s: Settings) {
   const quick = availableSources.filter((x) => !s.disabledSources?.includes(x.id) && (!x.extra || s.enabledExtras == null || s.enabledExtras.includes(x.id))).length;
-  const [exact, setExact] = useState<number | null>(null);
+  const sig = JSON.stringify([
+    s.disabledSources ?? [],
+    s.enabledExtras ?? [],
+    s.jellyfin?.enabled ?? false,
+    Boolean(s.downloadsPath),
+    s.libraryPaths.length > 0,
+  ]);
+  const [exact, setExact] = useState<number | null>(() => readCachedServerCount(sig));
   useEffect(() => {
+    const cached = readCachedServerCount(sig);
+    if (cached !== null) {
+      setExact(cached);
+      return;
+    }
     let live = true;
     const count = () =>
       import("../sources/registry")
-        .then((r) => live && setExact(r.PROVIDERS.filter((p) => p.isEnabled(s)).length))
+        .then((r) => {
+          if (!live) return;
+          const n = r.PROVIDERS.filter((p) => p.isEnabled(s)).length;
+          setExact(n);
+          try {
+            localStorage.setItem(SERVER_COUNT_KEY, JSON.stringify({ sig, count: n }));
+          } catch {
+            /* ignore */
+          }
+        })
         .catch(() => {});
-    if (exact !== null) {
-      void count();
-      return () => {
-        live = false;
-      };
-    }
     const w = window as Window & {
       requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number;
       cancelIdleCallback?: (id: number) => void;
@@ -59,7 +86,7 @@ function useServerCount(s: Settings) {
       if (idle !== undefined) w.cancelIdleCallback?.(idle);
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [s]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [sig]); // eslint-disable-line react-hooks/exhaustive-deps
   return exact ?? quick;
 }
 
@@ -136,6 +163,7 @@ export function TitleBar({ onOpenPalette }: { onOpenPalette: () => void }) {
   const { user } = useAuth();
   const s = useSettings();
   const isOnline = useOnlineStatus();
+  const safeGpu = useSafeGraphicsMode();
   const [activePop, setActivePop] = useState<"menu" | "themes" | "downloads" | null>(null);
   const menu = activePop === "menu";
   const themesOpen = activePop === "themes";
@@ -286,6 +314,21 @@ export function TitleBar({ onOpenPalette }: { onOpenPalette: () => void }) {
             >
               <i aria-hidden /> OFFLINE
             </Link>
+          )}
+          {safeGpu.active && (
+            <button
+              type="button"
+              className={`topbar-safe-gpu ${safeGpu.resetQueued ? "queued" : ""}`}
+              onClick={() => void safeGpu.reset()}
+              disabled={safeGpu.resetQueued}
+              title={
+                safeGpu.resetQueued
+                  ? "Safe graphics mode will turn off on the next launch"
+                  : "GPU compositing is off (safe graphics mode). Click to use GPU again from the next launch."
+              }
+            >
+              <i aria-hidden /> {safeGpu.resetQueued ? "GPU ON NEXT LAUNCH" : "SAFE GRAPHICS · USE GPU"}
+            </button>
           )}
           {isOnline && !ready && (
             <Link to="/settings#sources" className="topbar-status off" viewTransition title="Every server is switched off">

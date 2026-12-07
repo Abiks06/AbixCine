@@ -21,6 +21,8 @@ export interface ShortcutContext {
   toggle: () => void;
   seek: (d: number) => void;
   seekTo: (t: number) => void;
+  getTime?: () => number;
+  getDuration?: () => number;
   changeVol: (d: number) => void;
   toggleMute: (announce?: boolean) => void;
   changeSpeed: (dir: 1 | -1) => void;
@@ -95,7 +97,8 @@ export function handlePlayerKey(e: KeyboardEvent, ctx: ShortcutContext) {
   }
   if (k >= "0" && k <= "9" && k.length === 1) {
     const v = ctx.video.current;
-    if (v?.duration) ctx.seekTo((Number(k) / 10) * v.duration);
+    const dur = ctx.getDuration?.() ?? v?.duration ?? 0;
+    if (dur > 0) ctx.seekTo((Number(k) / 10) * dur);
     return;
   }
   switch (k) {
@@ -124,7 +127,7 @@ export function handlePlayerKey(e: KeyboardEvent, ctx: ShortcutContext) {
     case ",": case ".": {
       // Frame step, the way editors do it: only while paused.
       const v = ctx.video.current;
-      if (v && v.paused && !ctx.isEmbed) ctx.seekTo(v.currentTime + (k === "." ? 1 : -1) / 24);
+      if (v && v.paused && !ctx.isEmbed) ctx.seekTo((ctx.getTime?.() ?? v.currentTime) + (k === "." ? 1 : -1) / 24);
       break;
     }
     case "f": ctx.toggleFull(); break;

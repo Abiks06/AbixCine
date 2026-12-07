@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { ActiveReel } from "../components/ActiveReel";
 import { AiringStrip } from "../components/AiringStrip";
@@ -27,6 +27,29 @@ import { FEEDS, hasTmdb, loadFeed, peekFeed, TOP10 } from "../lib/tmdb";
 import { type Media } from "../lib/types";
 import { useAsync, useProgressiveFeeds } from "../lib/useAsync";
 import { useWatchlist } from "../lib/watchlist";
+
+function DeferredDrive({ limit }: { limit?: number }) {
+  const hostRef = useRef<HTMLDivElement>(null);
+  const [ready, setReady] = useState(() => typeof IntersectionObserver === "undefined");
+  useEffect(() => {
+    if (ready) return;
+    const el = hostRef.current;
+    if (!el) return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setReady(true);
+          io.disconnect();
+        }
+      },
+      { rootMargin: "500px" },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [ready]);
+  if (ready) return <DriveSection limit={limit} />;
+  return <div ref={hostRef} style={{ minHeight: 1 }} aria-hidden />;
+}
 
 export function Home() {
   const s = useSettings();
@@ -344,7 +367,7 @@ export function Home() {
 
         {isOnline && hasDownloads && <DownloadsVault compact limit={6} />}
 
-        <DriveSection limit={6} />
+        <DeferredDrive limit={6} />
 
         {showLane("series") && catalog && (
           <Row

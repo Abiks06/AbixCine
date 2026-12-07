@@ -117,10 +117,8 @@
   gap: 6px;
   padding: 6px;
   border-radius: 14px;
-  background-color: var(--glass-media);
+  background-color: rgb(12 13 18 / 0.82);
   background-image: var(--glass-sheen);
-  backdrop-filter: var(--glass-blur-sm);
-  -webkit-backdrop-filter: var(--glass-blur-sm);
   box-shadow: var(--glass-media-rim), 0 14px 36px -14px rgb(0 0 0 / 0.56);
 }
 .hero-strip {
@@ -237,7 +235,7 @@
   height: calc(100% - var(--top) - 42px);
   object-position: center;
 }
-.hero-bg.on .art img.in { animation: drift 22s linear both; will-change: transform; }
+.hero-bg.on .art img.in:not(.art-amb) { animation: drift 22s linear both; will-change: transform; }
 .hero.away .hero-bg.on .art img.in { animation-play-state: paused; }
 @keyframes drift { from { transform: scale(1.07) translate3d(0, -1%, 0); } to { transform: scale(1) translate3d(0, 0, 0); } }
 .hero-edge-fade {
@@ -317,6 +315,7 @@
 /* ---------- shelves & section heads ---------- */
 .shelves { display: flex; flex-direction: column; gap: 44px; padding-top: 26px; position: relative; }
 .shelf { position: relative; min-width: 0; }
+.shelves > .shelf { content-visibility: auto; contain-intrinsic-size: auto 340px; }
 .shelf-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px 20px; margin-bottom: 18px; padding-bottom: 10px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
 .shelf-title { min-width: 0; }
 .shelf-eyebrow { margin-bottom: 4px; font: 500 10px var(--f-mono); letter-spacing: 0.16em; text-transform: uppercase; color: var(--fg3); }
@@ -1020,17 +1019,6 @@
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(244px, 1fr)); gap: 26px 14px; }
 .grid .card { width: auto; }
 .grid:has(.port) { grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); }
-
-@supports (animation-timeline: view()) {
-  .shelves > .shelf:nth-child(n + 3 of .shelf) { view-timeline: --shelf block; }
-  .shelves > .shelf:nth-child(n + 3 of .shelf) :is(.card, .rank) {
-    animation-timeline: --shelf;
-    animation-delay: 0s;
-    animation-range: entry calc(min(var(--i, 0), 8) * 3%) entry calc(38% + min(var(--i, 0), 8) * 3%);
-  }
-  :root.reduce-motion .shelves > .shelf :is(.card, .rank) { animation-timeline: auto; }
-  @media (prefers-reduced-motion: reduce) { .shelves > .shelf :is(.card, .rank) { animation-timeline: auto !important; } }
-}
 
 /* fallback ranked style if Row ranked is used */
 .rank { position: relative; display: flex; flex-direction: column; gap: 6px; flex: none; scroll-snap-align: start; }

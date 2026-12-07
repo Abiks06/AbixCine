@@ -2477,10 +2477,11 @@ impl DownloadManager {
         let mut idx = load_index(&canonical);
         idx.items.retain(|it| Path::new(&it.file_path).is_file());
         let mut idx_changed = false;
+        let mut dir_cache: HashMap<PathBuf, CachedDirListing> = HashMap::new();
         for it in &mut idx.items {
             let prev_len = it.subtitle_paths.len();
             it.subtitle_paths.retain(|sp| Path::new(sp).is_file());
-            let discovered = discover_sidecars_for_video(Path::new(&it.file_path));
+            let discovered = discover_sidecars_for_video_cached(Path::new(&it.file_path), &mut dir_cache);
             let merged = merge_sidecar_paths(&mut it.subtitle_paths, discovered);
             if it.subtitle_paths.len() != prev_len || merged {
                 idx_changed = true;
@@ -2533,6 +2534,7 @@ impl DownloadManager {
             let app_c = app.clone();
             let mgr_c = manager().clone();
             tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                 let probed = tauri::async_runtime::spawn_blocking(move || {
                     let mut updates = Vec::new();
                     for (id, path) in legacy_to_probe {
@@ -2546,6 +2548,7 @@ impl DownloadManager {
                             );
                             updates.push((id, web_ready, m));
                         }
+                        std::thread::sleep(std::time::Duration::from_millis(150));
                     }
                     updates
                 })
