@@ -2090,6 +2090,12 @@ export function formatDownloadQuality(
       }
       return { label: qStr, verified: true, mismatch: false, title: `Verified ${qStr} stream` };
     }
+    // Not started yet: `quality` is only what the server advertises, and the engine picks the
+    // asked-for variant when the job starts (or holds it). Show the target, not the advert.
+    if (!job.resolvedQuality && asked && asked > 0 && asked !== q) {
+      const aStr = fmtQ(asked);
+      return { label: `Up to ${aStr}`, verified: false, mismatch: false, title: `Targeting ${aStr}; this server lists ${qStr}` };
+    }
     return { label: `~${qStr}`, verified: false, mismatch: false, title: `Reported ${qStr} stream` };
   }
   if (pref && pref > 0) {

@@ -189,6 +189,13 @@ describe("groupDownloadedTitles & formatting helpers", () => {
       label: "~720p",
       verified: false,
     });
+    // Queued: the server advertises 1080p but the season asked for 720p, which is what it will fetch.
+    expect(formatDownloadQuality({ quality: 1080, qualityVerified: false, preferredQuality: 720, requestedQuality: 720 })).toMatchObject({
+      label: "Up to 720p",
+      mismatch: false,
+    });
+    // Started: the engine's pick wins over the request in the label.
+    expect(formatDownloadQuality({ quality: 1080, resolvedQuality: 720, qualityVerified: false, requestedQuality: 720 })).toMatchObject({ label: "~720p" });
     expect(formatDownloadQuality({ preferredQuality: 1080 })).toMatchObject({
       label: "Up to 1080p",
       verified: false,
