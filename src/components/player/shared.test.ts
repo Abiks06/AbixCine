@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { convertCues, cueSignature } from "./shared";
+import { convertCues, cueSignature, revealIn } from "./shared";
 
 function makeTrackCueList(items: Array<Partial<VTTCue> & { startTime: number; endTime: number; text: string }>): TextTrackCueList {
   return items as unknown as TextTrackCueList;
@@ -67,5 +67,26 @@ describe("player shared subtitle helpers", () => {
     expect(sigDialogue).not.toBe(sigSign);
     expect(sigSign).not.toBe(sigMoved);
     expect(cueSignature([])).toBe("");
+  });
+});
+
+describe("revealIn", () => {
+  const box = (left: number, top: number, width: number, height: number) => ({ left, top, width, height, right: left + width, bottom: top + height }) as DOMRect;
+  const scroller = (rect: DOMRect) => ({ scrollLeft: 0, scrollTop: 0, getBoundingClientRect: () => rect }) as unknown as HTMLElement;
+  const el = (rect: DOMRect) => ({ getBoundingClientRect: () => rect }) as unknown as HTMLElement;
+
+  it("scrolls only the given scroller, just far enough to show the element", () => {
+    const s = scroller(box(0, 0, 200, 40));
+    revealIn(s, el(box(250, 0, 60, 30)));
+    expect(s.scrollLeft).toBe(110);
+    expect(s.scrollTop).toBe(0);
+  });
+
+  it("leaves a visible element alone and centres on request", () => {
+    const s = scroller(box(0, 0, 200, 400));
+    revealIn(s, el(box(10, 10, 50, 30)));
+    expect([s.scrollLeft, s.scrollTop]).toEqual([0, 0]);
+    revealIn(s, el(box(0, 900, 200, 100)), "center");
+    expect(s.scrollTop).toBe(750);
   });
 });

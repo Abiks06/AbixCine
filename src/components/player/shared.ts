@@ -271,3 +271,22 @@ export function bufferedAhead(v: HTMLVideoElement) {
 
 /** The toast's level bar for a volume, notched at 100% on the 0–200% boost range. */
 export const volMeter = (n: number) => ({ v: n / MAX_VOL, mark: 1 / MAX_VOL });
+
+/**
+ * Scroll `el` into view inside `scroller` only. Element.scrollIntoView also scrolls every
+ * scrollable ancestor, including the overflow:hidden fullscreen player, which then stays
+ * shifted sideways (the sheet is still translated off-screen when this runs).
+ */
+export function revealIn(scroller: HTMLElement | null, el: HTMLElement | null, mode: "nearest" | "center" = "nearest") {
+  if (!scroller || !el) return;
+  const s = scroller.getBoundingClientRect();
+  const r = el.getBoundingClientRect();
+  const axis = (start: number, size: number, sStart: number, sSize: number) => {
+    if (mode === "center") return start - sStart - (sSize - size) / 2;
+    if (start < sStart) return start - sStart;
+    if (start + size > sStart + sSize) return start + size - (sStart + sSize);
+    return 0;
+  };
+  scroller.scrollLeft += axis(r.left, r.width, s.left, s.width);
+  scroller.scrollTop += axis(r.top, r.height, s.top, s.height);
+}

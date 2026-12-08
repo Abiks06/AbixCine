@@ -46,7 +46,7 @@ import { Icon } from "./Icon";
 import { loadShowSpeed, saveShowSpeed, showKeyFor } from "../lib/showSpeed";
 import { SubtitleOverlay } from "./SubtitleOverlay";
 import { SubtitleSheet } from "./SubtitleSheet";
-import { MAX_VOL, SLOW_MS, SPEEDS, TIME_LEFT_KEY, bufferedAhead, candKey, readEmbedMessage, volMeter, withStart, type Sheet, type EpisodeNav, type PlayerMedia, type SleepTimer, type VideoFit } from "./player/shared";
+import { MAX_VOL, SLOW_MS, SPEEDS, TIME_LEFT_KEY, bufferedAhead, candKey, revealIn, readEmbedMessage, volMeter, withStart, type Sheet, type EpisodeNav, type PlayerMedia, type SleepTimer, type VideoFit } from "./player/shared";
 import { EpisodeSheet, ServerSheet, UpNext, CaughtUpCard } from "./player/sheets";
 import { AudioPanel, CastPanel, FailureCard, OfflineCard, PicturePanel, ShortcutsDialog } from "./player/panels";
 import { Ambilight } from "./player/Ambilight";
@@ -184,7 +184,8 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   useEffect(() => {
     if (!sheet) return;
     const id = requestAnimationFrame(() => {
-      document.querySelector(".psheet .ps-tabs .on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      const tab = document.querySelector<HTMLElement>(".psheet .ps-tabs .on");
+      revealIn(tab?.closest<HTMLElement>(".ps-tabs") ?? null, tab);
     });
     return () => cancelAnimationFrame(id);
   }, [sheet]);
@@ -873,6 +874,17 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   const { pipOk, pipOn, togglePip } = usePip(video, isEmbed, flash);
 
   const { isFull, setFull, toggleFull } = useFullscreen(wrap, mountedRef);
+  // The player clips its overflow, so nothing should ever scroll it. If a scrollIntoView or
+  // focus() somewhere inside does, the whole stage stays shifted (worst in fullscreen): undo it.
+  useEffect(() => {
+    const el = wrap.current;
+    if (!el) return;
+    const undo = () => {
+      if (el.scrollLeft || el.scrollTop) el.scrollTo(0, 0);
+    };
+    el.addEventListener("scroll", undo, { passive: true });
+    return () => el.removeEventListener("scroll", undo);
+  }, []);
   const leave = () => {
     // The 5-second progress timer may not have fired yet: save where you actually stopped.
     saveNow();

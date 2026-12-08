@@ -12,7 +12,7 @@ import type { SessionSnapshot } from "../../sources/session";
 import type { StreamCandidate } from "../../sources/types";
 import { Icon } from "../Icon";
 import { SourceBoard } from "../SourceBoard";
-import type { EpisodeNav } from "./shared";
+import { revealIn, type EpisodeNav } from "./shared";
 
 /* ------------------------------------------------------------------ servers */
 
@@ -120,7 +120,7 @@ export const EpisodeSheet = memo(function EpisodeSheet({ nav, onPick }: { nav: E
     if (scrolledSeasonRef.current === season) return;
     if (!curRef.current) return;
     scrolledSeasonRef.current = season;
-    curRef.current.scrollIntoView({ block: "center" });
+    revealIn(curRef.current.closest<HTMLElement>(".ps-body"), curRef.current, "center");
   }, [eps, season]);
 
   const fullList: Episode[] =
