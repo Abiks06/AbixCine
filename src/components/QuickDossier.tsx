@@ -12,7 +12,7 @@ import {
 } from "../lib/catalog";
 import { closeDossier, useDossier } from "../lib/dossier";
 import { getTrackingState, useAiringFor, useNowMinute } from "../lib/airing";
-import { fmtAirBadge, fmtDate, fmtRuntime } from "../lib/format";
+import { fmtAirBadge, fmtDate, fmtLocal, fmtRuntime } from "../lib/format";
 import { previewLight } from "../lib/light";
 import { playHref } from "../lib/play";
 import { useMatchedProgress } from "../lib/progress";
@@ -139,7 +139,7 @@ function DrawerBody({ media, closing }: { media: Media; closing: boolean }) {
 
   const endsAt = useMemo(() => {
     if (!d.runtime) return null;
-    return new Date(Date.now() + d.runtime * 60_000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12: false });
+    return fmtLocal(new Date(Date.now() + d.runtime * 60_000), { hour: "2-digit", minute: "2-digit", hour12: false });
   }, [d.runtime]);
 
   const director = d.crew.find((c) => /^(Chief )?Director$/i.test(c.job))?.name;

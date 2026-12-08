@@ -229,11 +229,22 @@
 .hero-bg .art { position: absolute; inset: 0; aspect-ratio: auto; height: 100%; background: var(--bg); }
 .hero-bg .art img { object-position: 62% 24%; }
 .hero-bg .art img.art-amb { filter: blur(26px) brightness(0.62) saturate(1.6); }
+/* Portrait-only art (most anime): full-height key art on the right that melts into its own
+   ambient light, instead of a poster floating in a box. Masked, not drop-shadowed: a filter on
+   a picture this size is repainted every frame of the drift. */
 .hero-bg .art img.art-fg {
-  inset: calc(var(--top) + 12px) max(var(--pad), 3.5%) 30px 47%;
-  width: calc(53% - max(var(--pad), 3.5%));
-  height: calc(100% - var(--top) - 42px);
-  object-position: center;
+  inset: 0 0 0 auto;
+  width: auto;
+  height: 100%;
+  aspect-ratio: 2 / 3;
+  max-width: 58%;
+  object-fit: cover;
+  object-position: center 18%;
+  filter: none;
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 26%), linear-gradient(0deg, transparent 0%, #000 22%);
+  -webkit-mask-composite: source-in;
+  mask-image: linear-gradient(90deg, transparent 0%, #000 26%), linear-gradient(0deg, transparent 0%, #000 22%);
+  mask-composite: intersect;
 }
 .hero-bg.on .art img.in:not(.art-amb) { animation: drift 22s linear both; will-change: transform; }
 .hero.away .hero-bg.on .art img.in { animation-play-state: paused; }
@@ -333,7 +344,7 @@
 .nav-btn:active:not(:disabled) { transform: scale(0.94); }
 .nav-btn:disabled { opacity: 0.25; }
 
-.track { display: flex; gap: 16px; overflow-x: auto; overscroll-behavior-x: contain; padding: 8px var(--pad) 18px; margin: -8px calc(var(--pad) * -1) -10px; scroll-padding-inline: var(--pad); scroll-snap-type: x proximity; scrollbar-width: none; }
+.track { display: flex; gap: 16px; overflow-x: auto; overscroll-behavior-x: contain; padding: 14px var(--pad) 18px; margin: -14px calc(var(--pad) * -1) -10px; scroll-padding-inline: var(--pad); scroll-snap-type: x proximity; scrollbar-width: none; }
 .track[data-edge-left="1"] { -webkit-mask-image: linear-gradient(90deg, transparent, #000 28px, #000 100%); mask-image: linear-gradient(90deg, transparent, #000 28px, #000 100%); }
 .track[data-edge-right="1"] { -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(90deg, #000 0%, #000 calc(100% - 28px), transparent); }
 .track[data-edge-left="1"][data-edge-right="1"] { -webkit-mask-image: linear-gradient(90deg, transparent, #000 28px, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(90deg, transparent, #000 28px, #000 calc(100% - 28px), transparent); }
@@ -677,20 +688,30 @@
   background: var(--s1);
   border: 1px solid rgb(255 255 255 / 0.08);
   box-shadow: var(--card-shadow);
-  transition: border-color var(--base) var(--ease), transform var(--emph) var(--ease-out), box-shadow var(--emph) var(--ease-out);
+  /* Transform and opacity only: the lift is composited, nothing repaints while it runs. */
+  transition: border-color var(--base) var(--ease), transform var(--emph) var(--ease-ios);
 }
+/* Focus sheen: a soft specular band across the artwork when a card is lifted. */
+.card .art-wrap::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  border-radius: inherit;
+  background: linear-gradient(118deg, rgb(255 255 255 / 0.16) 0%, rgb(255 255 255 / 0.04) 32%, transparent 52%);
+  opacity: 0;
+  transition: opacity var(--emph) var(--ease);
+}
+.card:hover .art-wrap::after, .card:focus-within .art-wrap::after { opacity: 1; }
 :root[data-mode="light"] .card .art-wrap {
   border-color: rgb(24 22 20 / 0.09);
 }
 .card.port .art-wrap { aspect-ratio: 2 / 3; }
 .card .art-wrap > .art { position: absolute; inset: 0; aspect-ratio: auto; height: 100%; }
 .card:hover .art-wrap, .card:focus-within .art-wrap {
-  transform: translateY(-2px);
-  border-color: color-mix(in oklab, var(--tone) 48%, var(--line-3));
-  box-shadow: var(--card-hover-shadow);
-}
-.card:hover .art img.in, .card:focus-within .art img.in {
-  transform: scale(1.028);
+  transform: translateY(-4px) scale(1.035);
+  border-color: color-mix(in oklab, var(--tone) 40%, var(--line-3));
 }
 .card:active .art-wrap { transform: scale(0.985); transition-duration: var(--fast); }
 .card[data-preview-open="1"] .art-wrap { transform: none; }

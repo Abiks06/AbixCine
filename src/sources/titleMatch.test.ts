@@ -5,7 +5,7 @@ import { pickBestTmdbMatch, resolveTmdbId, searchedTmdbMatch } from "./embeds";
 import { pickBestCastleHit } from "./extractors/castle";
 import { pickBestOttMatch } from "./extractors/onetouchtv";
 import { jellyfinProvider } from "./jellyfin";
-import { matchTargetFor, normalizeMatchTitle, pickTitleMatch, splitSeasonSuffix } from "./titleMatch";
+import { assessTitleMatch, isSubtitleDrop, matchTargetFor, normalizeMatchTitle, pickTitleMatch, splitSeasonSuffix } from "./titleMatch";
 
 /**
  * "Some servers return the wrong movie": watching The Odyssey (Christopher Nolan, 2026) played
@@ -242,5 +242,40 @@ describe("Jellyfin only plays the library item that is this title", () => {
     expect(out).toHaveLength(1);
     expect(out[0].url).toContain("/Videos/new/");
     expect(out[0].matched).toEqual({ title: "The Odyssey", year: 2026 });
+  });
+});
+
+describe("title variants that are still the same film", () => {
+  const shangChi = { titles: ["Shang-Chi and the Legend of the Ten Rings"], kind: "movie" as const, year: 2021 };
+
+  it("ignores spacing differences (ShangChi vs Shang-Chi)", () => {
+    expect(assessTitleMatch(shangChi, { titles: ["ShangChi and the Legend of the Ten Rings"], year: 2021 }).ok).toBe(true);
+  });
+
+  it("accepts a dropped subtitle only with the exact year", () => {
+    expect(assessTitleMatch(shangChi, { titles: ["Shang-Chi"], year: 2021 }).ok).toBe(true);
+    expect(assessTitleMatch(shangChi, { titles: ["Shang-Chi"], year: 2022 }).ok).toBe(false);
+    expect(assessTitleMatch(shangChi, { titles: ["Shang-Chi"] }).ok).toBe(false);
+  });
+
+  it("prefers the full title over the shortened one", () => {
+    const pick = pickTitleMatch(
+      [
+        { t: "Shang-Chi", y: 2021 },
+        { t: "Shang-Chi and the Legend of the Ten Rings", y: 2021 },
+      ],
+      shangChi,
+      (x) => ({ titles: [x.t], year: x.y }),
+    );
+    expect(pick?.title).toBe("Shang-Chi and the Legend of the Ten Rings");
+  });
+
+  it("never treats a sequel or a longer different film as a dropped subtitle", () => {
+    expect(isSubtitleDrop("scream", "scream 6")).toBe(false);
+    expect(isSubtitleDrop("sing", "sing street")).toBe(false);
+    expect(isSubtitleDrop("wonder", "wonder woman")).toBe(false);
+    expect(isSubtitleDrop("dune", "dune part two")).toBe(false);
+    expect(isSubtitleDrop("us", "us and them")).toBe(false);
+    expect(assessTitleMatch({ titles: ["Scream VI"], kind: "movie", year: 2023 }, { titles: ["Scream"], year: 2023 }).ok).toBe(false);
   });
 });

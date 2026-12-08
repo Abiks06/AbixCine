@@ -18,7 +18,7 @@ import { closeHoverPreviewNow } from "./lib/hoverPreview";
 import { syncThemeLight } from "./lib/light";
 import { getSettings, useSettings } from "./lib/settings";
 import { applyThemeToDom, resolveTheme } from "./lib/themes";
-import { installErrorLog, reportAppReady } from "./lib/startup";
+import { getLogPath, installErrorLog, isChunkLoadError, logFrontendError, reloadForFreshChunks, reportAppReady } from "./lib/startup";
 import { installTvMode, setTvMode } from "./lib/tvMode";
 import { Auth } from "./pages/Auth";
 import { Home } from "./pages/Home";
@@ -49,7 +49,7 @@ function preloadPages() {
   idle(next);
 }
 
-class RouteErrorBoundary extends Component<{ resetKey: string; children: ReactNode }, { error: Error | null }> {
+class RouteErrorBoundary extends Component<{ resetKey: string; framed?: boolean; children: ReactNode }, { error: Error | null }> {
   state: { error: Error | null } = { error: null };
 
   static getDerivedStateFromError(error: Error) {
@@ -63,21 +63,44 @@ class RouteErrorBoundary extends Component<{ resetKey: string; children: ReactNo
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
-    console.error("AbixCine route error:", error, info);
+    logFrontendError(`screen crashed (${this.props.resetKey})`, error, info.componentStack ?? undefined);
+    if (isChunkLoadError(error)) reloadForFreshChunks();
   }
 
   render() {
-    if (this.state.error) return <Crash error={this.state.error} onRetry={() => this.setState({ error: null })} />;
+    // The player hides the title bar: a crash there brings its own window bar.
+    if (this.state.error) return <Crash error={this.state.error} framed={this.props.framed} onRetry={() => this.setState({ error: null })} />;
     return this.props.children;
   }
 }
 
-function Crash({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
-  const msg = error instanceof Error ? error.message : typeof error === "string" ? error : "unexpected error";
+/**
+ * The window has no native frame: a crash screen that replaced the app's title bar used to leave
+ * people unable to move, maximise or close it. This is the minimum bar those need.
+ */
+function CrashWindowBar() {
+  if (!isTauri()) return null;
+  const w = getCurrentWindow();
   return (
+    <div className="crash-bar" data-tauri-drag-region onDoubleClick={() => void w.toggleMaximize()}>
+      <span className="crash-bar-name" data-tauri-drag-region>AbixCine</span>
+      <div className="crash-bar-acts">
+        <button aria-label="Minimize" onClick={() => void w.minimize()}>&#8211;</button>
+        <button aria-label="Maximize" onClick={() => void w.toggleMaximize()}>&#9633;</button>
+        <button aria-label="Close" className="close" onClick={() => void w.close()}>&#10005;</button>
+      </div>
+    </div>
+  );
+}
+
+function Crash({ error, onRetry, framed }: { error: unknown; onRetry?: () => void; framed?: boolean }) {
+  const msg = error instanceof Error ? error.message : typeof error === "string" ? error : "unexpected error";
+  const logPath = getLogPath();
+  const body = (
     <div className="page empty">
       <h3>This screen hit a snag</h3>
       <p>{msg || "unexpected error"}</p>
+      {logPath && <p className="muted crash-log">Details were saved to {logPath}</p>}
       <div className="acts" style={{ justifyContent: "center" }}>
         <button className="btn play sm" onClick={() => (onRetry ? onRetry() : window.location.reload())}>Try again</button>
         <button
@@ -93,24 +116,42 @@ function Crash({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
       </div>
     </div>
   );
+  if (!framed) return body;
+  return (
+    <div className="app crash-shell">
+      <CrashWindowBar />
+      {body}
+    </div>
+  );
 }
 
 /** A chunk that failed to load (offline mid-session) or a loader that threw. */
 function RouteCrash() {
   const error = useRouteError();
+  const logged = useRef(false);
+  useEffect(() => {
+    if (logged.current || (isRouteErrorResponse(error) && error.status === 404)) return;
+    logged.current = true;
+    logFrontendError("app shell crashed", error);
+    if (isChunkLoadError(error)) reloadForFreshChunks();
+  }, [error]);
   // An address no screen answers to (an old bookmark, a mistyped deep link) isn't a crash.
   if (isRouteErrorResponse(error) && error.status === 404) {
     return (
-      <div className="page empty">
-        <h3>Nothing lives at this address</h3>
-        <p>The link may be from an older version of AbixCine.</p>
-        <div className="acts" style={{ justifyContent: "center" }}>
-          <button className="btn play sm" onClick={() => { window.location.hash = "#/"; }}>Back to Home</button>
+      <div className="app crash-shell">
+        <CrashWindowBar />
+        <div className="page empty">
+          <h3>Nothing lives at this address</h3>
+          <p>The link may be from an older version of AbixCine.</p>
+          <div className="acts" style={{ justifyContent: "center" }}>
+            <button className="btn play sm" onClick={() => { window.location.hash = "#/"; }}>Back to Home</button>
+          </div>
         </div>
       </div>
     );
   }
-  return <Crash error={error} />;
+  // This replaces the whole shell, title bar included: bring a window bar along.
+  return <Crash error={error} framed />;
 }
 
 installErrorLog();
@@ -286,7 +327,7 @@ function Shell() {
         <>
           {!watching && <TitleBar onOpenPalette={() => setPalette(true)} />}
           <main ref={main} className="main" onScroll={onScroll}>
-            <RouteErrorBoundary resetKey={loc.pathname}>
+            <RouteErrorBoundary resetKey={loc.pathname} framed={watching}>
               <Outlet />
             </RouteErrorBoundary>
           </main>

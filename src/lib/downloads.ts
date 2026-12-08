@@ -64,6 +64,8 @@ export interface DownloadJob {
   audio?: string;
   quality?: number;
   preferredQuality?: number;
+  /** What the user asked for. Unlike `preferredQuality` it never follows an approved lower quality. */
+  requestedQuality?: number;
   preferredFormat?: DownloadFormat;
   qualityPolicy?: DownloadQualityPolicy;
   availableQuality?: number;
@@ -109,6 +111,8 @@ export interface DownloadedEntry {
   audio?: string;
   quality?: number;
   qualityVerified?: boolean;
+  /** Resolution the user asked for when it was downloaded (missing on older files). */
+  requestedQuality?: number;
   videoCodec?: string;
   container?: string;
   webReady?: boolean;
@@ -628,7 +632,32 @@ export async function migrateDownloadsFolder(
   return { root: initializedRoot, movedFiles: res.movedFiles, migrated: res.migrated };
 }
 
-export async function initDownloads(): Promise<void> {
+let initPromise: Promise<void> | null = null;
+
+/**
+ * Resolves once the saved downloads folder has been registered with the backend (or that
+ * failed), capped at `timeoutMs`. Until then the backend refuses to serve files from it, so the
+ * Downloaded source must not look for or check files before this: a copy found too early used to
+ * fail its check, show as "standby", and lose to an online server.
+ */
+export function downloadsReady(timeoutMs = 4000): Promise<void> {
+  if (!isTauri()) return Promise.resolve();
+  const p = initPromise ?? initDownloads();
+  let t: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    p.catch(() => undefined),
+    new Promise<void>((r) => {
+      t = setTimeout(r, timeoutMs);
+    }),
+  ]).finally(() => clearTimeout(t));
+}
+
+export function initDownloads(): Promise<void> {
+  initPromise ??= initDownloadsOnce().catch(() => undefined);
+  return initPromise;
+}
+
+async function initDownloadsOnce(): Promise<void> {
   if (!isTauri()) return;
   await attachProgressListener();
   void getDefaultDownloadsDir();
@@ -1253,7 +1282,9 @@ export async function switchDownloadSource(
 ): Promise<DownloadJob | null> {
   if (!isTauri()) return null;
   const existing = state.jobs.find((j) => j.id === id);
-  const targetQ = preferredQuality ?? existing?.preferredQuality ?? getDownloadQuality(getSettings());
+  // Another server is looked for at the resolution the user asked for, not one approved as a fallback.
+  const targetQ =
+    preferredQuality ?? existing?.requestedQuality ?? existing?.preferredQuality ?? getDownloadQuality(getSettings());
   const pref = loadSubPref();
   const source = buildDownloadSource(candidate, pref, targetQ);
   const seenUrls = new Set<string>([source.url.toLowerCase()]);
@@ -1905,10 +1936,13 @@ export function hasDownloadedEpisode(
 }
 
 /** Compact resolution tag such as "4K ✓" or "1080p" for episode pills and summary cards. */
-export function formatQualityTag(quality?: number, verified?: boolean): string | null {
+const fmtRes = (n: number) => (n >= 2160 ? "4K" : `${n}p`);
+
+/** "720p ✓", or "720p ✓ (asked 1080p)" when the file differs from what was requested. */
+export function formatQualityTag(quality?: number, verified?: boolean, requested?: number): string | null {
   if (!quality || quality <= 0) return null;
-  const label = quality >= 2160 ? "4K" : `${quality}p`;
-  return verified ? `${label} ✓` : label;
+  const label = verified ? `${fmtRes(quality)} ✓` : fmtRes(quality);
+  return requested && requested > 0 && requested !== quality ? `${label} (asked ${fmtRes(requested)})` : label;
 }
 
 export interface SeasonDownloadProgress {
@@ -2036,24 +2070,33 @@ export function fmtEta(sec?: number): string {
 
 /** Compact, user-friendly quality label & verification status for UI badges and toasts. */
 export function formatDownloadQuality(
-  job: Pick<DownloadJob, "resolvedQuality" | "quality" | "preferredQuality" | "qualityVerified">,
-): { label: string; verified: boolean; title: string } {
+  job: Pick<DownloadJob, "resolvedQuality" | "quality" | "preferredQuality" | "qualityVerified" | "requestedQuality">,
+): { label: string; verified: boolean; title: string; mismatch: boolean } {
   const q = job.resolvedQuality ?? job.quality;
   const pref = job.preferredQuality;
-  const fmtQ = (n: number) => (n >= 2160 ? "4K" : `${n}p`);
+  const asked = job.requestedQuality ?? pref;
+  const fmtQ = fmtRes;
   if (q && q > 0) {
     const qStr = fmtQ(q);
     if (job.qualityVerified) {
-      const prefNote = pref ? ` (target: ${fmtQ(pref)})` : "";
-      return { label: qStr, verified: true, title: `Verified ${qStr} stream${prefNote}` };
+      // Requested vs actual: a verified file at another resolution says so in the badge itself.
+      if (asked && asked > 0 && asked !== q) {
+        return {
+          label: `${qStr} (asked ${fmtQ(asked)})`,
+          verified: true,
+          mismatch: true,
+          title: `Verified ${qStr}. You asked for ${fmtQ(asked)}; it wasn't available from this server.`,
+        };
+      }
+      return { label: qStr, verified: true, mismatch: false, title: `Verified ${qStr} stream` };
     }
-    return { label: `~${qStr}`, verified: false, title: `Reported ${qStr} stream` };
+    return { label: `~${qStr}`, verified: false, mismatch: false, title: `Reported ${qStr} stream` };
   }
   if (pref && pref > 0) {
     const pStr = fmtQ(pref);
-    return { label: `Up to ${pStr}`, verified: false, title: `Targeting ${pStr} quality` };
+    return { label: `Up to ${pStr}`, verified: false, mismatch: false, title: `Targeting ${pStr} quality` };
   }
-  return { label: "Auto", verified: false, title: "Best available quality" };
+  return { label: "Auto", verified: false, mismatch: false, title: "Best available quality" };
 }
 
 /** Human-readable transfer badge reflecting picked output container (e.g. "HLS → MKV", "DASH → MP4", "MKV"). */

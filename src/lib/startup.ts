@@ -15,6 +15,10 @@ interface SafeGpuState {
 }
 
 let reported = false;
+let logPath: string | null = null;
+
+/** Where startup.log lives on this PC (known once the app reported ready), for crash screens. */
+export const getLogPath = () => logPath;
 let safeGpu: SafeGpuState = { active: false, resetQueued: false };
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((fn) => fn());
@@ -49,6 +53,7 @@ export function reportAppReady() {
   reported = true;
   invoke<StartupInfo>("app_ready")
     .then((info) => {
+      if (info?.logPath) logPath = info.logPath;
       if (!info?.safeMode) return;
       safeGpu = { active: true, resetQueued: false };
       emit();
@@ -65,6 +70,46 @@ export function reportAppReady() {
       }
     })
     .catch(() => {});
+}
+
+const describe = (e: unknown) =>
+  e instanceof Error ? `${e.name}: ${e.message}
+${e.stack ?? ""}` : typeof e === "string" ? e : JSON.stringify(e) ?? String(e);
+
+/**
+ * Write an error React caught (an error boundary swallows it, so window.onerror never sees it)
+ * to startup.log, where a user reporting a problem can find it.
+ */
+export function logFrontendError(context: string, error: unknown, extra?: string) {
+  const message = `${context}: ${describe(error)}${extra ? `
+${extra}` : ""}`;
+  console.error(message);
+  if (!isTauri()) return;
+  void invoke("log_frontend_error", { message }).catch(() => {});
+}
+
+/** A lazy screen's code is gone (the app updated underneath an open window, or went offline). */
+export function isChunkLoadError(error: unknown): boolean {
+  const m = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  return /Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module|ChunkLoadError/i.test(m);
+}
+
+const CHUNK_RELOAD_KEY = "abx.chunkReloadAt";
+
+/**
+ * Reload once to pick up the current build's code after a chunk failed to load. Returns false
+ * when we already tried in the last minute (then the crash screen shows instead of a reload loop).
+ */
+export function reloadForFreshChunks(): boolean {
+  try {
+    const last = Number(sessionStorage.getItem(CHUNK_RELOAD_KEY) || 0);
+    if (Date.now() - last < 60_000) return false;
+    sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()));
+  } catch {
+    return false;
+  }
+  window.location.reload();
+  return true;
 }
 
 /** Uncaught renderer errors go to startup.log too, where a remote user can find them. */

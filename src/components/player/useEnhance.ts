@@ -4,10 +4,20 @@
  * used for embeds (whose pixels are cross-origin). Split out of Player.tsx (PERF-06).
  */
 import { useEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
-import { ENHANCE_MODES, startEnhancer, type EnhanceMode, type Enhancer, type EnhancerStats } from "../../lib/enhance";
+import { ENHANCE_MODES, startEnhancer, type EnhanceMode, type EnhanceProfile, type Enhancer, type EnhancerStats } from "../../lib/enhance";
 import { ENHANCE_KEY, loadEnhance } from "./shared";
 
 export type EnhanceState = "idle" | "starting" | "on" | "error";
+
+const PROFILE_KEY = "abx.enhance.profile";
+
+function loadProfile(): EnhanceProfile {
+  try {
+    return localStorage.getItem(PROFILE_KEY) === "locked" ? "locked" : "adaptive";
+  } catch {
+    return "adaptive";
+  }
+}
 
 export function useEnhance(opts: {
   video: RefObject<HTMLVideoElement>;
@@ -27,6 +37,11 @@ export function useEnhance(opts: {
   flashRef.current = opts.flash;
 
   const [enhance, setEnhance] = useState<EnhanceMode>(loadEnhance);
+  const [profile, setProfileState] = useState<EnhanceProfile>(loadProfile);
+  /** Locked profile: why the GPU is behind right now (null when it keeps up). */
+  const [strain, setStrain] = useState<string | null>(null);
+  /** Bumped by "Try again" to restart the chosen mode after a fallback. */
+  const [attempt, setAttempt] = useState(0);
   const [enhancing, setEnhancing] = useState<EnhanceState>("idle");
   /**
    * Before/after: the upscaled canvas sits exactly over the video, so clipping it shows the original
@@ -54,14 +69,22 @@ export function useEnhance(opts: {
   const pickEnhance = (m: EnhanceMode) => {
     setEnhError(null);
     setEnhance(m);
+    // Picking the mode that fell back is a request to try it again.
+    if (m === enhance && enhancing === "error") setAttempt((n) => n + 1);
     try { localStorage.setItem(ENHANCE_KEY, m); } catch { /* ignore */ }
   };
+  const setProfile = (p: EnhanceProfile) => {
+    setProfileState(p);
+    try { localStorage.setItem(PROFILE_KEY, p); } catch { /* ignore */ }
+  };
+  const retryEnhance = () => setAttempt((n) => n + 1);
   useEffect(() => {
     try { localStorage.setItem("abx.vivid", vivid ? "1" : "0"); } catch { /* ignore */ }
   }, [vivid]);
 
   useEffect(() => {
     const v = video.current, c = canvas.current;
+    setStrain(null);
     if (enhance === "off" || isEmbed || preparingLocal || !v || !c) {
       setEnhancing("idle");
       setEnhError(null);
@@ -76,6 +99,13 @@ export function useEnhance(opts: {
     setEnhError(null);
     startEnhancer(v, c, enhance, {
       signal: ac.signal,
+      profile,
+      // Locked: the mode stays; tell the viewer why playback may stutter, and when it recovers.
+      onStrain: (behind, why) => {
+        if (stopped) return;
+        setStrain(behind ? why : null);
+        if (behind) flash(`GPU is behind (${why}). Keeping ${ENHANCE_MODES.find((m) => m.id === enhance)?.name} as you chose`);
+      },
       // The governor stepped down because the GPU couldn't keep up: say so, and stop if it reached "off".
       onDowngrade: (to, why) => {
         if (stopped) return;
@@ -89,6 +119,16 @@ export function useEnhance(opts: {
           return;
         }
         flash(`Enhancement eased to ${ENHANCE_MODES.find((m) => m.id === to)?.name} (${why})`);
+      },
+      // Headroom: back toward the chosen mode, or 2× upscaling added on top of it.
+      onUpgrade: (to, why) => {
+        if (stopped) return;
+        const st = eng?.stats();
+        flash(
+          st?.boosted && to === enhance
+            ? `GPU has room (${why}): added 2× upscaling`
+            : `Enhancement back up to ${ENHANCE_MODES.find((m) => m.id === to)?.name} (${why})`,
+        );
       },
       // Hardware context loss, uncaptured shader error, or CORS taint: fall back to native <video>.
       onFallback: (why) => {
@@ -123,7 +163,7 @@ export function useEnhance(opts: {
       eng?.stop();
       setEnhStats(null);
     };
-  }, [enhance, sourceUrl, isEmbed, preparingLocal]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [enhance, profile, attempt, sourceUrl, isEmbed, preparingLocal]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Live stats for the Picture panel ONLY while that panel is open — prevents 1 Hz full-Player re-renders.
   useEffect(() => {
@@ -136,5 +176,21 @@ export function useEnhance(opts: {
     return () => window.clearInterval(t);
   }, [statsActive, enhancing]);
 
-  return { enhance, pickEnhance, enhancing, enhError, enhStats, compareAt, setCompareAt, comparing, onCompareDrag, vivid, setVivid };
+  return {
+    enhance,
+    pickEnhance,
+    profile,
+    setProfile,
+    strain,
+    retryEnhance,
+    enhancing,
+    enhError,
+    enhStats,
+    compareAt,
+    setCompareAt,
+    comparing,
+    onCompareDrag,
+    vivid,
+    setVivid,
+  };
 }

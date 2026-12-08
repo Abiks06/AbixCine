@@ -198,6 +198,24 @@ describe("groupDownloadedTitles & formatting helpers", () => {
     expect(formatQualityTag(undefined)).toBeNull();
   });
 
+  it("shows the requested resolution next to the actual one when they differ", () => {
+    // The user approved 720p after 1080p wasn't found: preferredQuality follows, requestedQuality doesn't.
+    expect(
+      formatDownloadQuality({ resolvedQuality: 720, qualityVerified: true, preferredQuality: 720, requestedQuality: 1080 }),
+    ).toMatchObject({ label: "720p (asked 1080p)", mismatch: true });
+    // Older jobs without requestedQuality compare against the target.
+    expect(formatDownloadQuality({ resolvedQuality: 1080, qualityVerified: true, preferredQuality: 720 })).toMatchObject({
+      label: "1080p (asked 720p)",
+      mismatch: true,
+    });
+    expect(formatDownloadQuality({ resolvedQuality: 1080, qualityVerified: true, requestedQuality: 1080 })).toMatchObject({
+      label: "1080p",
+      mismatch: false,
+    });
+    expect(formatQualityTag(720, true, 1080)).toBe("720p ✓ (asked 1080p)");
+    expect(formatQualityTag(1080, true, 1080)).toBe("1080p ✓");
+  });
+
   it("computes season download progress across saved, downloading, paused, and unaired episodes", () => {
     const eps: Episode[] = [
       { season: 1, number: 1, title: "E1", airDate: "2022-09-21" },

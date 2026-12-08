@@ -1,5 +1,5 @@
 import { isTauri } from "@tauri-apps/api/core";
-import { findDownloadedEntries, refreshDownloads } from "../lib/downloads";
+import { downloadsReady, findDownloadedEntries, refreshDownloads } from "../lib/downloads";
 import type { PlaybackRequest } from "../lib/types";
 import { isFilm } from "../lib/types";
 import {
@@ -28,6 +28,10 @@ export const downloadsProvider: SourceProvider = {
   isEnabled: (s) => isTauri() && Boolean(s.downloadsPath),
   async find(req: PlaybackRequest, s, signal) {
     if (signal?.aborted || !s.downloadsPath) return [];
+    // The backend only serves files from the downloads folder once it is registered: at launch
+    // (Continue watching clicked straight away) wait for that instead of failing the file check.
+    await downloadsReady();
+    if (signal?.aborted) return [];
 
     // Check the in-memory index synchronously first so playback of an already-downloaded show
     // starts in <5 ms without blocking on a full-vault disk walk. Only reconcile synchronously

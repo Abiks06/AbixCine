@@ -667,7 +667,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
 
   /* ------------------------------------------------------------ enhancement */
 
-  const { enhance, pickEnhance, enhancing, enhError, enhStats, compareAt, setCompareAt, comparing, onCompareDrag, vivid, setVivid } = useEnhance({
+  const { enhance, pickEnhance, profile: enhProfile, setProfile: setEnhProfile, strain: enhStrain, retryEnhance, enhancing, enhError, enhStats, compareAt, setCompareAt, comparing, onCompareDrag, vivid, setVivid } = useEnhance({
     video,
     canvas,
     sourceUrl: cur?.url,
@@ -1035,6 +1035,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   // Single click toggles play, double click toggles fullscreen: without a short wait the double
   // click also paused and resumed, which stutters the picture.
   const clickTimer = useRef<number>();
+  const clickConsumedRef = useRef(false);
   useEffect(() => () => clearTimeout(clickTimer.current), []);
   // Flush latest playhead when navigating away cleanly (mouse Back, Alt+Left, Command Palette).
   useEffect(() => () => saveNowRef.current(), []);
@@ -1334,7 +1335,14 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
       <div
         className={`screen fit-${videoFit}`}
         onClick={(e) => {
-          if (sheet) return setSheet(null);
+          // A fresh click sequence starts un-consumed.
+          if (e.detail <= 1) clickConsumedRef.current = false;
+          if (sheet) {
+            // This click only closes the panel. Remember that, so the next click (to resume) isn't
+            // read as the second half of a double click that toggles fullscreen.
+            clickConsumedRef.current = true;
+            return setSheet(null);
+          }
           if (isEmbed) return toggle();
           clearTimeout(clickTimer.current);
           // detail > 1 is the second click of a double click: let onDoubleClick have it.
@@ -1343,6 +1351,13 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
         }}
         onDoubleClick={(e) => {
           if (isEmbed || sheet) return;
+          if (clickConsumedRef.current) {
+            // Close-panel click + resume click: play/pause instead of flipping fullscreen.
+            clickConsumedRef.current = false;
+            clearTimeout(clickTimer.current);
+            toggle();
+            return;
+          }
           if ((e.target as HTMLElement | null)?.closest?.("button, a, input, select, textarea, .pbar, .ptop, .pbot, .psheet, .pnext, .pload-card")) {
             return;
           }
@@ -1840,6 +1855,10 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
               setVivid={setVivid}
               enhance={enhance}
               pickEnhance={pickEnhance}
+              profile={enhProfile}
+              setProfile={setEnhProfile}
+              strain={enhStrain}
+              retryEnhance={retryEnhance}
               enhancing={enhancing}
               enhError={enhError}
               enhStats={enhStats}

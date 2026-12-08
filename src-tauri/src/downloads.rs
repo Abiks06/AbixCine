@@ -212,6 +212,11 @@ pub struct DownloadJob {
     pub headers: Hdrs,
     #[serde(default)]
     pub preferred_quality: Option<u32>,
+    /// The resolution the user asked for. Never changed by fallbacks or an approved lower
+    /// quality (`preferred_quality` is the current target and can be); lets the UI show
+    /// "requested 1080p · got 720p".
+    #[serde(default)]
+    pub requested_quality: Option<u32>,
     #[serde(default)]
     pub preferred_format: Option<String>,
     #[serde(default)]
@@ -281,6 +286,7 @@ pub struct DownloadJobView {
     pub audio: Option<String>,
     pub quality: Option<u32>,
     pub preferred_quality: Option<u32>,
+    pub requested_quality: Option<u32>,
     pub preferred_format: Option<String>,
     pub quality_policy: Option<String>,
     pub available_quality: Option<u32>,
@@ -329,6 +335,7 @@ impl From<&DownloadJob> for DownloadJobView {
             audio: j.audio.clone(),
             quality: j.quality,
             preferred_quality: j.preferred_quality,
+            requested_quality: j.requested_quality.or(j.preferred_quality),
             preferred_format: j.preferred_format.clone(),
             quality_policy: j.quality_policy.clone(),
             available_quality: j.available_quality,
@@ -385,6 +392,9 @@ pub struct DownloadedEntry {
     pub quality: Option<u32>,
     #[serde(default)]
     pub quality_verified: bool,
+    /// The resolution the user asked for when this file was downloaded (None for older files).
+    #[serde(default)]
+    pub requested_quality: Option<u32>,
     #[serde(default)]
     pub video_codec: Option<String>,
     #[serde(default)]
@@ -1312,13 +1322,11 @@ fn should_reject_quality_mismatch(job: &DownloadJob, actual_h: u32, target: u32)
     }
     let policy = normalize_quality_policy(job.quality_policy.as_deref());
     let has_better = has_better_untried_fallback(job, actual_h, target);
-    if actual_h < target {
-        policy != "best" || has_better
-    } else {
-        // Overshoot (e.g. fixed 1080p/4K when user chose 720p/480p): always try better-matching
-        // fallbacks first, and strictly enforce upper bound under "strict" policy.
-        has_better || policy == "strict"
-    }
+    // Either direction is a substitution. Under "ask" and "strict" a different resolution is
+    // never taken silently: better-matching fallbacks are tried first, then the job is held for
+    // the user ("ask") or fails ("strict"). Only "best" accepts whatever is closest.
+    // (Overshoot used to be accepted under "ask", which mixed 720p and 1080p in one season.)
+    policy != "best" || has_better
 }
 
 fn is_closer_quality_to_target(candidate_h: u32, current_best_h: u32, target: u32) -> bool {
@@ -2632,6 +2640,9 @@ impl DownloadManager {
         job.subtitles = merge_subtitles_for_failover(&prev_subs, sw.source.subtitles);
         if let Some(pq) = sw.preferred_quality {
             job.preferred_quality = Some(pq);
+            // Keep the original request: a switch (manual or automatic recovery) changes the
+            // source, not what the user asked for.
+            job.requested_quality.get_or_insert(pq);
         }
         if let Some(ref pf) = sw.preferred_format {
             job.preferred_format = Some(normalize_preferred_format(Some(pf)).to_string());
@@ -2758,6 +2769,7 @@ impl DownloadManager {
             quality: req.quality,
             resolved_quality: None,
             quality_verified: false,
+            requested_quality: req.preferred_quality,
             video_codec: None,
             container: None,
             provider_id: req.provider_id,
@@ -3806,6 +3818,7 @@ impl DownloadManager {
                         audio: job.audio.clone(),
                         quality: resolved_q,
                         quality_verified: q_verified,
+                        requested_quality: job.requested_quality.or(job.preferred_quality),
                         video_codec: v_codec.clone(),
                         container: Some(final_container.clone()),
                         web_ready,
@@ -7273,6 +7286,7 @@ pub(crate) fn organize_vault_root(
             audio: parsed.audio,
             quality: final_q,
             quality_verified: q_verified,
+            requested_quality: None,
             video_codec: probed.video_codec,
             container: Some(container),
             web_ready,
@@ -7656,6 +7670,7 @@ seg2.m4s
             audio: None,
             quality: Some(1080),
             quality_verified: true,
+            requested_quality: None,
             video_codec: Some("H.264".into()),
             container: Some("mp4".into()),
             web_ready: true,
@@ -7786,6 +7801,7 @@ seg2.m4s
             quality: Some(1080),
             resolved_quality: Some(1080),
             quality_verified: true,
+            requested_quality: None,
             video_codec: Some("H.264".into()),
             container: None,
             provider_id: "p1".into(),
@@ -7980,6 +7996,7 @@ seg2.m4s
                 quality: Some(1080),
                 resolved_quality: None,
                 quality_verified: false,
+                requested_quality: None,
                 video_codec: None,
                 container: None,
                 provider_id: "p1".into(),
@@ -8104,6 +8121,7 @@ seg2.m4s
             audio: None,
             quality: Some(1080),
             quality_verified: true,
+            requested_quality: None,
             video_codec: Some("H.264".into()),
             container: Some("mp4".into()),
             web_ready: true,
@@ -8441,5 +8459,44 @@ seg2.m4s
             Some(1080),
             "https://cdn.example/show/1080p/index.m3u8?exp=200&sig=def"
         ));
+    }
+    fn quality_job(policy: &str, target: u32) -> DownloadJob {
+        serde_json::from_value(serde_json::json!({
+            "id": "dl_q", "root": "C:/Downloads", "mediaKey": "anilist:1", "canonicalKey": "anilist:1",
+            "title": "Show", "mediaKind": "tv", "isFilm": false, "season": 1, "episode": 3,
+            "providerId": "p1", "providerName": "Server One", "url": "https://cdn.example/v.m3u8",
+            "kind": "hls", "preferredQuality": target, "qualityPolicy": policy,
+            "status": "queued", "bytesDownloaded": 0, "speedBps": 0, "percent": 0.0,
+            "createdAt": 1, "updatedAt": 1
+        }))
+        .expect("job json")
+    }
+
+    #[test]
+    fn a_different_resolution_is_never_taken_silently_unless_policy_is_best() {
+        // Lower than asked: held ("ask"), failed ("strict"), accepted ("best").
+        assert!(should_reject_quality_mismatch(&quality_job("ask", 1080), 720, 1080));
+        assert!(should_reject_quality_mismatch(&quality_job("strict", 1080), 720, 1080));
+        assert!(!should_reject_quality_mismatch(&quality_job("best", 1080), 720, 1080));
+        // Higher than asked: the same rule. A 720p season must not come out partly 1080p.
+        assert!(should_reject_quality_mismatch(&quality_job("ask", 720), 1080, 720));
+        assert!(should_reject_quality_mismatch(&quality_job("strict", 720), 1080, 720));
+        assert!(!should_reject_quality_mismatch(&quality_job("best", 720), 1080, 720));
+        // The exact resolution is always accepted.
+        assert!(!should_reject_quality_mismatch(&quality_job("ask", 720), 720, 720));
+    }
+
+    #[test]
+    fn requested_quality_survives_and_older_jobs_fall_back_to_the_target() {
+        let job = quality_job("ask", 1080);
+        assert_eq!(job.requested_quality, None, "older saved jobs have no requestedQuality");
+        assert_eq!(DownloadJobView::from(&job).requested_quality, Some(1080));
+
+        let mut approved = job.clone();
+        approved.requested_quality = Some(1080);
+        approved.preferred_quality = Some(720); // user approved the lower quality
+        let v = DownloadJobView::from(&approved);
+        assert_eq!(v.requested_quality, Some(1080));
+        assert_eq!(v.preferred_quality, Some(720));
     }
 }

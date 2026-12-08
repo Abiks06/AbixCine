@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import type { PlaybackRequest } from "../lib/types";
 import { normalizeVideoResolution } from "../lib/downloadRank";
 import { animeDirectProvider } from "./anime-direct";
@@ -560,6 +561,23 @@ export async function playCheck(c: StreamCandidate, signal?: AbortSignal): Promi
   }
 }
 
+interface LocalMediaStatus {
+  ok: boolean;
+  size: number;
+  reason?: string;
+}
+
+/** Words for a local file that can't be played, shown on its row in the server list. */
+export function localStatusError(reason?: string): string {
+  switch (reason) {
+    case "missing": return "file was moved or deleted";
+    case "empty": return "file is empty (download incomplete)";
+    case "permission": return "no permission to read the file";
+    case "outside-library": return "file is outside the downloads and library folders";
+    default: return "file can't be reached (drive disconnected?)";
+  }
+}
+
 /**
  * Check a direct candidate really plays and how fast it answers. Local files are trusted
  * after a header read; streams get the manifest readiness check.
@@ -568,6 +586,24 @@ export async function probeCandidate(c: StreamCandidate, signal?: AbortSignal): 
   if (c.kind === "embed") return native ? verifyEmbed(c, signal) : { ...c, probe: { ok: true, latencyMs: 0 } };
   const t0 = performance.now();
   if (c.providerId === "local" || c.providerId === "downloads") {
+    // A file on this PC is checked on disk by the backend, not over HTTP: the loopback gateway
+    // may still be starting, and its failure used to mark a perfectly good download "standby".
+    if (native && c.localPath) {
+      try {
+        const ctl = new AbortController();
+        const st = await withTimeout(invoke<LocalMediaStatus>("local_media_status", { path: c.localPath }), PROBE_TIMEOUT, ctl);
+        const latencyMs = Math.round(performance.now() - t0);
+        return st.ok
+          ? { ...c, probe: { ok: true, latencyMs, quality: c.quality } }
+          : { ...c, probe: { ok: false, latencyMs, error: localStatusError(st.reason) } };
+      } catch (e: unknown) {
+        const msg = e instanceof Error ? e.message : String(e);
+        // Only a backend without the command falls through to the HTTP check below.
+        if (!/not found|unknown command/i.test(msg)) {
+          return { ...c, probe: { ok: false, latencyMs: Math.round(performance.now() - t0), error: msg || "failed" } };
+        }
+      }
+    }
     const { ctl, cleanup } = linkSignal(signal);
     try {
       const probeUrl = c.localPath ? localFileUrl(c.localPath) : c.url;

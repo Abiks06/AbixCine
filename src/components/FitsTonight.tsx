@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { encodeKey, getDetail, isUnreleasedMedia } from "../lib/catalog";
 import { openDossier, registerMedia } from "../lib/dossier";
-import { fmtRuntime } from "../lib/format";
+import { fmtLocal, fmtRuntime } from "../lib/format";
 import { previewLight } from "../lib/light";
 import { playHref } from "../lib/play";
 import type { Media } from "../lib/types";
@@ -13,7 +13,7 @@ import { kindLabel, seedState, tagForMorph } from "./Card";
 import { Icon } from "./Icon";
 import { SectionHead } from "./SectionHead";
 
-const clock = (d: Date) => d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12: false });
+const clock = (d: Date) => fmtLocal(d, { hour: "2-digit", minute: "2-digit", hour12: false });
 
 /** Cut-offs that still make sense right now: 11 pm and midnight while they're ahead of us, else hours from now. */
 function cutoffs(now: Date) {

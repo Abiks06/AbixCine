@@ -315,3 +315,33 @@ describe("shouldHandlePlainVideoError", () => {
     ).toBe(true);
   });
 });
+
+describe("input modality (Space after clicking a player button)", () => {
+  it("a button focused by a mouse press is not keyboard-focused, even after a key press", () => {
+    const btn = make("<button>Fullscreen</button>");
+    window.dispatchEvent(new Event("pointerdown"));
+    btn.focus();
+    // Chromium flips :focus-visible to true on the next key press; our answer must not change.
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: " " }));
+    expect(isKeyboardFocused(btn)).toBe(false);
+    btn.remove();
+  });
+
+  it("a button reached with Tab after a click counts as keyboard-focused again", () => {
+    const btn = make("<button>Quality</button>");
+    window.dispatchEvent(new Event("pointerdown"));
+    btn.focus();
+    btn.blur();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab" }));
+    btn.focus();
+    // happy-dom may not implement :focus-visible; what matters is that it isn't vetoed as pointer focus.
+    let fv = false;
+    try {
+      fv = btn.matches(":focus-visible");
+    } catch {
+      fv = false;
+    }
+    expect(isKeyboardFocused(btn)).toBe(fv);
+    btn.remove();
+  });
+});

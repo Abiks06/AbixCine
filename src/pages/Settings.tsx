@@ -652,7 +652,7 @@ export function Settings() {
       <div className="set-head page-head">
         <div>
           <div className="overline">Preferences</div>
-          <h1 className="page-title">Settings</h1>
+          <h1 className="page-title">Your <em>settings</em></h1>
         </div>
       </div>
       <nav className="set-nav" aria-label="Settings sections">

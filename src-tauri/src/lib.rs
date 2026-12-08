@@ -2260,6 +2260,87 @@ fn probe_subtitles_sync(canonical: &Path, ffprobe: &Path) -> Result<Vec<Embedded
     Ok(parse_ffprobe_subtitles(&parsed))
 }
 
+/// What the player needs to know before it trusts a file on this PC: it is there, readable and
+/// not empty. Answered from the filesystem, never through the loopback gateway, so a gateway that
+/// is still starting (or a firewall blocking loopback) can't mark a download unavailable.
+#[derive(Serialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LocalMediaStatus {
+    ok: bool,
+    size: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+}
+
+fn local_media_status_sync(path: &Path, allowed_roots: &[PathBuf]) -> LocalMediaStatus {
+    let fail = |reason: &str| LocalMediaStatus { ok: false, size: 0, reason: Some(reason.to_string()) };
+    let meta = match std::fs::metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return fail("missing"),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return fail("permission"),
+        Err(_) => return fail("unreachable"),
+    };
+    if !meta.is_file() {
+        return fail("missing");
+    }
+    if meta.len() == 0 {
+        return fail("empty");
+    }
+    if ensure_in_allowed_roots(path, allowed_roots).is_err() {
+        return fail("outside-library");
+    }
+    // Opening proves we may read it (a file on a locked share or with denied ACLs fails here).
+    if let Err(e) = std::fs::File::open(path) {
+        return fail(if e.kind() == std::io::ErrorKind::PermissionDenied { "permission" } else { "unreachable" });
+    }
+    LocalMediaStatus { ok: true, size: meta.len(), reason: None }
+}
+
+#[tauri::command]
+async fn local_media_status(path: String) -> Result<LocalMediaStatus, String> {
+    let path = PathBuf::from(path);
+    tauri::async_runtime::spawn_blocking(move || {
+        let roots = all_allowed_roots()?;
+        Ok(local_media_status_sync(&path, &roots))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod local_media_status_tests {
+    use super::*;
+
+    #[test]
+    fn reports_missing_empty_outside_and_ok() {
+        let root = std::env::temp_dir().join(format!("abx-lms-{}", std::process::id()));
+        let inside = root.join("lib");
+        let outside = root.join("elsewhere");
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let roots = vec![std::fs::canonicalize(&inside).unwrap()];
+
+        let missing = inside.join("nope.mkv");
+        assert_eq!(local_media_status_sync(&missing, &roots).reason.as_deref(), Some("missing"));
+
+        let empty = inside.join("empty.mkv");
+        std::fs::write(&empty, b"").unwrap();
+        assert_eq!(local_media_status_sync(&empty, &roots).reason.as_deref(), Some("empty"));
+
+        let stray = outside.join("film.mkv");
+        std::fs::write(&stray, b"data").unwrap();
+        assert_eq!(local_media_status_sync(&stray, &roots).reason.as_deref(), Some("outside-library"));
+
+        let good = inside.join("film.mkv");
+        std::fs::write(&good, b"data").unwrap();
+        let st = local_media_status_sync(&good, &roots);
+        assert!(st.ok);
+        assert_eq!(st.size, 4);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
 #[tauri::command]
 async fn probe_local_subtitles(app: tauri::AppHandle, path: String) -> Result<Vec<EmbeddedSubtitle>, String> {
     let ffprobe = ffprobe_tool(&app)?;
@@ -2554,6 +2635,8 @@ pub(crate) fn debug_env_var(name: &str) -> Option<std::ffi::OsString> {
     }
 }
 
+// Its callers are debug-only test hooks, so release builds never use it.
+#[cfg_attr(not(debug_assertions), allow(dead_code))]
 pub(crate) fn debug_env_string(name: &str) -> Result<String, std::env::VarError> {
     if cfg!(debug_assertions) {
         std::env::var(name)
@@ -2803,6 +2886,8 @@ async fn set_window_fullscreen(window: tauri::WebviewWindow, fullscreen: bool) -
 
 #[tauri::command]
 fn prepare_for_update_exit(app: tauri::AppHandle) {
+    // The updater ends the process itself once the installer starts, past Tauri's exit events.
+    diagnostics::log("exiting for update");
     cleanup_before_exit(&app);
 }
 
@@ -2831,6 +2916,7 @@ pub fn run() {
                 let _ = w.unminimize();
                 let _ = w.set_focus();
             } else {
+                diagnostics::log("second launch found no main window: exiting");
                 app.exit(0);
             }
         }));
@@ -2843,6 +2929,12 @@ pub fn run() {
                     tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed
                 )
             {
+                // Every way the app ends is written to startup.log, so a quiet exit in a user's
+                // session can be told apart from a crash.
+                diagnostics::log(match event {
+                    tauri::WindowEvent::Destroyed => "main window destroyed: exiting",
+                    _ => "main window close requested",
+                });
                 let app = window.app_handle().clone();
                 cleanup_before_exit(&app);
                 if matches!(event, tauri::WindowEvent::Destroyed) {
@@ -2991,6 +3083,7 @@ pub fn run() {
             cancel_local_prepare,
             probe_local_audio,
             probe_local_subtitles,
+            local_media_status,
             extract_local_subtitle,
             save_sidecar_subtitle,
             compute_oshash,
@@ -3029,7 +3122,14 @@ pub fn run() {
             diagnostics::reset_safe_mode,
             diagnostics::log_frontend_error
         ])
-        .run(context);
+        .build(context)
+        .map(|app| {
+            app.run(|_app, event| match event {
+                tauri::RunEvent::ExitRequested { code, .. } => diagnostics::log(format!("exit requested (code {code:?})")),
+                tauri::RunEvent::Exit => diagnostics::log("exit"),
+                _ => {}
+            })
+        });
     if let Err(e) = result {
         diagnostics::fatal(
             "AbixCine couldn't start",

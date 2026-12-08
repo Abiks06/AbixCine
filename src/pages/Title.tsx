@@ -22,7 +22,7 @@ import {
   useBatchDownloads,
 } from "../lib/batchDownload";
 import { cancelAllDownloads, computeSeasonDownloadProgress, findDownloadedEpisode, findOfflineDetail, fmtSpeed, pauseAllDownloads, refreshDownloads, resumeAllDownloads, useDownloadsForMedia } from "../lib/downloads";
-import { fmtAirBadge, fmtAgo, fmtDate, fmtMoney, fmtRuntime, languageName } from "../lib/format";
+import { fmtAirBadge, fmtAgo, fmtDate, fmtLocal, fmtMoney, fmtRuntime, languageName } from "../lib/format";
 import { epKey, getEpisodesMap, isDone, markEpisodeWatched, markSeasonWatched, restoreProgress, RESUME_MIN_SEC, useMatchedProgress, useProgressStore } from "../lib/progress";
 import { getTrackingState, useAiringRadar } from "../lib/airing";
 import { openExternal } from "../lib/external";
@@ -50,7 +50,8 @@ import { audioFor, setAudioFor, useSettings } from "../lib/settings";
 import { toast } from "../lib/toast";
 import { isFilm, type CanonicalSeason, type Episode, type Media, type MediaDetail } from "../lib/types";
 import { useAsync } from "../lib/useAsync";
-import { tmdbCollection } from "../lib/tmdb";
+import { hasTmdb, tmdbCollection } from "../lib/tmdb";
+import { ApiError, errorMessage } from "../lib/account";
 import { useSlidingIndicator } from "../lib/useSlidingIndicator";
 import { burst } from "../lib/burst";
 import { toggleList, useSaved } from "../lib/watchlist";
@@ -71,7 +72,7 @@ const loadView = (): EpView | null => {
 const nice = (status: string) => status.replace(/_/g, " ").toLowerCase().replace(/^\w/, (c) => c.toUpperCase());
 
 function fmtClock(d: Date) {
-  return d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12: false });
+  return fmtLocal(d, { hour: "2-digit", minute: "2-digit", hour12: false });
 }
 
 export function Title() {
@@ -258,13 +259,25 @@ export function Title() {
   }, [detail, offlineNow, error, offlineDetail, canPlay, theatricalOnly, checkAnyway, startS, startE, audio]);
 
   if (error && !d) {
+    // Films and series need a catalog: without a key or a signed-in server there is nothing to
+    // retry, so say what to do instead of showing a raw "unauthorized".
+    const needsCatalog = !hasTmdb() && /^(tmdb|tvdb|imdb)[:]/i.test(key ?? "");
+    const why = needsCatalog
+      ? "Films and series come from TMDB. Sign in to your AbixCine server, or add your own TMDB key in Settings."
+      : error instanceof ApiError
+        ? errorMessage(error)
+        : error.message || "The catalog didn't answer.";
     return (
       <div className="page empty">
         <span className="empty-ic"><Icon name="info" size={28} /></span>
-        <h3>Couldn't load this title</h3>
-        <p>{error.message || "The catalog didn't answer."}</p>
+        <h3>{needsCatalog ? "Connect a film catalog" : "Couldn't load this title"}</h3>
+        <p>{why}</p>
         <div className="acts">
-          <button className="btn play sm" onClick={reload}><Icon name="refresh" size={15} /> Try again</button>
+          {needsCatalog ? (
+            <button className="btn play sm" onClick={() => nav("/settings#catalog")}><Icon name="gear" size={15} /> Open Settings</button>
+          ) : (
+            <button className="btn play sm" onClick={reload}><Icon name="refresh" size={15} /> Try again</button>
+          )}
           <button className="btn glass sm" onClick={() => nav("/")}>Back to Home</button>
         </div>
       </div>
@@ -919,11 +932,11 @@ export function Title() {
                       const unaired = isUnairedEpisode(e, { airedCount, airedCountAuthoritative, seriesStatus: d.status });
                       const still = e.still ?? sized(d.backdrop, "w780");
                       const fallback = e.airDate
-                        ? new Date(`${e.airDate}T12:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })
+                        ? fmtLocal(new Date(`${e.airDate}T12:00:00`), { month: "short", day: "numeric", year: "numeric" })
                         : audio ? (audio === "dub" ? "English dub" : "Japanese audio · English subtitles") : "";
                       if (unaired) {
                         const airLabel = e.airDate
-                          ? `Airs ${new Date(`${e.airDate}T12:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric" })}`
+                          ? `Airs ${fmtLocal(new Date(`${e.airDate}T12:00:00`), { month: "short", day: "numeric" })}`
                           : "TBA";
                         return (
                           <div
@@ -1004,7 +1017,8 @@ export function Title() {
                               <div className="ec-th">
                                 {still && <img src={still} alt="" loading="lazy" decoding="async" className={e.still ? "" : "dim"} />}
                                 <span className="ec-num">{e.number}</span>
-                                {isCur && <span className="ec-ribbon">{resumeSec != null ? "Resume" : validProgress?.caughtUp ? "Caught up" : "Up next"}</span>}
+                                {/* Matches the Play button: a rewatch paused part-way is "Resume", not "Up next". */}
+                                {isCur && <span className="ec-ribbon">{validProgress?.caughtUp ? "Caught up" : resumeSec != null || (!validProgress?.upNext && (validProgress?.position ?? 0) > RESUME_MIN_SEC) ? "Resume" : "Up next"}</span>}
                                 {!isCur && resumeSec != null && <span className="ec-ribbon">Resume</span>}
                                 {e.runtime ? <span className="ec-rt">{e.runtime}m</span> : null}
                                 <span className="ec-play"><Icon name="play" size={18} /></span>

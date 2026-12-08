@@ -121,9 +121,30 @@ fn decide_safe_mode(dir: &Path, forced: bool) -> (bool, bool) {
     decide_safe_mode_with(dir, forced, !cfg!(debug_assertions))
 }
 
+/// Did the last session in this log finish starting and then end without any shutdown line?
+/// Nothing inside the process runs when something else terminates it (an antivirus remediation,
+/// Task Manager, a power cut), so the next launch is the first chance to say so.
+fn previous_run_ended_abruptly(log: &str) -> bool {
+    let Some(start) = log.rfind("] start v") else { return false };
+    let after = &log[start..];
+    let ended = after.lines().any(|l| {
+        l.ends_with("] exit")
+            || l.contains("] exit requested")
+            || l.contains("] exiting for update")
+            || l.contains("] FATAL ")
+            || l.contains("] PANIC ")
+    });
+    after.lines().any(|l| l.contains("] ready ")) && !ended
+}
+
 /// Call first thing in `run()`: panic hook, header line, safe-mode decision.
 pub fn init() -> &'static StartupInfo {
     INFO.get_or_init(|| {
+        if let Some(text) = log_path().and_then(|p| std::fs::read_to_string(p).ok()) {
+            if previous_run_ended_abruptly(&text) {
+                log("previous session ended without shutting down: terminated from outside (antivirus, Task Manager) or power loss");
+            }
+        }
         install_panic_hook();
         let forced = std::env::args().any(|a| a == "--safe-mode") || std::env::var_os("ABIXCINE_SAFE_MODE").is_some();
         let (safe_mode, safe_mode_new) = match dir() {
@@ -288,6 +309,22 @@ pub fn redact_secrets(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn abrupt_end_is_told_apart_from_a_clean_exit() {
+        let started = "[t] start v2.0.1 windows-x86_64 pid=1 safe_mode=false\n[t] webview 158\n[t] setup\n[t] ready safe_mode=false\n";
+        // Killed from outside: ready, then nothing.
+        assert!(previous_run_ended_abruptly(started));
+        // Every logged way out counts as an end.
+        for end in ["[t] exit", "[t] exit requested (code None)", "[t] exiting for update", "[t] FATAL WebView2: missing", "[t] PANIC at src/x.rs"] {
+            assert!(!previous_run_ended_abruptly(&format!("{started}{end}\n")), "{end}");
+        }
+        // A launch that never finished starting is the safe-mode counter's business, not this.
+        assert!(!previous_run_ended_abruptly("[t] start v2.0.1 pid=2\n[t] webview 158\n"));
+        // Only the last session matters.
+        assert!(!previous_run_ended_abruptly(&format!("{started}[t] start v2.0.1 pid=3\n[t] ready safe_mode=false\n[t] exit\n")));
+        assert!(!previous_run_ended_abruptly(""));
+    }
 
     #[test]
     fn log_redaction_masks_credentials_and_keeps_the_rest() {

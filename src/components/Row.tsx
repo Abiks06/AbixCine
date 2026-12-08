@@ -66,10 +66,12 @@ export const Row = memo(function Row({
   };
   useEffect(() => () => cancelAnimationFrame(frame.current), []);
   useLayoutEffect(() => {
-    measure();
     const el = ref.current;
     if (!el) return;
-    const ro = new ResizeObserver(update);
+    // Measured from the observer (it reports once on observe, after layout) rather than here:
+    // a synchronous read in every row's layout effect, each followed by a state update that
+    // re-renders, forced one full-page layout per row when Home mounted (~270 ms).
+    const ro = new ResizeObserver(() => measure());
     ro.observe(el);
     return () => ro.disconnect();
     // eslint-disable-next-line react-hooks/exhaustive-deps

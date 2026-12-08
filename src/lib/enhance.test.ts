@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { resetWebgl2Probe, startEnhancer } from "./enhance";
+import { resetWebgl2Probe, shouldDouble, startEnhancer, stepToward } from "./enhance";
 
 const createdPipeOutputs: { destroy: ReturnType<typeof vi.fn> }[] = [];
 /** Textures a pass creates for itself and keeps only internally (like ClampHighlights' stats maps). */
@@ -118,7 +118,8 @@ function makeFakeVideo(opts: { readyState?: number; width?: number; height?: num
   };
 }
 
-function makeWebGL2Canvas(opts: { throwSecurityOnUpload?: boolean } = {}) {
+function makeWebGL2Canvas(opts: { throwSecurityOnUpload?: boolean; failUploads?: number } = {}) {
+  let uploadFailuresLeft = opts.failUploads ?? 0;
   const target = new FakeEventTarget();
   let contextLost = false;
   const gl = {
@@ -164,6 +165,10 @@ function makeWebGL2Canvas(opts: { throwSecurityOnUpload?: boolean } = {}) {
         const err = new Error("Tainted canvas may not be loaded");
         err.name = "SecurityError";
         throw err;
+      }
+      if (uploadFailuresLeft > 0) {
+        uploadFailuresLeft--;
+        throw new Error("The video element has no frame");
       }
     }),
     isContextLost: vi.fn(() => contextLost),
@@ -269,6 +274,24 @@ describe("video upscaler lifecycle & hardware fallback", () => {
     const canvas = makeWebGL2Canvas({ throwSecurityOnUpload: true });
 
     await expect(startEnhancer(video, canvas, "clarity")).rejects.toThrow(/CORS/i);
+  });
+
+  it("retries a first upload that fails for want of a decoded frame instead of falling back", async () => {
+    // Right after a resume seek the element can briefly have no frame; that is not a CORS problem.
+    const video = makeFakeVideo({ readyState: 4, width: 1280, height: 720 });
+    const canvas = makeWebGL2Canvas({ failUploads: 2 });
+
+    const enh = await startEnhancer(video, canvas, "a");
+    expect(enh.stats().backend).toBe("webgl2");
+    expect(canvas.gl.texImage2D.mock.calls.length).toBeGreaterThanOrEqual(3);
+    enh.stop();
+  });
+
+  it("still gives up when uploads keep failing, with the generic message", async () => {
+    const video = makeFakeVideo({ readyState: 4, width: 1280, height: 720 });
+    const canvas = makeWebGL2Canvas({ failUploads: 99 });
+
+    await expect(startEnhancer(video, canvas, "a")).rejects.toThrow(/picture processing/);
   });
 
   it("detects runtime WebGL context loss, tears down the shader canvas, and invokes onFallback", async () => {
@@ -435,5 +458,38 @@ describe("video upscaler lifecycle & hardware fallback", () => {
     await expect(startEnhancer(video, canvas2, "a")).rejects.toThrow(/Failed to allocate WebGL2 resources/i);
     expect(canvas2.gl.deleteVertexArray).toHaveBeenCalledTimes(1);
     expect(canvas2.gl.deleteProgram).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("upscale decision per profile", () => {
+  const p1080 = { width: 1920, height: 1080 };
+  const p720 = { width: 1280, height: 720 };
+  const qhd = { width: 2560, height: 1440 };
+  const uhd = { width: 3840, height: 2160 };
+
+  it("adaptive doubles only sub-900p sources on a clearly bigger screen", () => {
+    expect(shouldDouble(p720, p1080, "adaptive")).toBe(true);
+    expect(shouldDouble(p1080, uhd, "adaptive")).toBe(false);
+    expect(shouldDouble(p1080, qhd, "adaptive")).toBe(false);
+  });
+
+  it("locked doubles any source smaller than the screen, 1080p on 1440p/4K included", () => {
+    expect(shouldDouble(p1080, uhd, "locked")).toBe(true);
+    expect(shouldDouble(p1080, qhd, "locked")).toBe(true);
+    expect(shouldDouble(p720, p1080, "locked")).toBe(true);
+    // Same size (or nearly): nothing to upscale into, restore at native size.
+    expect(shouldDouble(p1080, p1080, "locked")).toBe(false);
+    expect(shouldDouble(p1080, { width: 2000, height: 1125 }, "locked")).toBe(false);
+  });
+});
+
+describe("adaptive ladder (Adapt to GPU)", () => {
+  it("steps back up one rung at a time toward the chosen mode, never past it", () => {
+    expect(stepToward("aa", "clarity")).toBe("a");
+    expect(stepToward("aa", "a")).toBe("aa");
+    expect(stepToward("b", "clarity")).toBe("b");
+    expect(stepToward("a", "a")).toBeNull();
+    expect(stepToward("clarity", "clarity")).toBeNull();
+    expect(stepToward("off", "clarity")).toBeNull();
   });
 });

@@ -114,9 +114,11 @@ export function boardRows(snap: SessionSnapshot, playingKey?: string): BoardRow[
             ? suspectNote(c)
             : snap.verifying?.has(key)
               ? "Checking it's the right title…"
-              : why?.length
-                ? why.slice(0, 2).join(" · ")
-                : (fmtMs(c.probe?.latencyMs) ?? "ready")
+              : c.identity?.status === "match"
+                ? ["Right title (runtime checks out)", fmtMs(c.probe?.latencyMs)].filter(Boolean).join(" · ")
+                : why?.length
+                  ? why.slice(0, 2).join(" · ")
+                  : (fmtMs(c.probe?.latencyMs) ?? "ready")
           : state === "checking"
             ? c.kind === "embed"
               ? "Capturing the stream…"
@@ -137,6 +139,20 @@ export function boardRows(snap: SessionSnapshot, playingKey?: string): BoardRow[
       rows.push({ id: `lane:${lane.providerId}`, name: lane.name, state: "failed", note: laneNote(lane) });
   }
   return rows;
+}
+
+/**
+ * Within a group, the rows most likely to be the right title come first: files on this PC, then
+ * streams whose runtime was checked against the catalog, then unchecked ones, suspects last. The
+ * order the providers answered in says nothing about which one is right.
+ */
+function trustRank(r: BoardRow): number {
+  const c = r.c;
+  if (!c) return 3;
+  if (c.providerId === "downloads" || c.providerId === "local") return 0;
+  if (r.suspect) return 4;
+  if (c.identity?.status === "match") return 1;
+  return 2;
 }
 
 const GROUPS: [RowState[], string][] = [
@@ -185,7 +201,7 @@ export function SourceBoard({ snap, playingKey, busyKey, busyNote = "Checking…
   const all = given ?? boardRows(snap, playingKey);
   const pickKey = snap.pick ? candKey(snap.pick) : undefined;
   const order: RowState[] = ["playing", "ready", "checking", "searching", "waiting", "failed"];
-  const sorted = [...all].sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state));
+  const sorted = [...all].sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state) || trustRank(a) - trustRank(b));
   const rows = limit ? sorted.slice(0, limit) : sorted;
 
   const row = (r: BoardRow, i: number) => {

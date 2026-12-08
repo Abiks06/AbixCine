@@ -98,6 +98,24 @@ type Assessment =
 
 const sameId = (a: string | number, b: string | number) => String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
 
+/** "shang chi" and "shangchi" are the same title; spacing is the only thing ignored here. */
+const compact = (norm: string) => norm.replace(/ /g, "");
+
+/**
+ * One title is the other with its subtitle dropped: "Shang-Chi" for "Shang-Chi and the Legend of
+ * the Ten Rings". Deliberately narrow, because "Scream" is not "Scream VI" and "Sing" is not "Sing
+ * Street": the shared part must be at least two words (or 8 letters), and the dropped part at least
+ * two words that don't start with a number. The caller still demands the exact release year.
+ */
+export function isSubtitleDrop(shortNorm: string, longNorm: string): boolean {
+  if (!shortNorm || shortNorm.length >= longNorm.length || !longNorm.startsWith(`${shortNorm} `)) return false;
+  const base = shortNorm.split(" ");
+  if (base.length < 2 && shortNorm.length < 8) return false;
+  const rest = longNorm.slice(shortNorm.length + 1).split(" ").filter(Boolean);
+  if (rest.length < 2 || /^\d/.test(rest[0]) || ROMAN[rest[0]] || /^(?:part|chapter|vol|volume|season|episode)$/.test(rest[0])) return false;
+  return true;
+}
+
 export function assessTitleMatch(target: MatchTarget, cand: MatchCandidate): Assessment {
   const firstTitle = cand.titles.find((t): t is string => !!t?.trim()) ?? "";
   const candYear = parseYear(cand.year ?? undefined) ?? cand.titles.map(titleYear).find((y) => y != null);
@@ -115,24 +133,31 @@ export function assessTitleMatch(target: MatchTarget, cand: MatchCandidate): Ass
 
   const wanted = new Set(target.titles.map(normalizeMatchTitle).filter(Boolean));
   if (!wanted.size) return { ok: false, reason: "no title" };
+  const wantedCompact = new Set([...wanted].map(compact));
   const seriesLike = target.kind === "tv" || target.season != null;
 
-  let hit: { title: string; norm: string; season?: number } | undefined;
+  let hit: { title: string; norm: string; season?: number; partial?: boolean } | undefined;
   for (const raw of cand.titles) {
     const n = normalizeMatchTitle(raw);
     if (!n || !raw) continue;
-    if (wanted.has(n)) {
+    if (wanted.has(n) || wantedCompact.has(compact(n))) {
       hit = { title: raw, norm: n };
       break;
     }
     if (seriesLike) {
       const split = splitSeasonSuffix(n);
       if (split.season != null && wanted.has(split.base)) hit ??= { title: raw, norm: split.base, season: split.season };
+    } else if (!hit && [...wanted].some((w) => isSubtitleDrop(n, w) || isSubtitleDrop(w, n))) {
+      hit = { title: raw, norm: n, partial: true };
     }
   }
   if (!hit) return { ok: false, reason: "different title" };
+  // A dropped subtitle is only trusted with the exact year: without it, nothing.
+  if (hit.partial && (candYear == null || target.year == null || candYear !== target.year)) {
+    return { ok: false, reason: "partial title without exact year" };
+  }
 
-  let score = 10;
+  let score = hit.partial ? 2 : 10;
   if (hit.season != null && target.season != null) {
     if (hit.season !== target.season) {
       if (target.strictSeason) return { ok: false, reason: "different season" };

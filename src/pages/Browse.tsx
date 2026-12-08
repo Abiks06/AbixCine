@@ -29,11 +29,15 @@ const SORTS: { id: Sort; label: string }[] = [
 function NothingHere({ catalog, busy, onRetry }: { catalog: boolean; busy: boolean; onRetry: () => void }) {
   if (!catalog) {
     return (
-      <Link to="/settings#catalog" className="notice" viewTransition>
-        <Icon name="info" />
-        <span>Films and series need the AbixCine server or your own TMDB key. Anime works either way. Open Settings to connect.</span>
-        <Icon name="chevR" />
-      </Link>
+      <div className="empty">
+        <span className="empty-ic"><Icon name="film" size={28} /></span>
+        <h3>Connect a film catalog</h3>
+        <p>Films and series come from the AbixCine server or your own TMDB key. Anime works either way.</p>
+        <div className="empty-acts">
+          <Link to="/settings#catalog" className="btn play sm" viewTransition><Icon name="gear" size={15} /> Open Settings</Link>
+          <Link to="/anime" className="btn glass sm" viewTransition><Icon name="spark" size={15} /> Browse anime</Link>
+        </div>
+      </div>
     );
   }
   return (

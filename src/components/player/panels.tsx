@@ -235,6 +235,10 @@ export function PicturePanel({
   setVivid,
   enhance,
   pickEnhance,
+  profile,
+  setProfile,
+  strain,
+  retryEnhance,
   enhancing,
   enhError,
   enhStats,
@@ -252,7 +256,22 @@ export function PicturePanel({
   levels,
   level,
   chooseLevel,
-}: Pick<Enh, "vivid" | "setVivid" | "enhance" | "pickEnhance" | "enhancing" | "enhError" | "enhStats" | "comparing" | "setCompareAt"> & {
+}: Pick<
+  Enh,
+  | "vivid"
+  | "setVivid"
+  | "enhance"
+  | "pickEnhance"
+  | "profile"
+  | "setProfile"
+  | "strain"
+  | "retryEnhance"
+  | "enhancing"
+  | "enhError"
+  | "enhStats"
+  | "comparing"
+  | "setCompareAt"
+> & {
   isEmbed: boolean;
   cinemaGlow: boolean;
   videoFit: VideoFit;
@@ -285,8 +304,33 @@ export function PicturePanel({
           <>
             {enhancing === "error" && (
               <div className="ps-note" role="status">
-                <strong>Playing native video</strong> — {enhError ?? "GPU enhancement unavailable for this stream."}
+                <strong>Playing native video</strong> — {enhError ?? "GPU enhancement unavailable for this stream."}{" "}
+                <button type="button" className="linkish" onClick={retryEnhance}>
+                  Try again
+                </button>
               </div>
+            )}
+            {enhancing === "on" && strain && (
+              <div className="ps-note" role="status">
+                <strong>GPU is behind</strong> — {strain}. Your mode is kept; pick a lighter one or turn on Adapt to GPU
+                if playback stutters.
+              </div>
+            )}
+            {enhance !== "off" && (
+              <button
+                className={`opt ${profile === "adaptive" ? "on" : ""}`}
+                aria-pressed={profile === "adaptive"}
+                onClick={() => setProfile(profile === "adaptive" ? "locked" : "adaptive")}
+              >
+                <span>Adapt to GPU</span>
+                <small>
+                  {profile === "adaptive"
+                    ? enhStats?.boosted
+                      ? "On · GPU has room: added 2× upscaling. Eases off again if it gets busy"
+                      : "On · steps the picture up when your GPU has room and down when it's busy, never past your mode"
+                    : "Off · always your chosen mode, upscaled to the screen. Busy GPUs are reported, not overridden"}
+                </small>
+              </button>
             )}
             {enhancing === "on" && (
               <button className={`opt ${comparing ? "on" : ""}`} onClick={() => setCompareAt((x) => (x == null ? 50 : null))}>

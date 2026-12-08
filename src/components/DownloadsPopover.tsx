@@ -1,6 +1,6 @@
 import { isTauri } from "@tauri-apps/api/core";
-import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useRef, useState } from "react";
+import { Link, useLocation } from "react-router-dom";
 import { useBatchDownloads } from "../lib/batchDownload";
 import { encodeKey } from "../lib/catalog";
 import { formatResolution } from "../lib/downloadRank";
@@ -58,6 +58,15 @@ export function DownloadsPopover({
     if (controlledOpen === undefined) setInternalOpen(val);
     onOpenChange?.(val);
   };
+
+  // A page change (palette, keyboard, back) closes the queue; it otherwise floated over the next page.
+  const { pathname } = useLocation();
+  const lastPath = useRef(pathname);
+  useEffect(() => {
+    if (lastPath.current === pathname) return;
+    lastPath.current = pathname;
+    if (open) setOpen(false);
+  }, [pathname]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!open) return;
@@ -530,7 +539,7 @@ function DownloadsPopoverBody({ onClose }: { onClose: () => void }) {
                         <small>
                           {[
                             chip,
-                            formatQualityTag(it.quality, it.qualityVerified),
+                            formatQualityTag(it.quality, it.qualityVerified, it.requestedQuality),
                             entryContainer(it),
                             it.videoCodec,
                             fmtSize(it.fileSize),

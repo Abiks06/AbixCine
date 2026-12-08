@@ -16,6 +16,17 @@
 
 export type EnhanceMode = "off" | "clarity" | "a" | "b" | "c" | "aa";
 
+/**
+ * How the upscaler treats the user's choice ("Adapt to GPU" on or off in the Picture panel).
+ * - "adaptive": the picture follows the GPU both ways. It starts conservative (2× only for
+ *   sub-900p sources), steps down a tier when the GPU falls behind, and steps back up when it
+ *   has headroom: first back to the chosen mode, then adding 2× upscaling for sharper sources
+ *   on a bigger screen. Never above the chosen mode.
+ * - "locked": the chosen mode stays on, sources are doubled whenever the screen is bigger than
+ *   the frame, and a GPU that falls behind is reported, never overridden.
+ */
+export type EnhanceProfile = "adaptive" | "locked";
+
 export const ENHANCE_MODES: { id: EnhanceMode; name: string; hint: string; heavy?: boolean }[] = [
   { id: "off", name: "Off", hint: "Original picture" },
   { id: "clarity", name: "Clarity", hint: "Line sharpening only. Lightest; good for films and series" },
@@ -24,6 +35,16 @@ export const ENHANCE_MODES: { id: EnhanceMode; name: string; hint: string; heavy
   { id: "c", name: "Anime4K C", hint: "Pure upscale for low-resolution sources (480p, 720p)" },
   { id: "aa", name: "Anime4K A · High quality", hint: "Heavier networks. Needs a strong GPU", heavy: true },
 ];
+
+/** One rung up from `current` on the way back to `chosen` (the reverse of FALLBACK). */
+export function stepToward(chosen: EnhanceMode, current: EnhanceMode): Exclude<EnhanceMode, "off"> | null {
+  if (chosen === "off" || chosen === current) return null;
+  const ladder: EnhanceMode[] = [chosen];
+  while (ladder[ladder.length - 1] !== "off") ladder.push(FALLBACK[ladder[ladder.length - 1] as Exclude<EnhanceMode, "off">]);
+  const i = ladder.indexOf(current);
+  // Everything above "off" on the ladder is a real mode.
+  return i > 0 ? (ladder[i - 1] as Exclude<EnhanceMode, "off">) : null;
+}
 
 /** What the governor steps down to when a mode can't keep up. */
 const FALLBACK: Record<Exclude<EnhanceMode, "off">, EnhanceMode> = {
@@ -164,6 +185,12 @@ export interface EnhancerStats {
   chain: string;
   /** Active graphics pipeline backend. */
   backend?: "webgpu" | "webgl2";
+  /** The profile the chain was built for. */
+  profile?: EnhanceProfile;
+  /** Locked profile only: the last governor window fell behind (the mode was kept anyway). */
+  strained?: boolean;
+  /** Adaptive only: 2× upscaling was added because the GPU had headroom. */
+  boosted?: boolean;
 }
 
 export interface Enhancer {
@@ -174,8 +201,14 @@ export interface Enhancer {
 export interface EnhancerOptions {
   /** Optional AbortSignal to cancel enhancer initialization cleanly before startup finishes. */
   signal?: AbortSignal;
-  /** Called when the governor steps down (the new mode, possibly "off"). */
+  /** "adaptive" (default) may step the mode down; "locked" keeps it and reports strain. */
+  profile?: EnhanceProfile;
+  /** Called when the governor steps down (the new mode, possibly "off"). Adaptive only. */
   onDowngrade?: (to: EnhanceMode, why: string) => void;
+  /** Adaptive only: the governor stepped up (back toward the chosen mode, or added 2× upscaling). */
+  onUpgrade?: (to: EnhanceMode, why: string) => void;
+  /** Locked only: the GPU fell behind (`behind` true, with why) or caught up again (false). */
+  onStrain?: (behind: boolean, why: string) => void;
   /** Called when GPU context is lost, shaders fail at runtime, or CORS blocks frame access. */
   onFallback?: (why: string) => void;
 }
@@ -275,14 +308,18 @@ function destroyChain(pipes: Pipe[]) {
  * Wait until `video` has decoded at least one frame with non-zero dimensions (`videoWidth > 0`
  * and `videoHeight > 0`), cleaning up all temporary listeners immediately if `signal` aborts.
  */
+function hasDecodedFrame(video: HTMLVideoElement): boolean {
+  return video.readyState >= 2 && !video.seeking && video.videoWidth > 0 && video.videoHeight > 0;
+}
+
 function waitForVideoReady(video: HTMLVideoElement, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return Promise.reject(new DOMException("Aborted", "AbortError"));
-  if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+  if (hasDecodedFrame(video)) {
     return Promise.resolve();
   }
   return new Promise<void>((resolve, reject) => {
     const check = () => {
-      if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+      if (hasDecodedFrame(video)) {
         cleanup();
         resolve();
       }
@@ -296,14 +333,58 @@ function waitForVideoReady(video: HTMLVideoElement, signal?: AbortSignal): Promi
       video.removeEventListener("loadedmetadata", check);
       video.removeEventListener("canplay", check);
       video.removeEventListener("resize", check);
+      video.removeEventListener("seeked", check);
       signal?.removeEventListener("abort", onAbort);
     };
     video.addEventListener("loadeddata", check);
     video.addEventListener("loadedmetadata", check);
     video.addEventListener("canplay", check);
     video.addEventListener("resize", check);
+    video.addEventListener("seeked", check);
     signal?.addEventListener("abort", onAbort, { once: true });
   });
+}
+
+/** Resolve on the next presented frame, or after `ms` (a paused video presents none). */
+function nextFrameOrTimeout(video: HTMLVideoElement, ms: number): Promise<void> {
+  return new Promise<void>((resolve) => {
+    let rv = 0;
+    const t = window.setTimeout(() => {
+      if (rv && typeof video.cancelVideoFrameCallback === "function") video.cancelVideoFrameCallback(rv);
+      resolve();
+    }, ms);
+    if (typeof video.requestVideoFrameCallback === "function") {
+      rv = video.requestVideoFrameCallback(() => {
+        window.clearTimeout(t);
+        resolve();
+      });
+    }
+  });
+}
+
+/**
+ * The first upload of a frame to the GPU, tried a few times. Right after a seek or a source swap
+ * the element can briefly have no decoded frame (readyState below 2) and the upload throws a
+ * plain error. That is not a sign the stream can't be processed, and treating it as one sent
+ * local files permanently to the native picture. Only a security (CORS) error is final at once.
+ */
+async function firstFrameUpload(video: HTMLVideoElement, upload: () => void, signal?: AbortSignal): Promise<void> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    if (attempt > 0) {
+      await Promise.race([waitForVideoReady(video, signal), new Promise<void>((r) => window.setTimeout(r, 3000))]);
+      await nextFrameOrTimeout(video, 250);
+    }
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    try {
+      upload();
+      return;
+    } catch (err) {
+      if (isSecurityOrCorsError(err)) throw err;
+      lastErr = err;
+    }
+  }
+  throw lastErr;
 }
 
 function isSecurityOrCorsError(err: unknown): boolean {
@@ -334,10 +415,21 @@ function computeTargetSize(canvas: HTMLCanvasElement, w: number, h: number, maxD
 }
 
 /**
- * Build the chain for a mode. The 2× network only runs for sub-900p sources on a screen at
- * least 1.25× bigger: doubling a 1080p frame (to fill a high-DPI display) is the single most
- * expensive step and barely visible, so 1080p+ sources are restored at native size instead.
+ * Build the chain for a mode. Adaptive: the 2× network only runs for sub-900p sources on a
+ * screen at least 1.25× bigger, since doubling a 1080p frame is the single most expensive step.
+ * Locked: the user asked for the sharpest picture, so any source is doubled when the screen is
+ * at least 1.1× bigger (1080p on a 1440p or 4K display included).
  */
+/** Whether the 2× network runs, given the frame, the on-screen size and the profile. */
+export function shouldDouble(
+  native: { width: number; height: number },
+  target: { width: number; height: number },
+  profile: EnhanceProfile,
+): boolean {
+  if (profile === "locked") return target.width > native.width * 1.1 && target.height > native.height * 1.1;
+  return native.height < 900 && target.width > native.width * 1.25 && target.height > native.height * 1.25;
+}
+
 function buildChain(
   A: Lib,
   realDevice: GPUDevice,
@@ -345,16 +437,13 @@ function buildChain(
   mode: Exclude<EnhanceMode, "off">,
   native: { width: number; height: number },
   target: { width: number; height: number },
+  upscale?: boolean,
 ) {
   const maxDim = realDevice.limits?.maxTextureDimension2D ?? 4096;
   const owned: Owned = { textures: [], buffers: [] };
   const device = trackingDevice(realDevice, owned);
   const canDouble = native.width * 2 <= maxDim && native.height * 2 <= maxDim;
-  const needsUp =
-    canDouble &&
-    native.height < 900 &&
-    target.width > native.width * 1.25 &&
-    target.height > native.height * 1.25;
+  const needsUp = canDouble && (upscale ?? shouldDouble(native, target, "adaptive"));
   // The resources travel with the chain: every path that frees a chain calls destroyChain(pipes).
   const pipes: Pipe[] = Object.assign([] as Pipe[], { owned });
   const add = (p: Pipe) => (pipes.push(p), p.getOutputTexture());
@@ -417,12 +506,12 @@ function cancelFrame(video: HTMLVideoElement, token: { id: number; rvfc: boolean
  * WebGL2 CAS fallback pipeline when WebGPU is unavailable on the user's GPU/driver.
  * Supports adaptive resolution sync, WebGL context loss detection, and CORS protection.
  */
-function startWebGL2Enhancer(
+async function startWebGL2Enhancer(
   video: HTMLVideoElement,
   canvas: HTMLCanvasElement,
   startMode: Exclude<EnhanceMode, "off">,
   opts: EnhancerOptions,
-): Enhancer {
+): Promise<Enhancer> {
   const gl = canvas.getContext("webgl2", {
     alpha: false,
     antialias: false,
@@ -526,12 +615,20 @@ function startWebGL2Enhancer(
 
   // Test initial texture upload so CORS-tainted streams fail fast before hiding <video>.
   try {
-    gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+    await firstFrameUpload(
+      video,
+      () => {
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+      },
+      opts.signal,
+    );
   } catch (err) {
     gl.deleteTexture(tex);
     gl.deleteVertexArray(vao);
     gl.deleteProgram(prog);
+    if (err instanceof DOMException && err.name === "AbortError") throw err;
+    console.warn("[enhance] first frame upload failed (WebGL2)", err);
     throw new Error(
       isSecurityOrCorsError(err)
         ? "Cross-origin stream doesn't allow GPU frame access (CORS)"
@@ -670,6 +767,9 @@ export async function startEnhancer(
 
   await waitForVideoReady(video, opts.signal);
   if (opts.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+  const profile: EnhanceProfile = opts.profile ?? "adaptive";
+  /** Locked profile: whether the last governor window fell behind. */
+  let strained = false;
 
   // Try WebGPU first; if WebGPU adapter/device acquisition fails, fall back cleanly to WebGL2 BEFORE
   // calling canvas.getContext("webgpu") (since a canvas element locks to its first context type).
@@ -712,6 +812,16 @@ export async function startEnhancer(
   let mode = startMode;
   let graceUntil = 0;
   let lastStep = 0;
+  /** Adaptive: 2× upscaling earned by GPU headroom beyond the conservative sub-900p rule. */
+  let boost = false;
+  /** Adaptive: a boost that then fell behind isn't tried again for this stream (no flapping). */
+  let boostFailed = false;
+  /** Adaptive: consecutive governor windows with clear headroom. */
+  let roomyWindows = 0;
+  /** Adaptive: the last step up and when it happened, so one that fails soon after is not retried. */
+  let lastUp: { to: EnhanceMode; at: number } | null = null;
+  /** Adaptive: a mode that fell behind soon after a step up to it. The ladder doesn't climb to it again. */
+  let ceiling: EnhanceMode | null = null;
   let input = null as GPUTexture | null;
   let pipes: Pipe[] = [];
   let bind: GPUBindGroup | null = null;
@@ -774,7 +884,12 @@ export async function startEnhancer(
       format: "rgba16float",
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
     });
-    const built = buildChain(A, device, input, mode as Exclude<EnhanceMode, "off">, { width: w, height: h }, target);
+    const native = { width: w, height: h };
+    const upscale =
+      profile === "locked"
+        ? shouldDouble(native, target, "locked")
+        : shouldDouble(native, target, "adaptive") || (boost && shouldDouble(native, target, "locked"));
+    const built = buildChain(A, device, input, mode as Exclude<EnhanceMode, "off">, native, target, upscale);
     if (!built.pipes.length) {
       // Nothing was built: the texture just created for it would otherwise leak until GC.
       releaseResources(oldPipes, oldInput);
@@ -820,8 +935,15 @@ export async function startEnhancer(
 
   // A stream served without CORS can't be read by the GPU; say so instead of drawing black.
   try {
-    device.queue.copyExternalImageToTexture({ source: video }, { texture: input! }, [w, h]);
+    await firstFrameUpload(
+      video,
+      () => device.queue.copyExternalImageToTexture({ source: video }, { texture: input! }, [w, h]),
+      opts.signal,
+    );
   } catch (err) {
+    if (!(err instanceof DOMException && err.name === "AbortError")) {
+      console.warn("[enhance] first frame upload failed (WebGPU)", err);
+    }
     destroyChain(pipes);
     pipes = [];
     input?.destroy();
@@ -833,6 +955,7 @@ export async function startEnhancer(
     } catch {
       /* ignore */
     }
+    if (err instanceof DOMException && err.name === "AbortError") throw err;
     throw new Error(
       isSecurityOrCorsError(err)
         ? "Cross-origin stream doesn't allow GPU frame access (CORS)"
@@ -987,6 +1110,21 @@ export async function startEnhancer(
    * the video's frame interval (when it can be measured), or more than a third of frames
    * skipped because the GPU was still busy.
    */
+  /** The next rung up the adaptive ladder, or null at the top: back toward the chosen mode, then 2×. */
+  const nextUp = (): Exclude<EnhanceMode, "off"> | "boost" | null => {
+    if (mode !== startMode) {
+      // The ceiling already fell behind right after a step up to it: stay below it.
+      const up = stepToward(startMode, mode);
+      return up && up === ceiling ? null : up;
+    }
+    if (!boost && !boostFailed) {
+      const target = computeTargetSize(canvas, w, h, maxDim);
+      const native = { width: w, height: h };
+      if (!shouldDouble(native, target, "adaptive") && shouldDouble(native, target, "locked")) return "boost";
+    }
+    return null;
+  };
+
   const govern = () => {
     if (!running) return;
     const mt = video.currentTime;
@@ -1015,14 +1153,60 @@ export async function startEnhancer(
     const skipShare = winFramesSeen > 0 ? winSkipsSeen / winFramesSeen : 0;
     const gpuOver = timing && gpuEma > 0 && gpuEma > frameBudget * 0.95;
     const behind = ratio < 0.8 || skipShare > 0.35 || gpuOver;
-    if (!behind) return;
+    if (profile === "locked") {
+      // The user's choice stands. Say when the GPU can't keep up (and when it recovers) so a
+      // stutter has an explanation, but never change the mode for them.
+      if (behind !== strained) {
+        strained = behind;
+        opts.onStrain?.(
+          behind,
+          behind
+            ? `only ${Math.round(ratio * 100)}% of frames kept up${timing ? `, ${gpuEma.toFixed(0)} ms GPU per ${Math.round(frameBudget)} ms frame` : ""}`
+            : "keeping up again",
+        );
+      }
+      return;
+    }
+    if (!behind) {
+      // Headroom: every frame kept and the GPU (measured, so only with timestamp queries) busy
+      // for under ~45% of the frame. Two such windows in a row, 15 s after the last change.
+      const roomy = timing && gpuEma > 0 && gpuEma < frameBudget * 0.45 && ratio >= 0.97 && skipShare < 0.05;
+      roomyWindows = roomy ? roomyWindows + 1 : 0;
+      if (roomyWindows < 2 || performance.now() - lastStep < 15_000) return;
+      const up = nextUp();
+      if (!up) return;
+      lastStep = performance.now();
+      roomyWindows = 0;
+      const why = `${gpuEma.toFixed(0)} ms GPU per ${Math.round(frameBudget)} ms frame`;
+      frames = 0;
+      gpuEma = 0;
+      if (up === "boost") boost = true;
+      else mode = up;
+      lastUp = { to: mode, at: performance.now() };
+      setup();
+      opts.onUpgrade?.(mode, why);
+      return;
+    }
+    roomyWindows = 0;
     // At most one step down every 10 s: give the new chain a fair chance.
     if (performance.now() - lastStep < 10_000) return;
     lastStep = performance.now();
     const why = `only ${Math.round(ratio * 100)}% of frames kept up${timing ? `, ${gpuEma.toFixed(0)} ms GPU per ${Math.round(frameBudget)} ms frame` : ""}`;
     frames = 0;
     gpuEma = 0;
+    // The extra 2× goes first: it is the step that was added for headroom.
+    if (boost) {
+      boost = false;
+      boostFailed = true;
+      setup();
+      opts.onDowngrade?.(mode, `${why}; dropped the extra 2× upscale`);
+      return;
+    }
     const next = FALLBACK[mode as Exclude<EnhanceMode, "off">];
+    // Fell behind within a minute of stepping up to this mode: it is too much for this stream,
+    // so the ladder stops below it instead of flapping between the two.
+    if (lastUp && lastUp.to === mode && performance.now() - lastUp.at < 60_000) ceiling = mode;
+    lastUp = null;
     if (next === "off") {
       stop();
       opts.onDowngrade?.("off", why);
@@ -1155,6 +1339,9 @@ export async function startEnhancer(
       skipped,
       chain,
       backend: "webgpu",
+      profile,
+      strained,
+      boosted: boost,
     }),
   };
 }

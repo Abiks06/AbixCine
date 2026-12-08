@@ -45,8 +45,16 @@ export function MarkGlyph({ slotClass }: { slotClass?: string }) {
       />
       <rect x="2" y="2" width="60" height="60" rx="15" fill={`url(#${gGlow})`} />
 
+      {/* Catch-light along the tile's top edge: the tile reads as a lit object, not a flat square. */}
+      <path d="M 17 2.6 H 47 A 14.4 14.4 0 0 1 60.4 12" fill="none" stroke="#ffffff" strokeOpacity="0.12" strokeWidth="1" strokeLinecap="round" />
+
       {/* Monolithic architectural "A" */}
       <path d="M 28.8 12 H 35.2 L 51.5 51 H 42.0 L 32 26 L 22.0 51 H 12.5 Z" fill={`url(#${gBlade})`} />
+      {/* Its right face turned away from the light: a folded, architectural A with depth. */}
+      <path d="M 32 12 H 35.2 L 51.5 51 H 42.0 L 32 26 Z" fill="#1a1520" fillOpacity="0.16" />
+
+      {/* Projector light pooling under the prism */}
+      <ellipse cx="32.6" cy="46" rx="9" ry="5.5" fill={`url(#${gGlow})`} />
 
       {/* Nestled accent play prism */}
       <path

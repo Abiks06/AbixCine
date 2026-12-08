@@ -731,6 +731,8 @@
   overflow: visible;
 }
 .tp-plot-more {
+  /* .link-btn centres itself; under a left-aligned synopsis it belongs on the left. */
+  align-self: flex-start;
   font: 600 11.5px/1.2 var(--f-mono);
   color: var(--tone-ink);
   padding: 2px 0;

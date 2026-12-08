@@ -289,10 +289,11 @@
 .server-pill.live .sp-count, .sp-count.live { background: color-mix(in oklab, var(--ok) 20%, transparent); color: var(--ok); }
 
 /* paused center controls */
-.center-controls { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%) scale(0.94); display: flex; align-items: center; gap: 22px; pointer-events: none; visibility: hidden;
-  transition: left var(--emph) var(--ease-ios), transform var(--emph) var(--ease-ios), visibility 0s linear var(--base); }
-.player.has-sheet .center-controls { left: calc((100% - var(--sheet-w)) / 2); }
-.center-controls.show { pointer-events: auto; visibility: visible; transform: translate(-50%, -50%); transition: left var(--emph) var(--ease-ios), transform var(--emph) var(--ease-ios), visibility 0s; }
+/* Making room for a side sheet moves them with a transform (composited), not by animating left. */
+.center-controls { --cc-shift: 0px; position: absolute; left: 50%; top: 50%; transform: translate(calc(-50% + var(--cc-shift)), -50%) scale(0.94); display: flex; align-items: center; gap: 22px; pointer-events: none; visibility: hidden;
+  transition: transform var(--emph) var(--ease-ios), visibility 0s linear var(--base); }
+.player.has-sheet .center-controls { --cc-shift: calc(var(--sheet-w) / -2); }
+.center-controls.show { pointer-events: auto; visibility: visible; transform: translate(calc(-50% + var(--cc-shift)), -50%); transition: transform var(--emph) var(--ease-ios), visibility 0s; }
 .player.idle .center-controls.show { pointer-events: none; }
 .cc-btn { width: 48px; height: 48px; border-radius: 999px; display: grid; place-items: center; opacity: 0;
   background-color: var(--hud); background-image: var(--hud-sheen);
@@ -513,7 +514,9 @@
 .player.has-sheet .sp-meta { display: none; }
 
 /* ---------- subtitles on screen ---------- */
-.sub-overlay { position: absolute; inset: 0; z-index: 2; pointer-events: none; overflow: hidden; transition: right var(--emph) var(--ease-ios); }
+/* No transition on `right`: animating it resized the overlay every frame, and with it the JASSUB
+ * canvas (SubtitleOverlay re-syncs on resize), re-rendering styled subtitles ~20 times per sheet open. */
+.sub-overlay { position: absolute; inset: 0; z-index: 2; pointer-events: none; overflow: hidden; }
 .player.has-sheet .sub-overlay { right: calc(var(--sheet-w) + 12px); }
 .sub-zone { position: absolute; left: 6%; right: 6%; display: flex; flex-direction: column; gap: 0.28em; pointer-events: none; transition: bottom var(--emph) var(--ease), top var(--emph) var(--ease); }
 .sub-zone-1, .sub-zone-4, .sub-zone-7 { align-items: flex-start; text-align: left; }
@@ -826,3 +829,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* Upscaler: "Try again" inside a status note. */
+.ps-note .linkish { color: var(--accent, var(--fg)); font: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 2px; padding: 0; background: none; border: 0; cursor: pointer; }
+.ps-note .linkish:hover { color: var(--fg); }

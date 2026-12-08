@@ -327,8 +327,9 @@ function DownloadsVaultInner({
     <section className={`shelf dlv-section ${compact ? "compact" : ""}`} id="downloads-vault">
       <SectionHead
         eyebrow={online ? undefined : "You're offline · these play now"}
-        title="Downloads"
-        accentWord={compact && !online ? "ready offline" : "vault"}
+        // The vault page already says "Your vault" above this, so the section names what it holds.
+        title={compact ? "Downloads" : "Saved"}
+        accentWord={compact ? (online ? "vault" : "ready offline") : "offline"}
         to={compact && groups.length > (limit ?? 0) ? "/library" : undefined}
         right={
           <div className="dlv-head-acts">
@@ -1008,7 +1009,7 @@ function DownloadsVaultInner({
                               <small>
                                 {[
                                   watched ? "Watched ✓" : leftMin != null ? `${leftMin}m left` : null,
-                                  formatQualityTag(e.quality, e.qualityVerified),
+                                  formatQualityTag(e.quality, e.qualityVerified, e.requestedQuality),
                                   entryContainer(e),
                                   e.videoCodec,
                                   e.audio?.toUpperCase(),

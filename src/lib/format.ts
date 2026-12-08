@@ -41,7 +41,7 @@ export function fmtMoney(n?: number) {
 export function fmtDate(iso?: string) {
   if (!iso) return "";
   const d = new Date(iso.length === 10 ? `${iso}T12:00:00` : iso);
-  return isNaN(+d) ? "" : d.toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+  return isNaN(+d) ? "" : fmtLocal(d, { day: "numeric", month: "long", year: "numeric" });
 }
 
 export function languageName(code?: string) {
@@ -51,6 +51,19 @@ export function languageName(code?: string) {
   } catch {
     return code;
   }
+}
+
+/**
+ * Locale date/time formatting through cached `Intl.DateTimeFormat`s. `toLocaleTimeString` and
+ * friends build a new formatter on every call, which showed up in Home's mount profile (the
+ * "Fits tonight" clock and airing countdowns format dozens of times per render).
+ */
+const dtfCache = new Map<string, Intl.DateTimeFormat>();
+export function fmtLocal(d: Date, opts: Intl.DateTimeFormatOptions): string {
+  const k = JSON.stringify(opts);
+  let f = dtfCache.get(k);
+  if (!f) dtfCache.set(k, (f = new Intl.DateTimeFormat(undefined, opts)));
+  return f.format(d);
 }
 
 /** "4 min ago" style label. */
@@ -96,10 +109,10 @@ export function fmtCountdown(at: number, dateOnly = false, nowMs = Date.now()): 
     if (dayDiff <= 0) return "Out today";
     if (dayDiff === 1) return "Tomorrow";
     if (dayDiff < 7) {
-      const wd = d.toLocaleDateString(undefined, { weekday: "short" });
+      const wd = fmtLocal(d, { weekday: "short" });
       return `in ${dayDiff}d · ${wd}`;
     }
-    return d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+    return fmtLocal(d, { weekday: "short", month: "short", day: "numeric" });
   }
 
   const diffSec = Math.round((targetMs - nowMs) / 1000);
@@ -110,13 +123,13 @@ export function fmtCountdown(at: number, dateOnly = false, nowMs = Date.now()): 
     const mins = Math.floor((diffSec % 3600) / 60);
     return mins >= 10 && hrs < 6 ? `in ${hrs}h ${mins}m` : `in ${hrs}h`;
   }
-  const timeStr = d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  const timeStr = fmtLocal(d, { hour: "numeric", minute: "2-digit" });
   if (dayDiff === 1) return `Tomorrow · ${timeStr}`;
   if (dayDiff < 7) {
-    const wd = d.toLocaleDateString(undefined, { weekday: "short" });
+    const wd = fmtLocal(d, { weekday: "short" });
     return `${wd} · ${timeStr}`;
   }
-  const dateStr = d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  const dateStr = fmtLocal(d, { month: "short", day: "numeric" });
   return `in ${dayDiff}d · ${dateStr}`;
 }
 

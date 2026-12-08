@@ -21,9 +21,9 @@ import { useModalFocusTrap } from "../lib/useModalFocusTrap";
 import { Icon } from "./Icon";
 
 const POLICY_OPTIONS: { id: DownloadQualityPolicy; label: string; hint: string }[] = [
-  { id: "ask", label: "Ask me", hint: "Hold lower quality & ask first" },
-  { id: "strict", label: "Exact only", hint: "Never download lower quality" },
-  { id: "best", label: "Best available", hint: "Download closest automatically" },
+  { id: "ask", label: "Ask me", hint: "Hold the download and ask before using another resolution" },
+  { id: "strict", label: "Exact only", hint: "Never download a different resolution" },
+  { id: "best", label: "Best available", hint: "Download the closest resolution automatically" },
 ];
 
 let manualOpenSeq = 0;
@@ -221,7 +221,7 @@ export function DownloadQualityModal() {
 
   const { first, groupJobs } = activeGroup;
   const ids = groupJobs.map((j) => j.id);
-  const targetQ = first.preferredQuality ?? 1080;
+  const targetQ = first.requestedQuality ?? first.preferredQuality ?? 1080;
   const targetStr = formatResolution(targetQ) || `${targetQ}p`;
   const availHeights = groupJobs
     .map((j) => j.availableQuality ?? j.resolvedQuality ?? j.quality)
@@ -287,7 +287,7 @@ export function DownloadQualityModal() {
 
         <p className="dl-modal-copy">
           Checked all available servers for {groupJobs.length === 1 ? epLabel(first) : `${groupJobs.length} episodes`},
-          but none reached <strong>{targetStr}</strong>. Choose whether to download consistently at a lower resolution or cancel.
+          but none had <strong>{targetStr}</strong>. Nothing downloads at another resolution unless you choose it here.
         </p>
 
         <div className="dl-qmodal-list">

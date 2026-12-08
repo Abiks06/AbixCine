@@ -2,15 +2,17 @@ import { useEffect, useState } from "react";
 import { MarkGlyph, Wordmark } from "./Logo";
 
 /**
- * Launch aperture: the mark springs in, its slot of light opens like a projector gate,
- * then the mark scales past the camera and the app is behind it. ~1.7s, once per launch.
+ * Launch: the projector gate. The lamp warms behind the mark, the play prism ignites, a line of
+ * light draws out under the wordmark, then the gate lifts away to the app that mounted behind it.
+ * ~1.1 s, once per launch, composited-only animation (base.css), dismissed by any key or click.
  */
+const LAUNCH_MS = 1120;
 export function Splash({ skip }: { skip: boolean }) {
   const [gone, setGone] = useState(skip);
   useEffect(() => {
     if (skip) return;
     const dismiss = () => setGone(true);
-    const t = setTimeout(dismiss, 750);
+    const t = setTimeout(dismiss, LAUNCH_MS);
     window.addEventListener("pointerdown", dismiss, { once: true });
     window.addEventListener("keydown", dismiss, { once: true });
     return () => {
@@ -22,10 +24,13 @@ export function Splash({ skip }: { skip: boolean }) {
   if (gone) return null;
   return (
     <div className="launch" aria-hidden>
-      <div className="launch-mk">
-        <MarkGlyph slotClass="launch-slot" />
+      <div className="launch-stack">
+        <div className="launch-mk">
+          <MarkGlyph slotClass="launch-slot" />
+        </div>
+        <Wordmark className="launch-wm" />
+        <span className="launch-gate" />
       </div>
-      <Wordmark className="launch-wm" />
     </div>
   );
 }

@@ -81,6 +81,8 @@
   border-color: color-mix(in oklab, var(--tone) 55%, var(--line-3));
 }
 .tp-info { display: flex; flex-direction: column; align-items: flex-start; gap: 14px; min-width: 0; max-width: 740px; }
+/* The action row may run past the text column so Servers doesn't wrap onto a line of its own. */
+.tp-info > .acts { max-width: min(980px, calc(100vw - 420px)); width: max-content; }
 .tp-info > * { animation: rise 680ms var(--ease-out) both; }
 .tp-info > :nth-child(2) { animation-delay: 50ms; }
 .tp-info > :nth-child(3) { animation-delay: 100ms; }

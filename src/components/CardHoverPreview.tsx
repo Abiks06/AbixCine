@@ -6,7 +6,7 @@ import { burst } from "../lib/burst";
 import { encodeKey, isUnreleasedMedia } from "../lib/catalog";
 import { openDossier } from "../lib/dossier";
 import { useOfflineCountForMedia } from "../lib/downloads";
-import { fmtAirBadge, fmtRuntime, languageName } from "../lib/format";
+import { fmtAirBadge, fmtLocal, fmtRuntime, languageName } from "../lib/format";
 import { getTrackingState, useAiringFor, useNowMinute } from "../lib/airing";
 import { useProgressStore } from "../lib/progress";
 import {
@@ -26,7 +26,7 @@ import { Icon } from "./Icon";
 
 function fmtFinishClock(runtimeMin: number): string {
   const finish = new Date(Date.now() + runtimeMin * 60_000);
-  return finish.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12: false });
+  return fmtLocal(finish, { hour: "2-digit", minute: "2-digit", hour12: false });
 }
 
 function PreviewCard({
@@ -91,7 +91,7 @@ function PreviewCard({
     airingText ??
     (unreleased
       ? d.releaseDate
-        ? `Out ${new Date(`${d.releaseDate.slice(0, 10)}T12:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric" })}`
+        ? `Out ${fmtLocal(new Date(`${d.releaseDate.slice(0, 10)}T12:00:00`), { month: "short", day: "numeric" })}`
         : "Coming soon"
       : anime
         ? "Sub · Dub"

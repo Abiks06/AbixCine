@@ -37,12 +37,62 @@ export function classifyKeyTarget(el: Element | null | undefined): KeyTarget {
 /** Keys a focused list, slider or scrolling panel uses to move around. */
 export const NAV_KEYS: ReadonlySet<string> = new Set(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"]);
 
+/*
+ * Input modality. `:focus-visible` can't tell us how a control got focus: Chromium (and so
+ * WebView2) flips it to true on the first key press after a mouse click. Clicking Fullscreen and
+ * then pressing Space therefore "pressed" Fullscreen again and threw the window out of
+ * fullscreen; the same happened to the upscaler and quality buttons. We record which device moved
+ * focus ourselves: a focus that lands right after a pointer press belongs to the pointer, one that
+ * lands right after a key press belongs to the keyboard, and anything else (a window regaining
+ * focus, a late programmatic focus) keeps what the element had.
+ */
+const MODALITY_WINDOW_MS = 1000;
+let lastInput: { kind: "pointer" | "keyboard"; at: number } = { kind: "keyboard", at: -Infinity };
+const pointerFocused = new WeakSet<Element>();
+let modalityInstalled = false;
+
+/** Start following input modality (idempotent; done on import in a browser). */
+export function installFocusModality(win: Window | undefined = typeof window === "undefined" ? undefined : window): void {
+  if (!win || modalityInstalled) return;
+  modalityInstalled = true;
+  const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
+  const onPointer = () => {
+    lastInput = { kind: "pointer", at: now() };
+  };
+  const onKey = (e: KeyboardEvent) => {
+    // Modifiers alone don't move focus (Ctrl for a Ctrl+click must not count as keyboard).
+    if (e.key === "Shift" || e.key === "Control" || e.key === "Alt" || e.key === "Meta") return;
+    lastInput = { kind: "keyboard", at: now() };
+  };
+  win.addEventListener("pointerdown", onPointer, true);
+  win.addEventListener("mousedown", onPointer, true);
+  win.addEventListener("keydown", onKey, true);
+  win.addEventListener(
+    "focusin",
+    (e) => {
+      const t = e.target as Element | null;
+      if (!t || typeof t !== "object") return;
+      if (now() - lastInput.at > MODALITY_WINDOW_MS) return;
+      if (lastInput.kind === "pointer") pointerFocused.add(t);
+      else pointerFocused.delete(t);
+    },
+    true,
+  );
+}
+installFocusModality();
+
+/** Test hook: forget what we know about input modality. */
+export function resetFocusModalityForTests(): void {
+  lastInput = { kind: "keyboard", at: -Infinity };
+}
+
 /**
  * Was this element focused from the keyboard (or a controller)? A button clicked with the mouse
  * keeps focus too, and then Space must still pause the film rather than press that button again.
  */
 export function isKeyboardFocused(el: Element | null | undefined): boolean {
   if (!el || typeof (el as Element).matches !== "function") return false;
+  if (pointerFocused.has(el)) return false;
   try {
     return el.matches(":focus-visible");
   } catch {

@@ -60,13 +60,37 @@ export function useSlidingIndicators<T extends HTMLElement = HTMLDivElement>(gro
   );
 }
 
+/**
+ * Every group's measurement runs in one shared frame: all reads first, then all writes. Each group
+ * measuring and writing in its own callback interleaved them, forcing a layout per group on pages
+ * with many selectors.
+ */
+const queued = new Set<() => (() => void) | void>();
+let sharedFrame = 0;
+function flushQueued() {
+  sharedFrame = 0;
+  const reads = [...queued];
+  queued.clear();
+  const writes: (() => void)[] = [];
+  for (const read of reads) {
+    const w = read();
+    if (w) writes.push(w);
+  }
+  for (const w of writes) w();
+}
+function queueMeasure(read: () => (() => void) | void) {
+  queued.add(read);
+  if (!sharedFrame) sharedFrame = requestAnimationFrame(flushQueued);
+}
+
 export function attachIndicator(el: HTMLElement, selector: string): () => void {
-  let frame = 0;
   let last = "";
   let live = 0;
+  let alive = true;
 
-  const place = () => {
-    frame = 0;
+  /** Reads only; returns the DOM writes to make, if any. */
+  const measure = (): (() => void) | void => {
+    if (!alive) return;
     const on = el.querySelector<HTMLElement>(selector);
     let x = 0;
     let y = 0;
@@ -78,27 +102,30 @@ export function attachIndicator(el: HTMLElement, selector: string): () => void {
     }
     // Nothing selected, hidden, or not laid out inside the group: hand the fill back to the child.
     if (!on || n !== el || !on.offsetWidth) {
-      if (el.hasAttribute("data-ind")) el.removeAttribute("data-ind");
       last = "";
-      return;
+      return () => {
+        if (el.hasAttribute("data-ind")) el.removeAttribute("data-ind");
+      };
     }
-    ro.observe(on);
-    const key = `${x}|${y}|${on.offsetWidth}|${on.offsetHeight}`;
-    if (key === last) return;
-    last = key;
-    el.style.setProperty("--ind-x", `${x}px`);
-    el.style.setProperty("--ind-y", `${y}px`);
-    el.style.setProperty("--ind-w", `${on.offsetWidth}px`);
-    el.style.setProperty("--ind-h", `${on.offsetHeight}px`);
-    if (!el.hasAttribute("data-ind")) {
-      el.setAttribute("data-ind", "");
-      cancelAnimationFrame(live);
-      live = requestAnimationFrame(() => el.hasAttribute("data-ind") && el.setAttribute("data-ind", "live"));
-    }
+    const w = on.offsetWidth;
+    const h = on.offsetHeight;
+    const key = `${x}|${y}|${w}|${h}`;
+    return () => {
+      ro.observe(on);
+      if (key === last) return;
+      last = key;
+      el.style.setProperty("--ind-x", `${x}px`);
+      el.style.setProperty("--ind-y", `${y}px`);
+      el.style.setProperty("--ind-w", `${w}px`);
+      el.style.setProperty("--ind-h", `${h}px`);
+      if (!el.hasAttribute("data-ind")) {
+        el.setAttribute("data-ind", "");
+        cancelAnimationFrame(live);
+        live = requestAnimationFrame(() => el.hasAttribute("data-ind") && el.setAttribute("data-ind", "live"));
+      }
+    };
   };
-  const schedule = () => {
-    if (!frame) frame = requestAnimationFrame(place);
-  };
+  const schedule = () => queueMeasure(measure);
 
   const ro = new ResizeObserver(schedule);
   ro.observe(el);
@@ -107,7 +134,8 @@ export function attachIndicator(el: HTMLElement, selector: string): () => void {
   schedule();
 
   return () => {
-    cancelAnimationFrame(frame);
+    alive = false;
+    queued.delete(measure);
     cancelAnimationFrame(live);
     ro.disconnect();
     mo.disconnect();
