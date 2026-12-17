@@ -706,6 +706,17 @@
   color: var(--fg);
 }
 .tp-rating-chip svg { color: var(--tone-ink); align-self: center; }
+.hot-rank {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--r-sm);
+  background: var(--tone);
+  color: var(--on-tone);
+  font: 700 11.5px/1 var(--f-mono);
+  letter-spacing: 0.02em;
+}
 .tp-rating-chip b { color: var(--fg); }
 .tp-rating-chip small { color: var(--fg2); font-size: 10.5px; font-weight: 500; }
 

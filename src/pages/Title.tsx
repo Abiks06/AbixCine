@@ -21,6 +21,8 @@ import {
   selectMissingEpisodes,
   useBatchDownloads,
 } from "../lib/batchDownload";
+import { findCrew as findCrewIn, leadJob } from "../lib/credits";
+import { useHotRank } from "../lib/useHotRank";
 import { cancelAllDownloads, computeSeasonDownloadProgress, findDownloadedEpisode, findOfflineDetail, fmtSpeed, pauseAllDownloads, refreshDownloads, resumeAllDownloads, useDownloadsForMedia } from "../lib/downloads";
 import { fmtAirBadge, fmtAgo, fmtDate, fmtLocal, fmtMoney, fmtRuntime, languageName } from "../lib/format";
 import { epKey, getEpisodesMap, isDone, markEpisodeWatched, markSeasonWatched, restoreProgress, RESUME_MIN_SEC, useMatchedProgress, useProgressStore } from "../lib/progress";
@@ -104,6 +106,7 @@ export function Title() {
     [detail, offlineNow, error, offlineDetail, seed, key],
   );
   const ready = Boolean(detail || offlineDetail);
+  const hotRank = useHotRank(d);
 
   const progressKeys = useMemo(() => {
     if (!d) return [key];
@@ -402,13 +405,13 @@ export function Title() {
   const endsAt = d.runtime && !unreleasedFilm ? fmtClock(new Date(Date.now() + d.runtime * 60_000)) : null;
 
   // Creative credits for the Monograph spread
-  const findCrew = (re: RegExp) => d.crew.filter((c) => re.test(c.job));
-  const directorLead = findCrew(film || anime ? /^(Chief )?Director$/i : /^Creator$/i)[0];
+  const findCrew = (re: RegExp) => findCrewIn(d.crew, re);
+  const directorLead = findCrew(leadJob(d).re)[0];
   const writerLead = findCrew(/Screenplay|Writer|Story|Novel|Series Composition|Script|Original Creator/i)[0];
   const dpLead = findCrew(/Director of Photography|Cinematography/i)[0];
   const musicLead = findCrew(/Music|Composer/i)[0];
   const creativeSlate = [
-    directorLead && { role: film || anime ? "Director" : "Created by", person: directorLead },
+    directorLead && { role: leadJob(d).label, person: directorLead },
     writerLead && { role: "Written by", person: writerLead },
     dpLead && { role: "Cinematography", person: dpLead },
     musicLead && { role: "Score", person: musicLead },
@@ -452,6 +455,12 @@ export function Title() {
             {d.tagline && <div className="tagline">“{d.tagline}”</div>}
 
             <div className="tp-meta-bar">
+              {hotRank && (
+                <span className="hot-rank" title="Ranked by what people are watching this week">
+                  <Icon name="flame" size={13} />
+                  {hotRank.label}
+                </span>
+              )}
               {d.rating ? (
                 <span className="tp-rating-chip" title={`Rated ${d.rating.toFixed(1)}/10 on ${key.startsWith("anilist:") ? "AniList" : "TMDB"}`}>
                   <Icon name="star" size={13} />
@@ -1206,7 +1215,8 @@ export function Title() {
                             id: c.id,
                             source: c.source ?? (anime ? "anilist" : "tmdb"),
                             name: c.actor || c.name,
-                            photo: c.photo,
+                            // AniList cast photos are the character's; the voice actor's own comes from their profile.
+                            photo: (c.source ?? (anime ? "anilist" : "tmdb")) === "anilist" ? undefined : c.photo,
                             role: c.character ? `as ${c.character}` : undefined,
                           })
                         }
@@ -1224,7 +1234,7 @@ export function Title() {
               {(!ready || d.related.length > 0) && (
                 <div className="tp-showcase-block">
                   <div className="tp-subhead">
-                    <h3>Related <em>cinema</em></h3>
+                    <h3>More <em>like this</em></h3>
                     {d.related.length > 8 && (
                       <button type="button" className="more" onClick={() => setTab("more")}>
                         View all {d.related.length} <Icon name="arrowUR" size={13} />
@@ -1259,7 +1269,7 @@ export function Title() {
                       id: c.id,
                       source: c.source ?? (anime ? "anilist" : "tmdb"),
                       name: c.actor || c.name,
-                      photo: c.photo,
+                      photo: (c.source ?? (anime ? "anilist" : "tmdb")) === "anilist" ? undefined : c.photo,
                       role: c.character ? `as ${c.character}` : undefined,
                     })
                   }
@@ -1501,7 +1511,8 @@ function ServersPopover({
 
 /** Technical colophon fact sheet. Rows with no data are left out. */
 function Details({ d, anime }: { d: MediaDetail; anime: boolean }) {
-  const people = (jobs: RegExp) => [...new Set(d.crew.filter((c) => jobs.test(c.job)).map((c) => c.name))].join(", ");
+  const people = (jobs: RegExp) => [...new Set(findCrewIn(d.crew, jobs).map((c) => c.name))].join(", ");
+  const lead = leadJob(d);
   const ep = (e?: MediaDetail["lastEpisode"]) => (e ? `S${e.season} · E${e.episode}${e.name ? ` · ${e.name}` : ""}${e.airDate ? ` (${fmtDate(e.airDate)})` : ""}` : "");
   const multiple = d.budget && d.revenue ? d.revenue / d.budget : 0;
   const ended = !!d.status && !/return|airing|production|releasing|planned/i.test(d.status);
@@ -1523,7 +1534,7 @@ function Details({ d, anime }: { d: MediaDetail; anime: boolean }) {
     ["Status", d.status ? nice(d.status) : ""],
     ["Budget", fmtMoney(d.budget)],
     ["Box office", d.revenue ? `${fmtMoney(d.revenue)}${multiple ? ` · ${multiple.toFixed(1)}× budget` : ""}` : ""],
-    [isFilm(d) || anime ? "Director" : "Created by", people(isFilm(d) || anime ? /^(Chief )?Director$/ : /^Creator$/)],
+    [lead.label, people(lead.re)],
     ["Written by", people(/Screenplay|Writer|Story|Novel|Series Composition|Script|Original Creator/)],
     ["Music", people(/Music|Composer/)],
     ["Source material", d.source],

@@ -1,6 +1,8 @@
 import { whenAnimeMappingsHydrated } from "./animeMapping";
 import { cached, cacheReady, peekCache, seedCache } from "./cache";
+import { buildAnilistCrew } from "./credits";
 import { stripHtml } from "./format";
+import { rankHotAnime, type AnimeHotSignal, type HotEntry } from "./hot";
 import {
   isNextAiringInFuture,
   isUnreleasedMedia,
@@ -10,7 +12,10 @@ import {
   type RawAnilistNode,
   type ReconciledSeasons,
 } from "./normalizer";
+import { baseTitle } from "./titleBase";
 import type { Episode, Media, MediaDetail, PersonCredit, PersonDetail } from "./types";
+
+export { baseTitle };
 
 // AniList's public GraphQL API needs no key (rate limit ~90 req/min).
 const API = "https://graphql.anilist.co";
@@ -42,7 +47,8 @@ interface AnilistDetailItem extends AnilistMediaItem {
   endDate?: { year?: number | null; month?: number | null; day?: number | null } | null;
   popularity?: number | null;
   streamingEpisodes?: { title?: string; thumbnail?: string }[] | null;
-  studios?: { nodes?: { name?: string | null }[] | null } | null;
+  studios?: { nodes?: { id?: number | null; name?: string | null }[] | null } | null;
+  tags?: { id?: number | null; name?: string | null; rank?: number | null; isMediaSpoiler?: boolean | null; isGeneralSpoiler?: boolean | null }[] | null;
   staff?: {
     edges?: { role?: string | null; node?: { id?: number | null; name?: { full?: string | null } | null; image?: { medium?: string | null } | null } | null }[] | null;
   } | null;
@@ -53,7 +59,7 @@ interface AnilistDetailItem extends AnilistMediaItem {
       voiceActors?: { id?: number | null; name?: { full?: string | null } | null }[] | null;
     }[] | null;
   } | null;
-  recommendations?: { nodes?: { mediaRecommendation?: AnilistMediaItem | null }[] | null } | null;
+  recommendations?: { nodes?: { rating?: number | null; mediaRecommendation?: AnilistMediaItem | null }[] | null } | null;
 }
 
 interface AniZipEpisode {
@@ -205,19 +211,6 @@ const SEASON_FORMATS = new Set(["TV", "TV_SHORT", "ONA", "OVA", "SPECIAL"]);
 const MAINLINE_SEARCH_FORMATS = new Set(["TV", "ONA"]);
 const isSeasonLink = (rel: string, format?: string | null) =>
   (rel === "SEQUEL" || rel === "PREQUEL" || rel === "SIDE_STORY") && !!format && SEASON_FORMATS.has(format);
-
-/** Strip season/cour/part markers so "My Hero Academia Season 3" groups with "My Hero Academia". */
-export function baseTitle(t: string) {
-  return t
-    .toLowerCase()
-    .replace(/[:\-–]\s*(part|cour)\s*\d+.*$/i, "")
-    .replace(/\b(season|cour|part)\s*\d+\b.*$/i, "")
-    .replace(/\b\d+(st|nd|rd|th)\s+(season|cour|part)\b.*$/i, "")
-    .replace(/\b(final|second|third|fourth|fifth|sixth|seventh)\s+(season|cour|part)\b.*$/i, "")
-    .replace(/\s+(ii|iii|iv|v|vi)$/i, "")
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim();
-}
 
 /**
  * Search, with every series' seasons folded into one result. Seasons are joined when AniList
@@ -438,7 +431,6 @@ export async function animeSeasons(key: string): Promise<AnimeSeason[]> {
   }));
 }
 
-const STAFF_ROLE = /^(Director|Original Creator|Original Story|Series Composition|Music|Character Design|Script|Chief Director|Animation Director)/;
 const titleCase = (s: string) => s.replace(/_/g, " ").toLowerCase().replace(/^\w/, (c) => c.toUpperCase());
 
 export async function anilistDetail(key: string): Promise<MediaDetail> {
@@ -446,7 +438,7 @@ export async function anilistDetail(key: string): Promise<MediaDetail> {
   if (!id || !Number.isFinite(id)) throw new Error(`Invalid AniList key: ${key}`);
 
   return cached(
-    `anilist:detail:v6:${id}`,
+    `anilist:detail:v7:${id}`,
     3 * HOUR,
     async () => {
       const d = await gql<{ Media?: AnilistDetailItem }>(
@@ -454,10 +446,11 @@ export async function anilistDetail(key: string): Promise<MediaDetail> {
         trailer { id site }
         source season seasonYear endDate { year month day } popularity
         streamingEpisodes { title thumbnail }
-        studios(isMain:true){ nodes { name } }
-        staff(perPage:12,sort:RELEVANCE){ edges { role node { id name { full } image { medium } } } }
+        studios(isMain:true){ nodes { id name } }
+        tags { id name rank isMediaSpoiler isGeneralSpoiler }
+        staff(perPage:25,sort:[RELEVANCE,ROLE]){ edges { role node { id name { full } image { medium } } } }
         characters(perPage:16,sort:[ROLE,RELEVANCE]){ edges { role node { name { full } image { medium } } voiceActors(language:JAPANESE,sort:RELEVANCE){ id name { full } } } }
-        recommendations(perPage:14,sort:RATING_DESC){ nodes { mediaRecommendation { ${FIELDS} } } } } }`,
+        recommendations(perPage:18,sort:RATING_DESC){ nodes { rating mediaRecommendation { ${FIELDS} } } } } }`,
         { id },
       );
       const m = d.Media;
@@ -468,6 +461,14 @@ export async function anilistDetail(key: string): Promise<MediaDetail> {
       }
 
       const epCount = resolveAnilistEpisodeCount(m);
+      const studioIds = (m.studios?.nodes ?? [])
+        .filter((n): n is { id: number; name: string } => typeof n?.id === "number" && Boolean(n.name))
+        .map((n) => ({ id: n.id, name: n.name }));
+      const keywords = (m.tags ?? [])
+        .filter((t): t is NonNullable<typeof t> & { name: string } => Boolean(t?.name) && !t?.isMediaSpoiler && !t?.isGeneralSpoiler && (t?.rank ?? 0) >= 60)
+        .sort((a, b) => (b.rank ?? 0) - (a.rank ?? 0))
+        .slice(0, 12)
+        .map((t) => ({ ...(t.id != null ? { id: t.id } : {}), name: t.name }));
 
       return {
         ...toMedia(m),
@@ -489,16 +490,10 @@ export async function anilistDetail(key: string): Promise<MediaDetail> {
             photo: e.node.image?.medium ?? undefined,
             actor: e.voiceActors?.[0]?.name?.full ?? undefined,
           })),
-        crew: (m.staff?.edges ?? [])
-          .filter((e): e is typeof e & { node: { id?: number | null; name: { full: string }; image?: { medium?: string | null } | null }; role: string } => Boolean(e?.node?.name?.full && e.role && STAFF_ROLE.test(e.role)))
-          .map((e) => ({
-            ...(e.node.id != null ? { id: e.node.id } : {}),
-            source: "anilist" as const,
-            name: e.node.name.full,
-            job: e.role.replace(/\s*\(.*\)$/, ""),
-            photo: e.node.image?.medium ?? undefined,
-          })),
+        crew: buildAnilistCrew(m.staff?.edges),
         companies: (m.studios?.nodes ?? []).map((n) => n.name).filter((n): n is string => Boolean(n)),
+        ...(studioIds.length ? { studioIds } : {}),
+        ...(keywords.length ? { keywords } : {}),
         endDate: isoDate(m.endDate),
         source: m.source ? titleCase(m.source) : undefined,
         seasonLabel: m.season && m.seasonYear ? `${titleCase(m.season)} ${m.seasonYear}` : undefined,
@@ -507,6 +502,8 @@ export async function anilistDetail(key: string): Promise<MediaDetail> {
         voteCount: m.popularity ?? undefined,
         fetchedAt: Date.now(),
         related: (m.recommendations?.nodes ?? [])
+          // Recommendations the community voted down are worse than none.
+          .filter((n) => (n.rating ?? 0) >= 0)
           .map((n) => n.mediaRecommendation)
           .filter((r): r is AnilistMediaItem => Boolean(r))
           .map(toMedia),
@@ -665,4 +662,54 @@ export async function anilistStaff(id: number, fallbackName?: string): Promise<P
   } catch {
     return fallbackName ? { id, source: "anilist", name: fallbackName, credits: [] } : null;
   }
+}
+
+/**
+ * Well-rated, released anime matching genres and/or tags, for "theme" recommendation rows.
+ * Cached for six hours.
+ */
+export async function discoverAnime(opts: { genres?: string[]; tags?: string[]; sort?: "SCORE_DESC" | "POPULARITY_DESC" }): Promise<Media[]> {
+  const genres = opts.genres?.filter(Boolean).slice(0, 3);
+  const tags = opts.tags?.filter(Boolean).slice(0, 3);
+  if (!genres?.length && !tags?.length) return [];
+  const sort = opts.sort ?? "SCORE_DESC";
+  return cached(`anilist:discover:v1:${JSON.stringify({ genres, tags, sort })}`, 6 * HOUR, async () => {
+    const d = await gql<{ Page?: { media?: AnilistMediaItem[] } }>(
+      `query($genres:[String],$tags:[String],$sort:[MediaSort]){ Page(perPage:24){ media(type:ANIME,genre_in:$genres,tag_in:$tags,averageScore_greater:68,popularity_greater:5000,status_not_in:[NOT_YET_RELEASED,CANCELLED],isAdult:false,sort:$sort){ ${FIELDS} } } }`,
+      { genres: genres?.length ? genres : null, tags: tags?.length ? tags : null, sort: [sort] },
+    );
+    return (d.Page?.media ?? []).map(toMedia).filter((m) => !isUnreleasedMedia(m));
+  });
+}
+
+/** A studio's main productions, most popular first. Cached for six hours. */
+export async function anilistStudio(studioId: number): Promise<Media[]> {
+  if (!Number.isInteger(studioId) || studioId <= 0) return [];
+  return cached(`anilist:studio:v1:${studioId}`, 6 * HOUR, async () => {
+    const d = await gql<{ Studio?: { media?: { nodes?: AnilistMediaItem[] | null } | null } | null }>(
+      `query($id:Int){ Studio(id:$id){ media(sort:POPULARITY_DESC,perPage:24,isMain:true){ nodes { ${FIELDS} } } } }`,
+      { id: studioId },
+    );
+    return (d.Studio?.media?.nodes ?? []).map(toMedia).filter((m) => !isUnreleasedMedia(m));
+  });
+}
+
+const HOT_TTL = 30 * 60_000;
+const HOT_KEY = "anilist:hot:v1";
+
+export function peekHotAnime(): HotEntry[] | undefined {
+  return peekCache<HotEntry[]>(HOT_KEY, HOT_TTL);
+}
+
+/** The hottest anime right now, ranked (see hot.ts). One request, cached for 30 minutes. */
+export async function loadHotAnime(): Promise<HotEntry[]> {
+  return cached(HOT_KEY, HOT_TTL, async () => {
+    const d = await gql<{ Page?: { media?: (AnilistMediaItem & { trending?: number | null; popularity?: number | null; endDate?: { year?: number | null; month?: number | null; day?: number | null } | null })[] } }>(
+      `query{ Page(perPage:50){ media(type:ANIME,sort:[TRENDING_DESC],status_in:[RELEASING,FINISHED],isAdult:false){ ${FIELDS} trending popularity endDate { year month day } } } }`,
+    );
+    const signals: AnimeHotSignal[] = (d.Page?.media ?? []).map((m) => ({ media: toMedia(m), trending: m.trending ?? 0, popularity: m.popularity ?? undefined, endDate: isoDate(m.endDate) }));
+    const ranked = rankHotAnime(signals);
+    if (!ranked.length) throw new Error("AniList hot chart came back empty");
+    return ranked;
+  });
 }

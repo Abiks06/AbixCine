@@ -18,6 +18,7 @@ import { kindLabel, seedState } from "./Card";
 import { Icon } from "./Icon";
 import { TitleArt } from "./TitleArt";
 import { TrailerModal } from "./TrailerModal";
+import { useHotRank } from "../lib/useHotRank";
 import { isYouTubeId } from "../lib/trailer";
 
 const SLIDE_MS = 9000;
@@ -215,6 +216,7 @@ function HeroCopy({
   const airSnap = useAiringFor(m.key);
   const nowMs = useNowMinute();
   const tracking = getTrackingState(m, prog, airSnap, nowMs);
+  const hotRank = useHotRank(m);
   const len = length(m);
   const unreleased = isUnreleasedMedia(m);
   const canResume = Boolean(prog && !prog.caughtUp && (prog.position > RESUME_MIN_SEC || prog.upNext));
@@ -244,6 +246,7 @@ function HeroCopy({
       </div>
       <TitleArt media={m} />
       <div className="specs">
+        {hotRank && <span className="hi">{hotRank.label}</span>}
         {m.rating ? <span className="star">★ {m.rating.toFixed(1)}</span> : null}
         <span>{kindLabel(m.kind, m.format)}</span>
         {m.year ? <span>{m.year}</span> : null}

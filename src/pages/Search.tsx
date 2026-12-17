@@ -1,10 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { encodeKey, isUnreleasedMedia } from "../lib/catalog";
 import { burst } from "../lib/burst";
 import { playHref } from "../lib/play";
 import { toggleList, useSaved } from "../lib/watchlist";
 import { peekSearch, searchAll } from "../lib/search";
+import { loadHotAnime, peekHotAnime } from "../lib/anilist";
+import { mergeHot, type HotEntry } from "../lib/hot";
+import { hasTmdb, loadHotTmdb, peekHotTmdb } from "../lib/tmdb";
+import { useAsync } from "../lib/useAsync";
 import { clearHistory, forgetQuery, rememberQuery, rememberTitle, useSearchHistory } from "../lib/history";
 import type { Media } from "../lib/types";
 import { Ambient } from "../components/Ambient";
@@ -19,6 +23,24 @@ const TABS = [
   { id: "anime", label: "Anime" },
 ] as const;
 type Tab = (typeof TABS)[number]["id"];
+
+/** What's hot this week across films, series and anime, for the empty search page. */
+function useHotPicks(limit = 12): Media[] {
+  const tmdb = hasTmdb();
+  const hot = useAsync(
+    async () => {
+      const [films, shows, anime] = await Promise.all([
+        tmdb ? loadHotTmdb("movie").catch(() => [] as HotEntry[]) : [],
+        tmdb ? loadHotTmdb("tv").catch(() => [] as HotEntry[]) : [],
+        loadHotAnime().catch(() => [] as HotEntry[]),
+      ]);
+      return [films, shows, anime];
+    },
+    [tmdb],
+    { keepPrevious: true, initialData: [tmdb ? peekHotTmdb("movie") ?? [] : [], tmdb ? peekHotTmdb("tv") ?? [] : [], peekHotAnime() ?? []] },
+  );
+  return useMemo(() => mergeHot(hot.data ?? [], limit).map((e) => e.media), [hot.data, limit]);
+}
 
 /** Play and save for the top result, beside its link (buttons can't sit inside an anchor). */
 function TopHitActions({ media, onOpen }: { media: Media; onOpen: () => void }) {
@@ -72,6 +94,7 @@ export function Search() {
   const input = useRef<HTMLInputElement>(null);
   const history = useSearchHistory();
   const nav = useNavigate();
+  const hotPicks = useHotPicks();
 
   useEffect(() => {
     input.current?.focus();
@@ -191,20 +214,36 @@ export function Search() {
                 <div className="grid">{history.titles.map((h, i) => <Card key={h.media.key} media={h.media} index={i} />)}</div>
               </section>
             )}
+            {hotPicks.length > 0 && (
+              <section className="history-block">
+                <div className="history-head"><span>Hot right now</span></div>
+                <div className="grid">{hotPicks.slice(0, 6).map((m, i) => <Card key={m.key} media={m} index={i} />)}</div>
+              </section>
+            )}
           </div>
         ) : (
+          <>
           <div className="empty">
             <span className="empty-ic"><Icon name="search" size={26} /></span>
             <h3>Search every catalog at once</h3>
             <p>Films, series and anime in one box. Add a year to narrow it down, like “Dune 2021”.</p>
-            <div className="search-starters" aria-label="Suggested searches">
-              {["Dune", "Severance", "Frieren", "Spirited Away", "Interstellar", "The Bear"].map((term) => (
-                <button key={term} type="button" className="chip" onClick={() => setQ(term)}>
-                  {term}
-                </button>
-              ))}
-            </div>
+            {hotPicks.length === 0 && (
+              <div className="search-starters" aria-label="Suggested searches">
+                {["Dune", "Severance", "Frieren", "Spirited Away", "Interstellar", "The Bear"].map((term) => (
+                  <button key={term} type="button" className="chip" onClick={() => setQ(term)}>
+                    {term}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
+          {hotPicks.length > 0 && (
+            <section className="history-block">
+              <div className="history-head"><span>Hot right now</span></div>
+              <div className="grid">{hotPicks.map((m, i) => <Card key={m.key} media={m} index={i} />)}</div>
+            </section>
+          )}
+          </>
         )
       ) : shown.length === 0 && failed ? (
         busy ? null : (

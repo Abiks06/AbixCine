@@ -123,7 +123,16 @@ export interface MediaDetail extends Media {
   trailerYouTubeId?: string;
   cast: { id?: number; source?: "tmdb" | "anilist"; name: string; character?: string; photo?: string; /** Anime: the voice actor. */ actor?: string }[];
   /** Key people behind it: directors, writers, creators, composers, studios' staff. */
-  crew: { id?: number; source?: "tmdb" | "anilist"; name: string; job: string; photo?: string }[];
+  crew: {
+    id?: number;
+    source?: "tmdb" | "anilist";
+    name: string;
+    /** Display string with every job, primary first ("Director, Screenplay"). */
+    job: string;
+    /** Each job on its own, so callers can match exactly ("Director") instead of parsing `job`. */
+    jobs?: string[];
+    photo?: string;
+  }[];
   endDate?: string;
   budget?: number;
   revenue?: number;
@@ -138,6 +147,10 @@ export interface MediaDetail extends Media {
   voteCount?: number;
   collection?: string;
   collectionId?: number;
+  /** Plot keywords (TMDB) or non-spoiler tags (AniList), strongest first. Drives "theme" recommendations. */
+  keywords?: { id?: number; name: string }[];
+  /** Anime: the main animation studios with their AniList ids. */
+  studioIds?: { id: number; name: string }[];
   /** Series: what aired last and what airs next. */
   lastEpisode?: { season: number; episode: number; name?: string; airDate?: string };
   nextEpisode?: { season: number; episode: number; name?: string; airDate?: string };

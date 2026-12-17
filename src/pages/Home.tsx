@@ -10,23 +10,25 @@ import { Hero } from "../components/Hero";
 import { HomeWelcome, type HomeLens } from "../components/HomeWelcome";
 import { Icon } from "../components/Icon";
 import { NextWatchDeck } from "../components/NextWatchDeck";
+import { RecRows } from "../components/RecRows";
+import { GenreShelf, LocalShelf, ProviderShelf } from "../components/DiscoverShelves";
 import { Row } from "../components/Row";
 import { useAuth } from "../lib/account";
-import { ANIME_FEEDS, loadAnimeFeed, peekAnimeFeed } from "../lib/anilist";
-import { getDetail } from "../lib/catalog";
+import { ANIME_FEEDS, loadAnimeFeed, loadHotAnime, peekAnimeFeed, peekHotAnime } from "../lib/anilist";
 import { dismissRecommendation, undismissRecommendation, useDismissed, useTasteSeeds } from "../lib/dismissed";
 import { useHasDownloadedItems } from "../lib/downloads";
 import { useFreshness } from "../lib/fresh";
 import { useOnlineStatus } from "../lib/online";
-import { removeProgress, restoreProgress, useContinueWatching, useProgressStore, type ProgressEntry } from "../lib/progress";
-import { buildRecommendations, buildTasteShelves, type RecommendMode, type SeedRelated } from "../lib/recommend";
+import { removeProgress, restoreProgress, useContinueWatching, type ProgressEntry } from "../lib/progress";
+import { buildRecommendationRows, buildRecommendations, type RecommendMode } from "../lib/recommend";
 import { laneOf, mixByTaste, useTaste, type Lane } from "../lib/taste";
 import { toast } from "../lib/toast";
 import { useSettings } from "../lib/settings";
-import { FEEDS, hasTmdb, loadFeed, peekFeed, TOP10 } from "../lib/tmdb";
+import { hotTags, mergeHot, type HotEntry } from "../lib/hot";
+import { FEEDS, hasTmdb, loadFeed, loadHotTmdb, peekFeed, peekHotTmdb } from "../lib/tmdb";
 import { type Media } from "../lib/types";
 import { useAsync, useProgressiveFeeds } from "../lib/useAsync";
-import { useWatchlist } from "../lib/watchlist";
+import { useNearViewport, useRecommendations } from "../lib/useRecommendations";
 
 function DeferredDrive({ limit }: { limit?: number }) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -64,7 +66,7 @@ export function Home() {
   const { keys: dismissedKeys, records: dismissedRecords } = useDismissed();
   const tasteSeeds = useTasteSeeds();
 
-  const homeFeedsList = useMemo(() => [...FEEDS.home, TOP10.movie, TOP10.tv], []);
+  const homeFeedsList = FEEDS.home;
   const feeds = useProgressiveFeeds(
     homeFeedsList.map((f, i) => () => loadFeed(f, i).catch(() => [] as Media[])),
     [s.tmdbKey, auth.tmdbProxy, fresh],
@@ -77,68 +79,38 @@ export function Home() {
     keepPrevious: true,
     initialData: peekAnimeFeed(ANIME_FEEDS[1]),
   });
-  const animeTrending = useAsync(() => loadAnimeFeed(ANIME_FEEDS[0], 0), [fresh], {
+  // "Hot right now" charts: trending today and this week, weighted toward what's new (lib/hot.ts).
+  const hotFilm = useAsync(() => loadHotTmdb("movie").catch(() => [] as HotEntry[]), [s.tmdbKey, auth.tmdbProxy, fresh], {
     keepPrevious: true,
-    initialData: peekAnimeFeed(ANIME_FEEDS[0]),
+    initialData: peekHotTmdb("movie"),
   });
+  const hotSeries = useAsync(() => loadHotTmdb("tv").catch(() => [] as HotEntry[]), [s.tmdbKey, auth.tmdbProxy, fresh], {
+    keepPrevious: true,
+    initialData: peekHotTmdb("tv"),
+  });
+  const hotAnime = useAsync(() => loadHotAnime().catch(() => [] as HotEntry[]), [fresh], {
+    keepPrevious: true,
+    initialData: peekHotAnime(),
+  });
+  const hotFilms = useMemo(() => hotFilm.data?.map((e) => e.media), [hotFilm.data]);
+  const hotShows = useMemo(() => hotSeries.data?.map((e) => e.media), [hotSeries.data]);
+  const animeTrending = useMemo(() => ({ data: hotAnime.data?.map((e) => e.media), loading: hotAnime.loading }), [hotAnime.data, hotAnime.loading]);
   const animeTop = useAsync(() => loadAnimeFeed(ANIME_FEEDS[3], 3), [fresh], {
     keepPrevious: true,
     initialData: peekAnimeFeed(ANIME_FEEDS[3]),
   });
   const cont = useContinueWatching();
   const taste = useTaste();
-  const watchlist = useWatchlist();
-  const store = useProgressStore();
-  const progressList = useMemo(() => Object.values(store), [store]);
+  // Rows below the Top 10 (and the lookups only they need) wait until they're scrolled near.
+  const [laterRowsRef, laterRowsNear] = useNearViewport<HTMLDivElement>();
+  const rec = useRecommendations(lens, laterRowsNear);
+  const { progress: progressList, watchlist, seeds, seedRelated, seedDetails } = rec;
 
-  // Filter seeds to genuine engaged watches (not accidental 20s clicks) and match active lens when filtered.
-  const seeds = useMemo(() => {
-    const byRecent = [...progressList]
-      .filter((p) => {
-        if (lens !== "all" && laneOf(p.media) !== lens) return false;
-        const epCount = Object.keys(p.episodes ?? {}).length;
-        return Boolean(p.finished || p.caughtUp || p.upNext || p.position > 180 || epCount > 1);
-      })
-      .sort((a, b) => b.updatedAt - a.updatedAt);
-    const touchedKeys = new Set(progressList.map((p) => p.media.key));
-    const list: Media[] = [];
-    const seen = new Set<string>();
-    for (const p of byRecent) {
-      if (!seen.has(p.media.key)) {
-        seen.add(p.media.key);
-        list.push(p.media);
-      }
-      if (list.length >= 3) break;
-    }
-    for (const w of watchlist) {
-      if (lens !== "all" && laneOf(w.media) !== lens) continue;
-      if (!touchedKeys.has(w.media.key) && !seen.has(w.media.key)) {
-        seen.add(w.media.key);
-        list.push(w.media);
-        break;
-      }
-    }
-    return list;
-  }, [progressList, watchlist, lens]);
-
-  const seedSig = seeds.map((x) => x.key).join("|");
-  const seedRelatedRes = useAsync(
-    async (): Promise<SeedRelated[]> => {
-      if (!seeds.length) return [];
-      const res = await Promise.allSettled(seeds.map((src) => getDetail(src.key).then((det) => ({ source: src, items: det.related }))));
-      return res
-        .filter((r): r is PromiseFulfilledResult<SeedRelated> => r.status === "fulfilled" && r.value.items.length > 0)
-        .map((r) => r.value);
-    },
-    [seedSig, fresh],
-    { keepPrevious: true },
-  );
   const d = feeds.items;
   const catalog = hasTmdb();
   const rowLoading = (i: number) => catalog && !feeds.settled[i] && !d[i];
   const poolLoading = catalog && [1, 2, 3, 4].some((i) => !feeds.settled[i]) && ![1, 2, 3, 4].some((i) => d[i]?.length);
 
-  const seedRelated = useMemo(() => seedRelatedRes.data ?? [], [seedRelatedRes.data]);
   const activeSeedKey =
     selectedSeedKey && seedRelated.some((sr) => sr.source.key === selectedSeedKey)
       ? selectedSeedKey
@@ -163,7 +135,8 @@ export function Home() {
         catalogPools: [
           { label: "fresh", items: [...(d[4] ?? []), ...(d[5] ?? [])] },
           { label: "popular", items: [...(d[0] ?? []), ...(d[1] ?? []), ...(d[2] ?? [])] },
-          { label: "acclaimed", items: [...(d[3] ?? []), ...(d[7] ?? []), ...(d[8] ?? []), ...(animeTop.data ?? [])] },
+          { label: "acclaimed", items: [...(d[3] ?? []), ...(animeTop.data ?? [])] },
+          { label: "popular", items: [...(hotFilms ?? []), ...(hotShows ?? [])] },
           { label: "airing", items: [...(anime.data ?? []), ...(animeTrending.data ?? [])] },
         ],
         lens,
@@ -174,8 +147,10 @@ export function Home() {
         seedKey: activeSeedKey,
         shuffleOffset,
         limit: 5,
+        seedDetails,
+        personPools: rec.eagerPersonPools,
       }),
-    [progressList, watchlist, seedRelated, d, anime.data, animeTrending.data, animeTop.data, lens, effectiveRecMode, dismissedKeys, dismissedGenres, tasteSeeds, activeSeedKey, shuffleOffset],
+    [progressList, watchlist, seedRelated, seedDetails, rec.eagerPersonPools, d, hotFilms, hotShows, anime.data, animeTrending.data, animeTop.data, lens, effectiveRecMode, dismissedKeys, dismissedGenres, tasteSeeds, activeSeedKey, shuffleOffset],
   );
 
   const pool = useMemo(() => {
@@ -198,62 +173,76 @@ export function Home() {
 
   const stage = useMemo(() => {
     const art = (xs: Media[] | undefined) => (xs ?? []).filter((m) => m.backdrop || m.poster);
+    // The stage leads with what's hot this week; the trending and popular feeds fill in.
     const trending = art(d[0]);
+    const dedupe = (xs: Media[]) => xs.filter((m, i) => xs.findIndex((x) => x.key === m.key) === i);
     const pools = {
-      film: [...trending.filter((m) => m.kind === "movie"), ...art(d[1])],
-      series: [...trending.filter((m) => m.kind === "tv"), ...art(d[2])],
+      film: dedupe([...art(hotFilms), ...trending.filter((m) => m.kind === "movie"), ...art(d[1])]),
+      series: dedupe([...art(hotShows), ...trending.filter((m) => m.kind === "tv"), ...art(d[2])]),
       anime: art(animeTrending.data),
     };
     if (lens !== "all") return pools[lens].slice(0, 6);
     return mixByTaste(pools, taste, 6);
-  }, [d[0], d[1], d[2], animeTrending.data, taste, lens]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [hotFilms, hotShows, d[0], d[1], d[2], animeTrending.data, taste, lens]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const catalogPending = catalog && !feeds.settled[0] && !d[0] && !d[1] && !d[2];
   const staging = stage.length === 0 && (catalogPending || (animeTrending.loading && !animeTrending.data));
 
-  const chartTabs: ChartTab[] = useMemo(
-    () => [
+  const chartTabs: ChartTab[] = useMemo(() => {
+    const loading = (x: { data?: unknown[]; loading: boolean }) => x.loading && !x.data?.length;
+    const all = mergeHot([hotFilm.data, hotSeries.data, hotAnime.data]);
+    return [
       ...(catalog
         ? [
-            { id: "film", label: "Films", chart: TOP10.movie.id, items: d[7], loading: rowLoading(7) },
-            { id: "series", label: "Series", chart: TOP10.tv.id, items: d[8], loading: rowLoading(8) },
+            { id: "all", label: "All", chart: "hot-all", items: all.map((e) => e.media), tags: hotTags(all), loading: loading(hotFilm) && loading(hotSeries) },
+            { id: "film", label: "Films", chart: "hot-movie", items: hotFilms, tags: hotTags(hotFilm.data), loading: loading(hotFilm) },
+            { id: "series", label: "Series", chart: "hot-tv", items: hotShows, tags: hotTags(hotSeries.data), loading: loading(hotSeries) },
           ]
         : []),
-      { id: "anime", label: "Anime", chart: "anime-trending", items: animeTrending.data, loading: animeTrending.loading && !animeTrending.data },
-    ],
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [catalog, d[7], d[8], feeds.settled[7], feeds.settled[8], animeTrending.data, animeTrending.loading],
-  );
+      { id: "anime", label: "Anime", chart: "hot-anime", items: animeTrending.data, tags: hotTags(hotAnime.data), loading: loading(hotAnime) },
+    ];
+  }, [catalog, hotFilm, hotSeries, hotAnime, hotFilms, hotShows, animeTrending.data]);
 
-  const defaultChart = lens !== "all" ? lens : catalog ? taste.order[0] : "anime";
+  const defaultChart = lens !== "all" ? lens : catalog ? "all" : "anime";
+
+  // Discover shelves (genres, streaming services, your country) follow the lens.
+  const genreLanes = useMemo<Lane[]>(
+    () => (lens !== "all" ? (catalog || lens === "anime" ? [lens] : []) : catalog ? (["film", "series", "anime"] as Lane[]) : ["anime"]),
+    [lens, catalog],
+  );
+  const providerKinds = useMemo<("movie" | "tv")[]>(
+    () => (!catalog || lens === "anime" ? [] : lens === "film" ? ["movie"] : lens === "series" ? ["tv"] : ["movie", "tv"]),
+    [lens, catalog],
+  );
+  const genrePool = useMemo(
+    () => [...(hotFilms ?? []), ...(d[1] ?? []), ...(hotShows ?? []), ...(d[2] ?? []), ...(d[3] ?? []), ...(animeTrending.data ?? []), ...(anime.data ?? []), ...(animeTop.data ?? [])],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [hotFilms, hotShows, d[1], d[2], d[3], animeTrending.data, anime.data, animeTop.data],
+  );
   const showLane = (l: Lane) => lens === "all" || lens === l;
 
   const filmPct = Math.round(taste.share.film * 100);
   const seriesPct = Math.round(taste.share.series * 100);
   const animePct = Math.max(0, 100 - filmPct - seriesPct);
 
-  const tasteShelves = useMemo(() => {
-    const exclude = new Set([
-      ...recs.picks.map((p) => p.media.key),
-      ...cont.map((c) => c.media.key),
-      ...dismissedKeys,
-    ]);
-    return buildTasteShelves({
-      topGenres: recs.topGenres,
-      hasSignals: recs.hasSignals,
+  const recRows = useMemo(() => {
+    const exclude = new Set([...recs.picks.map((p) => p.media.key), ...cont.map((c) => c.media.key)]);
+    return buildRecommendationRows({
       progress: progressList,
-      candidates: [
-        ...seedRelated.flatMap((sr) => sr.items),
-        ...(d[1] ?? []),
-        ...(d[2] ?? []),
-        ...(d[3] ?? []),
-        ...(animeTrending.data ?? []),
-        ...(animeTop.data ?? []),
-      ],
-      excludeKeys: exclude,
+      watchlist,
       lens,
+      seedDetails,
+      personPools: rec.personPools,
+      discoverPools: rec.discoverPools,
+      collection: rec.collection,
+      gemsFallback: [...(d[3] ?? []), ...(hotFilms ?? []), ...(hotShows ?? []), ...(animeTop.data ?? [])],
+      dismissed: dismissedKeys,
+      dismissedGenres,
+      seedGenres: tasteSeeds,
+      excludeKeys: exclude,
+      maxRows: 6,
     });
-  }, [recs.topGenres, recs.hasSignals, recs.picks, cont, dismissedKeys, progressList, seedRelated, d, animeTrending.data, animeTop.data, lens]);
+  }, [recs.picks, cont, progressList, watchlist, lens, seedDetails, rec.personPools, rec.discoverPools, rec.collection, d, hotFilms, hotShows, animeTop.data, dismissedKeys, dismissedGenres, tasteSeeds]);
 
   const handleRemoveReel = useCallback((p: ProgressEntry) => {
     const gone = removeProgress(p.media.key);
@@ -322,23 +311,18 @@ export function Home() {
 
         {(catalog || pool.some((m) => !isNaN(m.year ?? NaN))) && <FitsTonight pool={pool} loading={poolLoading} />}
 
-        {tasteShelves.map((shelf) => (
-          <Row
-            key={shelf.id}
-            title={shelf.title}
-            accentWord={shelf.accentWord}
-            variant="poster"
-            frames
-            items={shelf.items}
-          />
-        ))}
+        <RecRows rows={recRows.slice(0, 2)} />
 
         <ChartLedger
-          title="Top 10"
+          title="Hot"
           accentWord="right now"
+          eyebrow="Ranked by what people are watching this week"
           tabs={chartTabs}
           defaultTab={defaultChart}
         />
+
+        <div ref={laterRowsRef} aria-hidden style={{ minHeight: 1 }} />
+        {laterRowsNear && <RecRows rows={recRows.slice(2)} />}
 
         {showLane("anime") && (
           <Row
@@ -405,6 +389,14 @@ export function Home() {
           />
         )}
 
+        {laterRowsNear && (
+          <>
+            <GenreShelf lanes={genreLanes} topGenres={recs.topGenres} pool={genrePool} />
+            {providerKinds.length > 0 && <ProviderShelf kinds={providerKinds} />}
+            {providerKinds.length > 0 && <LocalShelf kinds={providerKinds} />}
+          </>
+        )}
+
         {lens === "series" && catalog && (
           <Row
             title="Critically rated"
@@ -412,8 +404,8 @@ export function Home() {
             to="/series"
             variant="poster"
             frames
-            items={(d[8] ?? []).filter((m) => (m.rating ?? 0) >= 7.5)}
-            loading={rowLoading(8)}
+            items={(hotShows ?? []).filter((m) => (m.rating ?? 0) >= 7.5)}
+            loading={hotSeries.loading && !hotShows}
           />
         )}
 

@@ -20,6 +20,8 @@ export interface ChartTab {
   chart?: string;
   items?: Media[];
   loading?: boolean;
+  /** Short label per media key shown beside the title ("New", "In cinemas", "Airing"…). */
+  tags?: Record<string, string>;
 }
 
 /**
@@ -30,11 +32,14 @@ export interface ChartTab {
 export function ChartLedger({
   title = "Top 10",
   accentWord = "right now",
+  eyebrow,
   tabs,
   defaultTab,
 }: {
   title?: string;
   accentWord?: string;
+  /** Shown when there's no rank movement to report yet. */
+  eyebrow?: string;
   tabs: ChartTab[];
   defaultTab?: string;
 }) {
@@ -73,7 +78,7 @@ export function ChartLedger({
   return (
     <section className="shelf ledger-section">
       <SectionHead
-        eyebrow={moves && Object.keys(moves).length ? "Movement since yesterday" : undefined}
+        eyebrow={moves && Object.keys(moves).length ? "Movement since yesterday" : eyebrow}
         title={title}
         accentWord={accentWord}
         right={
@@ -128,6 +133,7 @@ export function ChartLedger({
                       {m.title}
                     </Link>
                     <span className="lg-meta">
+                      {activeTab?.tags?.[m.key] && <span className="lg-tag">{activeTab.tags[m.key]}</span>}
                       {m.year && <span>{m.year}</span>}
                       {m.genres[0] && <span>{m.genres[0]}</span>}
                     </span>
@@ -175,6 +181,7 @@ export function ChartLedger({
                 <span className="lp-watermark" aria-hidden>{String(Math.min(cursor, list.length - 1) + 1).padStart(2, "0")}</span>
                 <div className="specs">
                   <span className="hi">{kindLabel(activeMedia.kind, activeMedia.format)}</span>
+                  {activeTab?.tags?.[activeMedia.key] && <span className="lg-tag">{activeTab.tags[activeMedia.key]}</span>}
                   {activeMedia.year && <span>{activeMedia.year}</span>}
                   {activeMedia.rating ? <span className="star">★ {activeMedia.rating.toFixed(1)}</span> : null}
                   {activeMedia.genres.slice(0, 2).map((g) => <span key={g}>{g}</span>)}

@@ -1,7 +1,10 @@
 import { whenAnimeMappingsHydrated } from "./animeMapping";
 import { cached, peekCache } from "./cache";
 import { api, getAuth, isWakingError, whenServerAwake } from "./account";
-import { isFutureIsoDate, isNextAiringInFuture, normalizeEpisodes, normalizeTmdbSeasons, tmdbReleaseWindows, todayIso, type RawTmdbSeason } from "./normalizer";
+import { isFutureIsoDate, isNextAiringInFuture, isUnreleasedMedia, normalizeEpisodes, normalizeTmdbSeasons, tmdbReleaseWindows, todayIso, type RawTmdbSeason } from "./normalizer";
+import { buildTmdbCast, buildTmdbCrew, curatePersonCredits, type TmdbCastRaw, type TmdbCrewRaw, type TmdbPersonCreditRaw } from "./credits";
+import { rankHotTmdb, type HotEntry, type TmdbHotSignal } from "./hot";
+import { userRegion } from "./region";
 import { getSettings } from "./settings";
 import type { Episode, Media, MediaDetail, PersonCredit, PersonDetail } from "./types";
 
@@ -35,6 +38,7 @@ interface TmdbRawMedia {
   origin_country?: string[];
   original_language?: string;
   genres?: { id: number; name: string }[];
+  popularity?: number;
 }
 
 interface TmdbListResponse {
@@ -60,10 +64,12 @@ interface TmdbDetailPayload extends TmdbRawMedia {
   release_dates?: { results?: { iso_3166_1?: string; release_dates?: { certification?: string; type?: number; release_date?: string }[] }[] };
   content_ratings?: { results?: { iso_3166_1?: string; rating?: string }[] };
   created_by?: { id?: number; name?: string; profile_path?: string | null }[];
-  credits?: {
-    cast?: { id?: number; name?: string; character?: string; profile_path?: string | null }[];
-    crew?: { id?: number; name?: string; job?: string; profile_path?: string | null }[];
-  };
+  /** Films: the film's credits. */
+  credits?: { cast?: TmdbCastRaw[]; crew?: TmdbCrewRaw[] };
+  /** Series: credits across every season (`credits` on a series only covers the latest one). */
+  aggregate_credits?: { cast?: TmdbCastRaw[]; crew?: TmdbCrewRaw[] };
+  /** Films return `keywords`, series return `results`. */
+  keywords?: { keywords?: { id?: number; name?: string }[]; results?: { id?: number; name?: string }[] };
   recommendations?: TmdbListResponse;
   similar?: TmdbListResponse;
   images?: { logos?: { iso_639_1?: string; file_path?: string }[] };
@@ -158,6 +164,31 @@ const GENRES: Record<number, string> = {
   10765: "Sci-Fi & Fantasy", 10766: "Soap", 10767: "Talk", 10768: "War & Politics",
 };
 
+/** Genre names that are spelled differently between films and series on TMDB. */
+const MOVIE_GENRE_ALIASES: Record<string, number> = { "science fiction": 878, "sci-fi & fantasy": 878, "action & adventure": 28, "war & politics": 10752 };
+const TV_GENRE_ALIASES: Record<string, number> = {
+  action: 10759, adventure: 10759, "sci-fi": 10765, "science fiction": 10765, fantasy: 10765, war: 10768, politics: 10768,
+};
+/** TMDB genres that only exist for one of the two kinds. */
+const TV_ONLY = new Set([10759, 10762, 10763, 10764, 10765, 10766, 10767, 10768]);
+const TV_GENRE_IDS = new Set([10759, 16, 35, 80, 99, 18, 10751, 10762, 9648, 10763, 10764, 10765, 10766, 10767, 10768, 37]);
+
+/** The TMDB genre id for a genre name, for /discover queries. Series use their combined genres (Sci-Fi → Sci-Fi & Fantasy). */
+export function tmdbGenreId(name: string, kind: "movie" | "tv"): number | undefined {
+  const low = name.trim().toLowerCase();
+  if (!low) return undefined;
+  if (kind === "tv") {
+    const alias = TV_GENRE_ALIASES[low];
+    if (alias) return alias;
+    const id = Object.entries(GENRES).find(([, n]) => n.toLowerCase() === low)?.[0];
+    return id && TV_GENRE_IDS.has(Number(id)) ? Number(id) : undefined;
+  }
+  const alias = MOVIE_GENRE_ALIASES[low];
+  if (alias) return alias;
+  const id = Object.entries(GENRES).find(([, n]) => n.toLowerCase() === low)?.[0];
+  return id && !TV_ONLY.has(Number(id)) && Number(id) !== 10770 ? Number(id) : undefined;
+}
+
 const list = (rows: TmdbRawMedia[] | undefined, kind?: "movie" | "tv") => (rows ?? []).map((r) => toMedia(r, kind)).filter(Boolean) as Media[];
 
 type Feed = { id: string; title: string; path: string; kind?: "movie" | "tv"; params?: Record<string, string | number>; /** minutes */ ttl?: number; allowUnreleased?: boolean };
@@ -227,6 +258,20 @@ export async function loadFeed(f: Feed, _i?: number): Promise<Media[]> {
   });
 }
 
+/**
+ * A cached /discover query for recommendation rows: released titles with artwork only. Params are
+ * TMDB's own (with_genres, with_keywords, with_people, sort_by, vote_count.gte…).
+ */
+export async function tmdbDiscover(kind: "movie" | "tv", params: Record<string, string | number>, ttlMin = 360): Promise<Media[]> {
+  if (!hasTmdb()) return [];
+  const dateCap = kind === "movie" ? "primary_release_date.lte" : "first_air_date.lte";
+  const full = { include_adult: "false", ...params, [dateCap]: daysFromNow(0) };
+  return cached(`tmdb:discover:v1:${kind}:${JSON.stringify(params)}`, ttlMin * 60_000, async () => {
+    const r = await get<TmdbListResponse>(`/discover/${kind}`, full);
+    return list(r.results, kind).filter((m) => (m.poster || m.backdrop) && !isUnreleasedMedia(m) && Boolean(m.releaseDate || m.year));
+  });
+}
+
 export async function searchTmdb(q: string): Promise<Media[]> {
   const cleanQ = q.trim().toLowerCase();
   if (!cleanQ || !hasTmdb()) return [];
@@ -236,26 +281,78 @@ export async function searchTmdb(q: string): Promise<Media[]> {
   });
 }
 
-const CREW_JOBS = ["Director", "Creator", "Screenplay", "Writer", "Story", "Novel", "Original Music Composer", "Director of Photography", "Producer"];
+/** The user's region, for age ratings and release dates (see region.ts); US as the fallback. */
+const region = userRegion;
 
-/** The user's region, for age ratings and release dates ("GB" from "en-GB"); US as the fallback. */
-/** "en-GB" → GB, "zh-Hant-TW" → TW (the region is the two-letter subtag, wherever it sits), "en" → US. */
-const region = () => {
-  const tags = typeof navigator !== "undefined" && navigator.language ? navigator.language.split("-").slice(1) : [];
-  return (tags.find((t) => /^[a-z]{2}$/i.test(t)) ?? "US").toUpperCase();
-};
+export interface WatchProvider {
+  id: number;
+  name: string;
+  logo?: string;
+}
+
+const providersKey = (kind: "movie" | "tv", reg: string) => `tmdb:providers:v1:${kind}:${reg}`;
+
+export function peekWatchProviders(kind: "movie" | "tv"): WatchProvider[] | undefined {
+  return hasTmdb() ? peekCache<WatchProvider[]>(providersKey(kind, region()), 7 * 24 * HOUR) : undefined;
+}
+
+/**
+ * The streaming services sold in the user's country, in TMDB's display order (the big ones
+ * first). Falls back to the US list where TMDB knows too few. Cached for a week.
+ */
+export async function loadWatchProviders(kind: "movie" | "tv", limit = 16): Promise<WatchProvider[]> {
+  if (!hasTmdb()) return [];
+  const reg = region();
+  return cached(providersKey(kind, reg), 7 * 24 * HOUR, async () => {
+    const fetchFor = async (r: string) => {
+      const res = await get<{ results?: { provider_id: number; provider_name: string; logo_path?: string | null; display_priorities?: Record<string, number>; display_priority?: number }[] }>(
+        `/watch/providers/${kind}`,
+        { watch_region: r },
+      );
+      return (res.results ?? [])
+        .map((p) => ({ p, order: p.display_priorities?.[r] ?? p.display_priority ?? 999 }))
+        .sort((a, b) => a.order - b.order)
+        // Channel add-ons ("Netflix basic with Ads", "… Amazon Channel") repeat a service already listed.
+        .filter(({ p }) => !/ (with ads|amazon channel|apple tv channel|roku premium channel)$/i.test(p.provider_name))
+        .slice(0, limit)
+        .map(({ p }) => ({ id: p.provider_id, name: p.provider_name, ...(p.logo_path ? { logo: img(p.logo_path, "w92") } : {}) }));
+    };
+    const own = await fetchFor(reg);
+    return own.length >= 4 || reg === "US" ? own : fetchFor("US");
+  });
+}
+
+/** What's popular on one streaming service in the user's country. */
+export function providerTitles(kind: "movie" | "tv", providerId: number): Promise<Media[]> {
+  return tmdbDiscover(kind, {
+    with_watch_providers: providerId,
+    watch_region: region(),
+    with_watch_monetization_types: "flatrate|free|ads",
+    sort_by: "popularity.desc",
+  }, 180);
+}
+
+/** The most popular titles made in the user's country (a Nollywood row in Nigeria, say). */
+export function localTitles(kind: "movie" | "tv", country = region()): Promise<Media[]> {
+  return tmdbDiscover(kind, { with_origin_country: country, sort_by: "popularity.desc", "vote_count.gte": 3 }, 360);
+}
+
+/** The most popular titles in one genre. */
+export function genreTitles(kind: "movie" | "tv", genreId: number): Promise<Media[]> {
+  return tmdbDiscover(kind, { with_genres: genreId, sort_by: "popularity.desc", "vote_count.gte": 80 }, 360);
+}
 
 export async function tmdbDetail(key: string): Promise<MediaDetail> {
   const [, kind, id] = key.split(":") as [string, "movie" | "tv", string];
   if ((kind !== "movie" && kind !== "tv") || !id) throw new Error(`Invalid TMDB key: ${key}`);
 
   return cached(
-    `tmdb:detail:v6:${kind}:${id}`,
+    `tmdb:detail:v7:${kind}:${id}`,
     3 * HOUR,
     async () => {
       const extra = kind === "movie" ? "release_dates" : "content_ratings";
       const r = await get<TmdbDetailPayload>(`/${kind}/${id}`, {
-        append_to_response: `videos,credits,recommendations,similar,images,external_ids,${extra}`,
+        append_to_response: `videos,${kind === "tv" ? "aggregate_credits" : "credits"},keywords,recommendations,similar,images,external_ids,${extra}`,
         include_image_language: "en,null",
       });
       const base = toMedia({ ...r, media_type: kind, genre_ids: r.genres?.map((g) => g.id) }, kind);
@@ -268,28 +365,26 @@ export async function tmdbDetail(key: string): Promise<MediaDetail> {
         kind === "movie"
           ? (["" + reg, "US"].map((c) => r.release_dates?.results?.find((x) => x.iso_3166_1 === c)?.release_dates?.find((d) => d.certification)?.certification).find(Boolean))
           : ([reg, "US"].map((c) => r.content_ratings?.results?.find((x) => x.iso_3166_1 === c)?.rating).find(Boolean));
-      // Crew: one line per person, jobs merged ("Director, Writer"), ordered by importance.
-      const crewMap = new Map<string, { id?: number; name: string; job: string; photo?: string; rank: number }>();
-      const people = [
-        ...(r.created_by ?? []).map((c) => ({ ...c, job: "Creator" })),
-        ...(r.credits?.crew ?? []),
-      ];
-      for (const c of people) {
-        if (!c.name || !c.job) continue;
-        const rank = CREW_JOBS.indexOf(c.job);
-        if (rank < 0) continue;
-        const cur = crewMap.get(c.name);
-        if (cur) {
-          if (!cur.job.split(", ").includes(c.job)) cur.job += `, ${c.job}`;
-          cur.rank = Math.min(cur.rank, rank);
-          if (cur.id == null && c.id != null) cur.id = c.id;
-        } else crewMap.set(c.name, { id: c.id, name: c.name, job: c.job, photo: img(c.profile_path, "w185"), rank });
-      }
+      const credits = kind === "tv" ? (r.aggregate_credits ?? r.credits) : r.credits;
       const ep = (e?: TmdbEpisodeSummaryRaw) =>
         e && e.season_number != null && e.episode_number != null
           ? { season: e.season_number, episode: e.episode_number, name: e.name ?? "", airDate: e.air_date }
           : undefined;
+      // TMDB's recommendations first; similar titles fill out a short list (niche films often
+      // have two or three recommendations), but only well-rated ones that share a genre.
       const related = list(r.recommendations?.results ?? [], kind);
+      const relatedKeys = new Set([base.key, ...related.map((m) => m.key)]);
+      const baseGenres = new Set(base.genres);
+      for (const m of list(r.similar?.results ?? [], kind)) {
+        if (related.length >= 20) break;
+        if (relatedKeys.has(m.key) || (m.rating ?? 0) < 6.4 || !m.genres.some((g) => baseGenres.has(g))) continue;
+        relatedKeys.add(m.key);
+        related.push(m);
+      }
+      const keywords = (r.keywords?.keywords ?? r.keywords?.results ?? [])
+        .filter((k): k is { id?: number; name: string } => Boolean(k.name))
+        .slice(0, 15)
+        .map((k) => ({ ...(k.id != null ? { id: k.id } : {}), name: k.name }));
       // Splitting seasons into cours reads the anime index: wait for it (briefly) so an early visit
       // doesn't cache an unsplit season for three hours.
       if (kind === "tv") await whenAnimeMappingsHydrated();
@@ -329,21 +424,10 @@ export async function tmdbDetail(key: string): Promise<MediaDetail> {
         canonicalKey: normalizedSeasons?.canonicalKey ?? base.key,
         initialSeason: normalizedSeasons?.initialSeason,
         trailerYouTubeId: trailer?.key,
-        cast: (r.credits?.cast ?? [])
-          .slice(0, 24)
-          .filter((c): c is typeof c & { name: string } => Boolean(c.name))
-          .map((c) => ({
-            ...(c.id != null ? { id: c.id } : {}),
-            source: "tmdb" as const,
-            name: c.name,
-            character: c.character,
-            photo: img(c.profile_path, "w185"),
-          })),
-        crew: [...crewMap.values()]
-          .sort((a, b) => a.rank - b.rank)
-          .slice(0, 12)
-          .map(({ rank: _r, ...c }) => ({ ...c, source: "tmdb" as const })),
-        related: (related.length ? related : list(r.similar?.results ?? [], kind)).slice(0, 18),
+        cast: buildTmdbCast(kind, credits?.cast, img),
+        crew: buildTmdbCrew(kind, r.created_by, credits?.crew, img),
+        related: related.slice(0, 20),
+        ...(keywords.length ? { keywords } : {}),
         releaseDate: r.release_date || r.first_air_date || undefined,
         ...(kind === "movie" ? releaseWindowFields(r.release_dates?.results) : {}),
         endDate: kind === "tv" && (r.status === "Ended" || r.status === "Canceled") ? r.last_air_date : undefined,
@@ -379,11 +463,41 @@ function releaseWindowFields(results: Parameters<typeof tmdbReleaseWindows>[0]) 
   return { theatricalReleaseDate: w.theatrical, digitalReleaseDate: w.digital };
 }
 
-/** Top-10 style feeds. */
-export const TOP10 = {
-  movie: { id: "top10-movie", title: "Top 10 movies today", path: "/trending/movie/day", kind: "movie" as const, ttl: 30 },
-  tv: { id: "top10-tv", title: "Top 10 series today", path: "/trending/tv/day", kind: "tv" as const, ttl: 30 },
-};
+const HOT_TTL = 30 * 60_000;
+const hotCacheKey = (kind: "movie" | "tv") => `tmdb:hot:v1:${kind}`;
+
+export function peekHotTmdb(kind: "movie" | "tv"): HotEntry[] | undefined {
+  return hasTmdb() ? peekCache<HotEntry[]>(hotCacheKey(kind), HOT_TTL) : undefined;
+}
+
+/**
+ * The hottest films or series out right now, ranked (see hot.ts): trending today and this week,
+ * plus what's in cinemas / airing this week. Three requests, cached together for 30 minutes.
+ */
+export async function loadHotTmdb(kind: "movie" | "tv"): Promise<HotEntry[]> {
+  if (!hasTmdb()) return [];
+  return cached(hotCacheKey(kind), HOT_TTL, async () => {
+    const current = kind === "movie" ? "/movie/now_playing" : "/tv/on_the_air";
+    const [day, week, now] = await Promise.all([
+      get<TmdbListResponse>(`/trending/${kind}/day`),
+      get<TmdbListResponse>(`/trending/${kind}/week`),
+      get<TmdbListResponse>(current).catch(() => ({ results: [] }) as TmdbListResponse),
+    ]);
+    const signals: TmdbHotSignal[] = [];
+    const add = (rows: TmdbRawMedia[] | undefined, mark: (i: number) => Partial<TmdbHotSignal>) =>
+      (rows ?? []).forEach((r, i) => {
+        const media = toMedia(r, kind);
+        if (media) signals.push({ media, popularity: r.popularity, ...mark(i) });
+      });
+    add(day.results, (i) => ({ dayRank: i }));
+    add(week.results, (i) => ({ weekRank: i }));
+    const currentKeys = new Set((now.results ?? []).map((r) => `tmdb:${kind}:${r.id}`));
+    for (const sig of signals) if (currentKeys.has(sig.media.key)) sig.current = true;
+    const ranked = rankHotTmdb(kind, signals);
+    if (!ranked.length) throw new Error("TMDB hot chart came back empty");
+    return ranked;
+  });
+}
 
 export async function tmdbSeason(key: string, season: number): Promise<Episode[]> {
   const [, kind, id] = key.split(":");
@@ -450,11 +564,8 @@ export async function tmdbCollection(collectionId: number): Promise<TmdbCollecti
   }
 }
 
-interface TmdbCreditRaw extends TmdbRawMedia {
-  character?: string;
-  job?: string;
+interface TmdbCreditRaw extends TmdbRawMedia, Omit<TmdbPersonCreditRaw, keyof TmdbRawMedia> {
   popularity?: number;
-  vote_count?: number;
 }
 
 /** Fetch an actor or filmmaker's biography and combined TMDB credits. */
@@ -464,7 +575,7 @@ export async function tmdbPerson(id: number, fallbackName?: string): Promise<Per
     return fallbackName ? { id, source: "tmdb", name: fallbackName, credits: [] } : null;
   }
   try {
-    return await cached(`tmdb:person:v1:${id}`, 6 * HOUR, async () => {
+    return await cached(`tmdb:person:v2:${id}`, 6 * HOUR, async () => {
       const r = await get<{
         id?: number;
         name?: string;
@@ -477,35 +588,7 @@ export async function tmdbPerson(id: number, fallbackName?: string): Promise<Per
         combined_credits?: { cast?: TmdbCreditRaw[]; crew?: TmdbCreditRaw[] };
       }>(`/person/${id}`, { append_to_response: "combined_credits" });
 
-      const byKey = new Map<string, { credit: PersonCredit; score: number }>();
-      const pushCredit = (raw: TmdbCreditRaw, roleText?: string) => {
-        const media = toMedia(raw);
-        if (!media || !(media.poster || media.backdrop)) return;
-        // Skip Talk / News guest appearances when building filmography spotlights
-        if (raw.genre_ids?.some((g) => g === 10763 || g === 10767)) return;
-        const cleanRole = roleText?.trim() || undefined;
-        const pop = (raw.popularity ?? 0) + (raw.vote_count ?? 0) * 0.04 + (media.rating ?? 0) * 1.5;
-        const prev = byKey.get(media.key);
-        if (prev) {
-          if (cleanRole && (!prev.credit.role || !prev.credit.role.includes(cleanRole))) {
-            prev.credit.role = prev.credit.role ? `${prev.credit.role} · ${cleanRole}` : cleanRole;
-          }
-          prev.score = Math.max(prev.score, pop);
-        } else {
-          byKey.set(media.key, {
-            credit: { ...media, ...(cleanRole ? { role: cleanRole } : {}) },
-            score: pop,
-          });
-        }
-      };
-
-      for (const c of r?.combined_credits?.cast ?? []) pushCredit(c, c.character);
-      for (const c of r?.combined_credits?.crew ?? []) pushCredit(c, c.job);
-
-      const credits = [...byKey.values()]
-        .sort((a, b) => b.score - a.score)
-        .slice(0, 36)
-        .map((x) => x.credit);
+      const credits = curatePersonCredits(r?.known_for_department, r?.combined_credits?.cast, r?.combined_credits?.crew, (raw) => toMedia(raw));
 
       return {
         id: r?.id ?? id,

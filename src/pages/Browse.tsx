@@ -1,18 +1,22 @@
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { Ambient } from "../components/Ambient";
 import { Card, CardSkeleton } from "../components/Card";
 import { ChartLedger } from "../components/ChartLedger";
 import { Hero } from "../components/Hero";
+import { RecRows, useLaneRows } from "../components/RecRows";
+import { GenreShelf, LocalShelf, ProviderShelf } from "../components/DiscoverShelves";
 import { Icon } from "../components/Icon";
 import { Row } from "../components/Row";
 import { useAuth } from "../lib/account";
-import { ANIME_FEEDS, loadAnimeFeed } from "../lib/anilist";
+import { ANIME_FEEDS, loadAnimeFeed, loadHotAnime, peekHotAnime } from "../lib/anilist";
 import { useFreshness } from "../lib/fresh";
 import { useSettings } from "../lib/settings";
-import { FEEDS, hasTmdb, loadFeed, TOP10 } from "../lib/tmdb";
+import { hotTags, type HotEntry } from "../lib/hot";
+import { FEEDS, hasTmdb, loadFeed, loadHotTmdb, peekHotTmdb } from "../lib/tmdb";
 import type { Media } from "../lib/types";
-import { useProgressiveFeeds } from "../lib/useAsync";
+import { useAsync, useProgressiveFeeds } from "../lib/useAsync";
+import { useNearViewport } from "../lib/useRecommendations";
 import { useSlidingIndicator } from "../lib/useSlidingIndicator";
 
 const NONE: Media[] = [];
@@ -154,14 +158,21 @@ export function Browse({ kind }: { kind: "movie" | "tv" }) {
   const fresh = useFreshness();
   const feeds = FEEDS[kind];
   const data = useProgressiveFeeds(
-    [...feeds, TOP10[kind]].map((f, i) => () => loadFeed(f, i + (kind === "tv" ? 20 : 10)).catch(() => NONE)),
+    feeds.map((f, i) => () => loadFeed(f, i + (kind === "tv" ? 20 : 10)).catch(() => NONE)),
     [kind, s.tmdbKey, auth.tmdbProxy, fresh],
     { keepPrevious: true },
   );
+  const hot = useAsync(() => loadHotTmdb(kind).catch(() => [] as HotEntry[]), [kind, s.tmdbKey, auth.tmdbProxy, fresh], {
+    keepPrevious: true,
+    initialData: peekHotTmdb(kind),
+  });
+  const hotItems = useMemo(() => hot.data?.map((e) => e.media), [hot.data]);
   const d = data.items;
   const filter = useCatalogFilter(d);
   const stage = useMemo(() => d[1] ?? NONE, [d[1]]); // eslint-disable-line react-hooks/exhaustive-deps
   const empty = !data.loading && d.every((x) => !x?.length);
+  const [laterRef, laterNear] = useNearViewport<HTMLDivElement>();
+  const recRows = useLaneRows(kind === "movie" ? "film" : "series", laterNear, [d[2], hotItems]);
 
   return (
     <div className="page-flush">
@@ -198,22 +209,33 @@ export function Browse({ kind }: { kind: "movie" | "tv" }) {
           <>
             {!empty && (
               <ChartLedger
-                title={kind === "movie" ? "Top 10" : "Top 10"}
-                accentWord={kind === "movie" ? "films" : "series"}
-                tabs={[{ id: kind, label: kind === "movie" ? "Films" : "Series", chart: TOP10[kind].id, items: d[feeds.length], loading: !data.settled[feeds.length] && !d[feeds.length] }]}
+                title="Hot"
+                accentWord={kind === "movie" ? "films right now" : "series right now"}
+                eyebrow="Ranked by what people are watching this week"
+                tabs={[{ id: kind, label: kind === "movie" ? "Films" : "Series", chart: `hot-${kind}`, items: hotItems, tags: hotTags(hot.data), loading: hot.loading && !hotItems?.length }]}
                 defaultTab={kind}
               />
             )}
+            {!empty && <RecRows rows={recRows.slice(0, 2)} kindless />}
             {feeds.map((f, i) => (
-              <Row
-                key={f.id}
-                title={f.title}
-                variant="poster"
-                frames
-                kindless
-                items={d[i]}
-                loading={!data.settled[i] && !d[i]}
-              />
+              <Fragment key={f.id}>
+                <Row
+                  title={f.title}
+                  variant="poster"
+                  frames
+                  kindless
+                  items={d[i]}
+                  loading={!data.settled[i] && !d[i]}
+                />
+                {i === 1 && (
+                  <>
+                    <div ref={laterRef} aria-hidden style={{ minHeight: 1 }} />
+                    {laterNear && !empty && <RecRows rows={recRows.slice(2)} kindless />}
+                    {laterNear && <ProviderShelf kinds={[kind]} />}
+                    {laterNear && <LocalShelf kinds={[kind]} />}
+                  </>
+                )}
+              </Fragment>
             ))}
           </>
         )}
@@ -221,6 +243,8 @@ export function Browse({ kind }: { kind: "movie" | "tv" }) {
     </div>
   );
 }
+
+const ANIME_LANE = ["anime"] as const;
 
 export function Anime() {
   const fresh = useFreshness();
@@ -233,6 +257,11 @@ export function Anime() {
   const filter = useCatalogFilter(d);
   const stage = useMemo(() => d[1] ?? NONE, [d[1]]); // eslint-disable-line react-hooks/exhaustive-deps
   const empty = !data.loading && d.every((x) => !x?.length);
+  const [laterRef, laterNear] = useNearViewport<HTMLDivElement>();
+  const recRows = useLaneRows("anime", laterNear, [d[3]]);
+  const hot = useAsync(() => loadHotAnime().catch(() => [] as HotEntry[]), [fresh], { keepPrevious: true, initialData: peekHotAnime() });
+  const hotItems = useMemo(() => hot.data?.map((e) => e.media), [hot.data]);
+  const animePool = useMemo(() => [...(hotItems ?? []), ...d.flatMap((x) => x ?? [])], [hotItems, d]);
 
   return (
     <div className="page-flush">
@@ -262,12 +291,17 @@ export function Anime() {
           <>
             {!empty && (
               <ChartLedger
-                title="Highest"
-                accentWord="rated"
-                tabs={[{ id: "anime-top", label: "Top Rated", chart: ANIME_FEEDS[3].id, items: d[3], loading: !data.settled[3] && !d[3] }]}
-                defaultTab="anime-top"
+                title="Hot"
+                accentWord="anime right now"
+                eyebrow="Ranked by what people are watching this week"
+                tabs={[
+                  { id: "anime-hot", label: "Hot now", chart: "hot-anime", items: hotItems, tags: hotTags(hot.data), loading: hot.loading && !hotItems?.length },
+                  { id: "anime-top", label: "All-time best", chart: ANIME_FEEDS[3].id, items: d[3], loading: !data.settled[3] && !d[3] },
+                ]}
+                defaultTab="anime-hot"
               />
             )}
+            {!empty && <RecRows rows={recRows.slice(0, 2)} kindless />}
             <Row
               title="Airing"
               accentWord="this season"
@@ -285,6 +319,9 @@ export function Anime() {
               items={d[0]}
               loading={!data.settled[0] && !d[0]}
             />
+            <div ref={laterRef} aria-hidden style={{ minHeight: 1 }} />
+            {laterNear && !empty && <RecRows rows={recRows.slice(2)} kindless />}
+            {laterNear && <GenreShelf lanes={ANIME_LANE} pool={animePool} />}
             <Row
               title={ANIME_FEEDS[2].title}
               variant="poster"

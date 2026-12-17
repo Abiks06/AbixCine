@@ -4,6 +4,8 @@ import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import { burst } from "../lib/burst";
 import { encodeKey, isUnreleasedMedia } from "../lib/catalog";
+import { hasJob } from "../lib/credits";
+import { useHotRank } from "../lib/useHotRank";
 import { openDossier } from "../lib/dossier";
 import { useOfflineCountForMedia } from "../lib/downloads";
 import { fmtAirBadge, fmtLocal, fmtRuntime, languageName } from "../lib/format";
@@ -55,6 +57,7 @@ function PreviewCard({
   const canonicalKey = d.canonicalKey ?? d.key;
   const rawOfflineCount = useOfflineCountForMedia(canonicalKey, d.key);
   const offlineCount = desktop ? rawOfflineCount : 0;
+  const hotRank = useHotRank(media);
 
   const film = isFilm(d);
   const anime = d.kind === "anime" || d.key.startsWith("anilist:");
@@ -97,8 +100,8 @@ function PreviewCard({
         ? "Sub · Dub"
         : null);
 
-  const director = d.crew.find((c) => /^(Chief )?Director$/i.test(c.job))?.name;
-  const creator = d.crew.find((c) => /^Creator$/i.test(c.job))?.name;
+  const director = d.crew.find((c) => hasJob(c, /^(Chief )?Director$/i))?.name;
+  const creator = d.crew.find((c) => hasJob(c, /^Creator$/i))?.name;
   const studio = d.companies?.[0] ?? d.networks?.[0];
   const topCast = d.cast
     .slice(0, 3)
@@ -167,6 +170,7 @@ function PreviewCard({
         </div>
 
         <div className="hp-specs">
+          {hotRank && <span className="hp-hot">{hotRank.label}</span>}
           {d.year && <span>{d.year}</span>}
           {lengthSpec && <span>{lengthSpec}</span>}
           {epRuntimeSpec && <span>{epRuntimeSpec}</span>}

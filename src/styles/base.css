@@ -1313,6 +1313,7 @@ input[type="range"]:disabled::-webkit-slider-thumb { background: var(--fg3); tra
   margin-left: 10px;
   color: var(--fg3);
 }
+.hp-specs .hp-hot { color: var(--tone-ink); font-weight: 700; }
 .hp-genres {
   display: flex;
   flex-wrap: wrap;

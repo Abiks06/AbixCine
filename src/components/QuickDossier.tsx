@@ -10,6 +10,7 @@ import {
   isUnreleasedMedia,
   resolvePlaybackRequest,
 } from "../lib/catalog";
+import { hasJob } from "../lib/credits";
 import { closeDossier, useDossier } from "../lib/dossier";
 import { getTrackingState, useAiringFor, useNowMinute } from "../lib/airing";
 import { fmtAirBadge, fmtDate, fmtLocal, fmtRuntime } from "../lib/format";
@@ -142,8 +143,8 @@ function DrawerBody({ media, closing }: { media: Media; closing: boolean }) {
     return fmtLocal(new Date(Date.now() + d.runtime * 60_000), { hour: "2-digit", minute: "2-digit", hour12: false });
   }, [d.runtime]);
 
-  const director = d.crew.find((c) => /^(Chief )?Director$/i.test(c.job))?.name;
-  const creator = d.crew.find((c) => /^Creator$/i.test(c.job))?.name;
+  const director = d.crew.find((c) => hasJob(c, /^(Chief )?Director$/i))?.name;
+  const creator = d.crew.find((c) => hasJob(c, /^Creator$/i))?.name;
   const leadStudio = d.companies?.[0] ?? d.networks?.[0];
   const mainSeasons = d.seasons?.length ?? 0;
   const lengthLabel = film
