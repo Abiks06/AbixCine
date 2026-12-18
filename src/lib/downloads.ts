@@ -1193,6 +1193,21 @@ export async function fetchMissingDownloadSubtitles(entry: DownloadedEntry): Pro
   }
 }
 
+/** A download that was just started (or restarted: `isNew` is false when it took over an existing job). */
+export interface DownloadStarted {
+  id: string;
+  isNew: boolean;
+  /** The Smart Offline rule that asked for it; missing when the viewer did. */
+  owner?: string;
+}
+const startedListeners = new Set<(e: DownloadStarted) => void>();
+export function onDownloadStarted(cb: (e: DownloadStarted) => void): () => void {
+  startedListeners.add(cb);
+  return () => {
+    startedListeners.delete(cb);
+  };
+}
+
 export async function startDownload(
   req: PlaybackRequest,
   candidate: StreamCandidate,
@@ -1205,6 +1220,7 @@ export async function startDownload(
     preferredFormat?: DownloadFormat;
     qualityPolicy?: DownloadQualityPolicy;
     replaceExisting?: boolean;
+    owner?: string;
   },
 ): Promise<DownloadJob | null> {
   if (!isTauri()) {
@@ -1274,11 +1290,15 @@ export async function startDownload(
   };
 
   try {
+    const before = new Set(state.jobs.map((j) => j.id));
     const job = await invoke<DownloadJob>("download_start", { req: payload });
     autoRecoveryAttempted.delete(job.id);
+    // The engine announces new jobs too, sometimes before this returns: go by what was here before.
+    const isNew = !before.has(job.id);
     const exists = state.jobs.some((j) => j.id === job.id);
     state = { ...state, jobs: exists ? state.jobs.map((j) => (j.id === job.id ? job : j)) : [job, ...state.jobs] };
     emit();
+    startedListeners.forEach((l) => l({ id: job.id, isNew, owner: opts?.owner }));
     if (!opts?.silent) {
       const qLabel = targetQuality >= 2160 ? "4K" : `${targetQuality}p`;
       const backupNote = fallbacks.length > 0 ? ` · ${fallbacks.length} backup${fallbacks.length === 1 ? "" : "s"}` : "";

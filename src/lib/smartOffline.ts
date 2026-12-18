@@ -7,10 +7,12 @@ import {
   downloadsReady,
   getDownloadedEntries,
   getDownloadJobs,
+  onDownloadStarted,
   removeDownloadedItem,
   resumeDownload,
   type DownloadedEntry,
   type DownloadJob,
+  type DownloadStarted,
 } from "./downloads";
 import { resolveNextEpisode } from "./normalizer";
 import { getRawEntry, isDone, subscribeProgress, type EpisodeProgress, type ProgressEntry } from "./progress";
@@ -45,8 +47,13 @@ export interface SmartOfflineRule {
   title: string;
   keepNext: number;
   cleanup: CleanupPolicy;
-  /** Episodes this rule queued (`season:episode`) and when: the only files its cleanup may delete. */
+  /** Episodes this rule queued (`season:episode`) and when, so a failed one isn't retried every run. */
   auto: Record<string, number>;
+  /**
+   * Downloads this rule started (a file keeps its job's id) and when: the only files its cleanup
+   * may delete. An episode's mark isn't enough, as the viewer's own copy can replace the rule's.
+   */
+  own?: Record<string, number>;
   updatedAt: number;
 }
 
@@ -124,6 +131,7 @@ export function setSmartOfflineRule(
       keepNext,
       cleanup: patch.cleanup ?? prev?.cleanup ?? SMART_OFFLINE_DEFAULTS.cleanup,
       auto: prev?.auto ?? {},
+      own: prev?.own ?? {},
       updatedAt: Date.now(),
     },
   });
@@ -142,6 +150,39 @@ function patchAuto(canonicalKey: string, fn: (auto: Record<string, number>) => R
   const rule = rules[canonicalKey];
   if (!rule) return;
   save({ ...rules, [canonicalKey]: { ...rule, auto: fn({ ...rule.auto }) } });
+}
+
+/**
+ * The rules after a download started. A rule owns the downloads it started itself, but not a job of
+ * the viewer's it merely restarted; and one the viewer starts again by hand becomes theirs.
+ */
+export function claimDownload(all: Rules, e: DownloadStarted, now = Date.now()): Rules {
+  if (e.owner) {
+    const rule = all[e.owner];
+    if (!rule || !e.isNew) return all;
+    return { ...all, [e.owner]: { ...rule, own: { ...rule.own, [e.id]: now } } };
+  }
+  let next = all;
+  for (const [key, rule] of Object.entries(all)) {
+    if (!rule.own || !(e.id in rule.own)) continue;
+    const own = { ...rule.own };
+    delete own[e.id];
+    next = { ...next, [key]: { ...rule, own } };
+  }
+  return next;
+}
+
+onDownloadStarted((e) => {
+  const next = claimDownload(rules, e);
+  if (next !== rules) save(next);
+});
+
+function patchOwn(canonicalKey: string, fn: (own: Record<string, number>) => void) {
+  const rule = rules[canonicalKey];
+  if (!rule) return;
+  const own = { ...rule.own };
+  fn(own);
+  save({ ...rules, [canonicalKey]: { ...rule, own } });
 }
 
 // ---------- status (for the title page control) ----------
@@ -290,12 +331,11 @@ export function showEntries(show: ShowRef, items: DownloadedEntry[]): Downloaded
 
 /**
  * Files the cleanup policy removes: downloaded by this rule, outside the window, and watched
- * (`watchedAt` gives when, or null if not watched) long enough ago for the policy. A copy in the
- * other audio track was not the rule's to begin with, and beside a copy in the rule's own track a
- * dual-audio one is the viewer's too (the rule never queues what a dual copy already covers).
+ * (`watchedAt` gives when, or null if not watched) long enough ago for the policy. Any other copy
+ * of those episodes is the viewer's.
  */
 export function planCleanup(
-  rule: ShowRef & Pick<SmartOfflineRule, "cleanup" | "auto">,
+  rule: ShowRef & Pick<SmartOfflineRule, "cleanup" | "own">,
   items: DownloadedEntry[],
   window: EpisodeRef[],
   watchedAt: (season: number | undefined, episode: number) => number | null,
@@ -303,12 +343,8 @@ export function planCleanup(
 ): DownloadedEntry[] {
   if (rule.cleanup === "never") return [];
   const keep = new Set(window.map((w) => episodeId(w.s, w.e)));
-  const own = showEntries(rule, items);
-  const exact = new Set(own.filter((it) => rule.audio && it.audio === rule.audio).map((it) => episodeId(it.season, it.episode!)));
-  return own.filter((it) => {
-    const id = episodeId(it.season, it.episode!);
-    if (!(id in rule.auto) || keep.has(id)) return false;
-    if ((it.audio as string | undefined) === "dual" && exact.has(id)) return false;
+  return showEntries(rule, items).filter((it) => {
+    if (rule.own?.[it.id] == null || keep.has(episodeId(it.season, it.episode!))) return false;
     const at = watchedAt(it.season, it.episode!);
     if (at == null) return false;
     return now - at >= (rule.cleanup === "watched" ? WATCHED_GRACE_MS : DAY_MS);
@@ -356,15 +392,14 @@ function isShowJob(show: ShowRef, j: DownloadJob): boolean {
 export const RESTART_PAUSE_STAGE = "Paused (app restarted)";
 
 /**
- * Jobs this rule queued, still inside the window, that are paused only because the app closed.
+ * Jobs this rule started, still inside the window, that are paused only because the app closed.
  * Nobody else resumes them, and while paused they count as live, so they would sit there forever.
  */
-export function jobsToResume(rule: ShowRef & Pick<SmartOfflineRule, "auto">, jobs: DownloadJob[], window: EpisodeRef[]): DownloadJob[] {
+export function jobsToResume(rule: ShowRef & Pick<SmartOfflineRule, "own">, jobs: DownloadJob[], window: EpisodeRef[]): DownloadJob[] {
   const inWindow = new Set(window.map((w) => episodeId(w.s, w.e)));
   return jobs.filter((j) => {
     if (!isShowJob(rule, j) || j.status !== "paused" || !j.stage?.startsWith(RESTART_PAUSE_STAGE)) return false;
-    const id = episodeId(j.season, j.episode!);
-    return inWindow.has(id) && rule.auto[id] != null;
+    return rule.own?.[j.id] != null && inWindow.has(episodeId(j.season, j.episode!));
   });
 }
 
@@ -450,11 +485,12 @@ export async function runSmartOffline(canonicalKey: string): Promise<void> {
     };
 
     // Cleanup first: it frees room for what's next. A failed delete (the file is open somewhere)
-    // keeps the entry and its auto mark, so the next run tries again.
-    for (const it of planCleanup({ ...show, cleanup: rule.cleanup, auto: rule.auto }, getDownloadedEntries(), window, watchedAt)) {
+    // keeps the entry and the rule's claim on it, so the next run tries again.
+    for (const it of planCleanup({ ...show, cleanup: rule.cleanup, own: live()?.own }, getDownloadedEntries(), window, watchedAt)) {
       if (!live()) return;
       if (!(await removeDownloadedItem(it.id, true, { silent: true }))) continue;
       if (getDownloadedEntries().some((x) => x.id === it.id)) continue;
+      patchOwn(canonicalKey, (own) => delete own[it.id]);
       patchAuto(canonicalKey, (auto) => {
         delete auto[episodeId(it.season, it.episode!)];
         return auto;
@@ -472,8 +508,15 @@ export async function runSmartOffline(canonicalKey: string): Promise<void> {
       return auto;
     });
 
+    // Likewise its claims on downloads that are gone. A failed job keeps its claim: the next try
+    // restarts that same job.
+    const known = new Set([...items, ...jobs].map((x) => x.id));
+    patchOwn(canonicalKey, (own) => {
+      for (const [id, at] of Object.entries(own)) if (!known.has(id) && Date.now() - at > AUTO_KEY_STALE_MS) delete own[id];
+    });
+
     // Pick up its own downloads that closing the app paused.
-    for (const j of jobsToResume({ ...show, auto: live()?.auto ?? {} }, jobs, window)) await resumeDownload(j.id, { silent: true });
+    for (const j of jobsToResume({ ...show, own: live()?.own }, jobs, window)) await resumeDownload(j.id, { silent: true });
 
     // Queue what's missing from the window, as far as the disk allows.
     const s = getSettings();
@@ -527,7 +570,7 @@ export async function runSmartOffline(canonicalKey: string): Promise<void> {
     let queued = 0;
     for (const { season, ep } of missing.slice(0, fit)) {
       if (!live()) return;
-      if (await queueEpisodeDownload(detail, season, ep, audio, quality, format, unattended, { silent: true })) {
+      if (await queueEpisodeDownload(detail, season, ep, audio, quality, format, unattended, { silent: true, owner: canonicalKey })) {
         queued++;
         patchAuto(canonicalKey, (auto) => ({ ...auto, [episodeId(season, ep.number)]: Date.now() }));
       }

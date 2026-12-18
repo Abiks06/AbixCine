@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { DownloadedEntry, DownloadJob } from "./downloads";
 import type { MediaDetail } from "./types";
 import {
+  claimDownload,
   committedBytes,
   episodeId,
   episodesThatFit,
@@ -99,7 +100,7 @@ describe("planWindow", () => {
 });
 
 describe("planCleanup", () => {
-  const rule = { canonicalKey: "tmdb:tv:1", mediaKey: "tmdb:tv:1", cleanup: "watched" as const, auto: { "1:1": 1, "1:2": 1, "1:3": 1 } };
+  const rule = { canonicalKey: "tmdb:tv:1", mediaKey: "tmdb:tv:1", cleanup: "watched" as const, own: { "f1-1": 1, "f1-2": 1, "f1-3": 1 } };
   const items = [file(1, 1), file(1, 2), file(1, 3), file(1, 4, { canonicalKey: "other", mediaKey: "other" })];
   const watched = new Map([
     ["1:1", now.getTime() - 2 * DAY],
@@ -126,7 +127,7 @@ describe("planCleanup", () => {
   });
 
   it("never touches files the viewer downloaded themselves", () => {
-    expect(planCleanup({ ...rule, auto: { "1:2": 1 } }, items, window, watchedAt, now.getTime()).map((it) => it.id)).toEqual(["f1-2"]);
+    expect(planCleanup({ ...rule, own: { "f1-2": 1 } }, items, window, watchedAt, now.getTime()).map((it) => it.id)).toEqual(["f1-2"]);
   });
 
   it("keeps a watched episode that is still inside the window (rewatching)", () => {
@@ -157,7 +158,7 @@ describe("episodesThatFit", () => {
 });
 
 describe("jobsToResume", () => {
-  const rule = { canonicalKey: "tmdb:tv:1", mediaKey: "tmdb:tv:1", auto: { "1:2": 1, "1:3": 1, "1:9": 1 } };
+  const rule = { canonicalKey: "tmdb:tv:1", mediaKey: "tmdb:tv:1", own: { j2: 1, j3: 1, j9: 1 } };
   const job = (e: number, over: Partial<DownloadJob> = {}) =>
     ({ id: `j${e}`, canonicalKey: "tmdb:tv:1", mediaKey: "tmdb:tv:1", isFilm: false, season: 1, episode: e, status: "paused", stage: RESTART_PAUSE_STAGE, ...over }) as DownloadJob;
   const window = [{ s: 1, e: 2 }, { s: 1, e: 3 }];
@@ -174,7 +175,7 @@ describe("jobsToResume", () => {
       job(3, { id: "running", status: "downloading", stage: "Downloading segments (1/9)" }),
     ];
     expect(jobsToResume(rule, jobs, window)).toEqual([]);
-    expect(jobsToResume({ ...rule, auto: {} }, [job(2)], window)).toEqual([]);
+    expect(jobsToResume({ ...rule, own: {} }, [job(2)], window)).toEqual([]);
   });
 });
 
@@ -220,7 +221,7 @@ describe("review fixes: where the window starts", () => {
 });
 
 describe("review fixes: ownership and space", () => {
-  const anime = { canonicalKey: "anilist:1", mediaKey: "anilist:1", cleanup: "watched" as const, auto: { "1:1": 1 }, audio: "sub" };
+  const anime = { canonicalKey: "anilist:1", mediaKey: "anilist:1", cleanup: "watched" as const, own: { sub: 1, dual: 1, cour: 1, d: 1 }, audio: "sub" };
   const copy = (id: string, audio: string, extra: Partial<DownloadedEntry> = {}) =>
     file(1, 1, { id, canonicalKey: "anilist:1", mediaKey: "anilist:1", audio: audio as DownloadedEntry["audio"], ...extra });
 
@@ -229,9 +230,30 @@ describe("review fixes: ownership and space", () => {
     expect(planCleanup(anime, items, [], () => 0, 10 * DAY).map((x) => x.id)).toEqual(["sub"]);
   });
 
-  it("cleans up a dual-audio copy it downloaded, but not one beside its own track's copy", () => {
+  it("cleans up a dual-audio copy it downloaded, but not the viewer's", () => {
     expect(planCleanup(anime, [copy("dual", "dual")], [], () => 0, 10 * DAY).map((x) => x.id)).toEqual(["dual"]);
-    expect(planCleanup(anime, [copy("sub", "sub"), copy("dual", "dual")], [], () => 0, 10 * DAY).map((x) => x.id)).toEqual(["sub"]);
+    expect(planCleanup(anime, [copy("sub", "sub"), copy("mine", "dual")], [], () => 0, 10 * DAY).map((x) => x.id)).toEqual(["sub"]);
+  });
+
+  it("keeps the viewer's own copy of an episode it had downloaded, in the same audio track", () => {
+    // The viewer's 4K download takes the place of the rule's 1080p one, under its own id.
+    expect(planCleanup(anime, [copy("mine-4k", "sub", { quality: 2160 })], [], () => 0, 10 * DAY)).toEqual([]);
+    expect(planCleanup({ ...anime, own: undefined }, [copy("sub", "sub")], [], () => 0, 10 * DAY)).toEqual([]);
+  });
+
+  it("owns the downloads it starts, until the viewer starts one again by hand", () => {
+    const rule = { canonicalKey: "a", mediaKey: "a", title: "A", keepNext: 2, cleanup: "watched" as const, auto: {}, updatedAt: 0 };
+    const all = { a: rule, b: { ...rule, canonicalKey: "b" } };
+    const mine = claimDownload(all, { id: "j1", isNew: true, owner: "a" }, 5);
+    expect(mine.a.own).toEqual({ j1: 5 });
+    expect(mine.b.own).toBeUndefined();
+    // Its own failed job, restarted by the rule, stays its own; restarted by the viewer, it's theirs.
+    expect(claimDownload(mine, { id: "j1", isNew: false, owner: "a" })).toBe(mine);
+    expect(claimDownload(mine, { id: "j1", isNew: false }).a.own).toEqual({});
+    // A failed job of the viewer's that the rule restarts is still the viewer's.
+    expect(claimDownload(all, { id: "theirs", isNew: false, owner: "a" })).toBe(all);
+    expect(claimDownload(mine, { id: "other", isNew: true })).toBe(mine);
+    expect(claimDownload(all, { id: "j2", isNew: true, owner: "turned-off" })).toBe(all);
   });
 
   it("a download under a cour's own key still belongs to the show", () => {

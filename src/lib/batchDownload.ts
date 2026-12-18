@@ -34,6 +34,8 @@ interface QueuedEpisodeTask {
   preferredQuality?: number;
   preferredFormat?: DownloadFormat;
   qualityPolicy?: DownloadQualityPolicy;
+  /** The Smart Offline rule that queued it; missing when the viewer did. */
+  owner?: string;
 }
 
 export interface BatchSeasonSummary {
@@ -566,6 +568,7 @@ async function drainBatchQueue() {
               preferredFormat: outcome.format,
               qualityPolicy: nextPolicy,
               replaceExisting: true,
+              owner: task.owner,
             });
             ok = Boolean(job);
             toast(
@@ -580,6 +583,7 @@ async function drainBatchQueue() {
               preferredFormat: outcome.format,
               qualityPolicy: "best",
               replaceExisting: true,
+              owner: task.owner,
             });
             ok = Boolean(job);
           } else if (decision === "skip_keep_target") {
@@ -597,6 +601,7 @@ async function drainBatchQueue() {
             preferredFormat: outcome.format,
             qualityPolicy: outcome.policy,
             replaceExisting: true,
+            owner: task.owner,
           });
           ok = Boolean(job);
         }
@@ -656,7 +661,7 @@ export async function queueEpisodeDownload(
   preferredQuality?: number,
   preferredFormat?: DownloadFormat,
   qualityPolicy?: DownloadQualityPolicy,
-  opts?: { silent?: boolean },
+  opts?: { silent?: boolean; owner?: string },
 ): Promise<boolean> {
   if (!isTauri()) {
     if (!opts?.silent) toast("Offline downloads work in the AbixCine desktop app.", { icon: "info" });
@@ -684,6 +689,7 @@ export async function queueEpisodeDownload(
     preferredQuality,
     preferredFormat,
     qualityPolicy,
+    owner: opts?.owner,
   });
 
   const prevS = batchSeasons.get(sKey);
