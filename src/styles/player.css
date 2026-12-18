@@ -355,6 +355,23 @@
 .sub-pill-badge { font: 700 9.5px/1 var(--f-mono); letter-spacing: 0.04em; padding: 2px 5px; border-radius: var(--r-xs); background: color-mix(in oklab, var(--tone) 20%, transparent); color: var(--tone-ink); }
 .sub-pill-badge.dual { background: var(--tone); color: var(--on-tone); }
 
+/* quick menus above the control bar (player/QuickMenu.tsx). Opaque: the bar they sit on may blur. */
+.pq-scrim { position: absolute; inset: 0; }
+.pquick { position: absolute; right: 0; bottom: calc(100% + 10px); z-index: 6; width: min(320px, 100%); max-height: min(60vh, 460px); overflow-y: auto; overscroll-behavior: contain;
+  display: flex; flex-direction: column; gap: 8px; padding: 14px; border-radius: 16px; background: rgb(18 19 26 / 0.97); box-shadow: var(--hud-rim), 0 24px 60px -18px rgb(0 0 0 / 0.85);
+  transform-origin: bottom right; animation: pquick-in var(--fast) var(--ease); cursor: default; }
+@keyframes pquick-in { from { opacity: 0; transform: translateY(6px) scale(0.98); } }
+.pquick .opt span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pquick .ps-label:not(:first-child) { margin-top: 6px; }
+.pq-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 4px 0 0 12px; font-size: 13px; color: var(--fg2); }
+.pq-step { display: flex; align-items: center; border-radius: 999px; background: var(--s1); }
+.pq-step button { min-width: 34px; height: 32px; border-radius: 999px; font: 600 14px var(--f-ui); color: var(--fg); }
+.pq-step button:hover { background: var(--s2); }
+.pq-step .pq-val { min-width: 54px; font: 500 12px var(--f-mono); }
+.pq-more { display: flex; align-items: center; justify-content: space-between; margin-top: 4px; padding: 10px 12px; border-radius: var(--r-xs); font: 600 13px var(--f-ui); color: var(--fg2); }
+.pq-more:hover { background: var(--s1); color: var(--fg); }
+@media (prefers-reduced-motion: reduce) { .pquick { animation: none; } }
+
 /* side sheet */
 .psheet { position: absolute; top: 12px; right: 12px; bottom: 12px; width: var(--sheet-w); z-index: 5; display: flex; flex-direction: column; border-radius: 20px;
   transform: translateX(calc(100% + 24px)); opacity: 0; visibility: hidden; pointer-events: none; transition: transform var(--emph) var(--ease-ios), opacity var(--base) var(--ease), visibility 0s linear var(--emph); }

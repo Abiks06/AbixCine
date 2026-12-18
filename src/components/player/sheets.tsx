@@ -7,7 +7,8 @@ import { isNextAiringInFuture, isUnairedEpisode } from "../../lib/catalog";
 import { fmtAirBadge } from "../../lib/format";
 import { UP_NEXT_AT } from "../../lib/playerControls";
 import { getEpisodeProgress, getResumePosition, isEpisodeWatched, useProgressStore } from "../../lib/progress";
-import type { Episode, Media } from "../../lib/types";
+import { isFilm, type Episode, type Media } from "../../lib/types";
+import type { NextTitle } from "../../lib/franchise";
 import type { SessionSnapshot } from "../../sources/session";
 import type { StreamCandidate } from "../../sources/types";
 import { Icon } from "../Icon";
@@ -321,27 +322,39 @@ export function FinaleCard({
   title,
   season,
   still,
+  film,
+  next,
+  onOpenNext,
   onBackToShow,
   onDismiss,
 }: {
   title: string;
   season?: number;
   still?: string;
+  /** A film ended (not the last episode of a show). */
+  film?: boolean;
+  /** What to watch after this: the next film of the series, or a recommendation. */
+  next?: NextTitle | null;
+  onOpenNext?: (m: Media) => void;
   onBackToShow: () => void;
   onDismiss: () => void;
 }) {
+  const offer = onOpenNext ? next : null;
+  const art = offer?.media.backdrop ?? offer?.media.poster ?? still;
+  const done = film ? "" : season != null && season > 0 ? `Season ${season} complete · ` : "All caught up · ";
   return (
     <div className="upnext finale" onClick={(e) => e.stopPropagation()}>
-      <div className="un-th" style={still ? { backgroundImage: `url(${still})` } : undefined}>
+      <div className="un-th" style={art ? { backgroundImage: `url(${art})` } : undefined}>
         <span className="un-play" aria-hidden>
-          <Icon name="check" size={18} />
+          <Icon name={offer ? "film" : "check"} size={18} />
         </span>
       </div>
       <div className="un-tx">
-        <small>{season != null && season > 0 ? `Season ${season} complete` : "All caught up"}</small>
-        <strong>That's the last episode of {title} available</strong>
+        <small>{offer ? `${done}${offer.why === "series" ? "Next in the series" : "You might like"}` : done.replace(/ · $/, "")}</small>
+        <strong title={offer?.media.title}>{offer ? offer.media.title : `That's the last episode of ${title} available`}</strong>
         <div className="un-acts">
-          <button className="btn play sm" onClick={onBackToShow}>Back to show</button>
+          {offer && onOpenNext && <button className="btn play sm" onClick={() => onOpenNext(offer.media)}>View {isFilm(offer.media) ? "film" : "show"}</button>}
+          <button className={`btn ${offer ? "glass" : "play"} sm`} onClick={onBackToShow}>{film ? "Details" : "Back to show"}</button>
           <button className="btn glass sm" onClick={onDismiss}>Close</button>
         </div>
       </div>

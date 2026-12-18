@@ -499,6 +499,8 @@ export function Watch() {
         onRetry={reloadCatalog}
         onBack={back}
         onInfo={openInfo}
+        detail={detail.data}
+        onOpenTitle={(m) => nav(`/title/${encodeKey(m.key)}`, { viewTransition: true, state: seedState(m) })}
       />
     );
   }

@@ -10,6 +10,9 @@ export interface ShortcutContext {
   video: RefObject<HTMLVideoElement>;
   sheet: Sheet | null;
   setSheet: (s: Sheet | null | ((x: Sheet | null) => Sheet | null)) => void;
+  /** A quick menu above the control bar is open: Escape closes it before anything else. */
+  quickOpen?: boolean;
+  closeQuick?: () => void;
   keysOpen: boolean;
   setKeysOpen: (v: boolean | ((x: boolean) => boolean)) => void;
   isEmbed: boolean;
@@ -140,7 +143,8 @@ export function handlePlayerKey(e: KeyboardEvent, ctx: ShortcutContext) {
     case "i": ctx.goInfo(); break;
     case "?": ctx.setKeysOpen((x) => !x); break;
     case "Escape":
-      if (sheet) setSheet(null);
+      if (ctx.quickOpen) ctx.closeQuick?.();
+      else if (sheet) setSheet(null);
       else if (ctx.isFull) void ctx.setFull(false);
       else ctx.leave();
       break;
