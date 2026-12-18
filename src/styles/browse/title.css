@@ -67,11 +67,8 @@
 .tp-poster {
   position: relative;
   aspect-ratio: 2 / 3;
-  border-radius: var(--r-md);
   overflow: hidden;
   background: var(--s1);
-  border: 1px solid var(--frame-edge);
-  box-shadow: var(--rim), var(--card-hover-shadow);
   transition: border-color var(--base) var(--ease), transform var(--emph) var(--ease-out);
 }
 .tp-poster .art { position: absolute; inset: 0; aspect-ratio: auto; height: 100%; }
@@ -87,8 +84,8 @@
 .tp-info > :nth-child(3) { animation-delay: 100ms; }
 .tp-info > :nth-child(4) { animation-delay: 140ms; }
 .tp-info > :nth-child(n + 5) { animation-delay: 180ms; }
-.tp-orig { margin-top: -6px; font: 400 italic 15px/1.3 var(--f-serif); color: var(--fg2); max-width: 52ch; }
-.tagline { font: 400 italic clamp(20px, 1.9vw, 27px)/1.2 var(--f-serif); color: var(--fg); text-wrap: balance; max-width: 34ch; }
+.tp-orig { margin-top: -6px;   max-width: 52ch; }
+.tagline {   text-wrap: balance; max-width: 34ch; }
 .tp-telemetry {
   display: flex;
   align-items: center;
@@ -113,16 +110,6 @@
   border-right: 1px solid var(--line);
 }
 .tp-gauge svg { width: 42px; height: 42px; transform: rotate(-90deg); flex: none; }
-.gauge-track { fill: none; stroke: rgb(255 255 255 / 0.14); stroke-width: 3; }
-.gauge-arc {
-  fill: none;
-  stroke: var(--tone-ink);
-  stroke-width: 3;
-  stroke-linecap: round;
-  stroke-dasharray: 100.53;
-  stroke-dashoffset: calc(100.53 * (1 - var(--p, 0)));
-  transition: stroke-dashoffset 800ms var(--ease-out);
-}
 .tp-gauge-val {
   position: absolute;
   left: 0;
@@ -213,7 +200,6 @@
   white-space: nowrap;
 }
 .tp-telemetry-card {
-  position: relative;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -247,12 +233,11 @@
 .tp-showcase { display: flex; flex-direction: column; gap: 34px; }
 .tp-showcase-block { display: flex; flex-direction: column; gap: 16px; }
 .tp-subhead { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
-.tp-subhead h3 { margin: 0; font: 750 clamp(19px, 1.8vw, 24px)/1.08 var(--f-disp);letter-spacing: -0.02em; }
-.tp-subhead h3 em { font: 400 italic 1.06em/0.92 var(--f-serif); color: var(--tone-ink); }
+.tp-subhead h3 { margin: 0;  }
+
 
 /* signal patchbay card */
 .smart {
-  position: relative;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -260,7 +245,6 @@
   border-radius: var(--r-md);
   max-height: min(500px, 68vh);
   overflow: hidden;
-  box-shadow: var(--float);
   animation: pop var(--slow) var(--ease-out) 140ms both;
 }
 .smart .h, .race-grid-wrap .h { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
@@ -280,7 +264,7 @@
 .smart-more:hover { color: var(--tone-ink); }
 
 /* monograph tabs */
-.tabbar { position: relative; display: flex; align-items: center; gap: 4px 24px; flex-wrap: wrap; border-bottom: 1px solid var(--line-2); margin-top: 6px; }
+.tabbar {  display: flex; align-items: center; gap: 4px 24px; flex-wrap: wrap; border-bottom: 1px solid var(--line-2); margin-top: 6px; }
 .tabbar > button[role="tab"] { position: relative; height: 48px; font: 700 clamp(16px, 1.4vw, 20px)/1 var(--f-disp);letter-spacing: -0.01em; color: var(--fg3); transition: color var(--base); }
 .tabbar > button[role="tab"]:hover { color: var(--fg2); }
 .tabbar > button[role="tab"].on { color: var(--fg); }
@@ -309,7 +293,7 @@
 .season-strip button { height: 32px; padding: 0 11px; border-radius: var(--r-sm); font: 600 11px var(--f-mono); color: var(--fg2); background: var(--s0); border: 1px solid var(--line); white-space: nowrap; flex: none; transition: background var(--fast), color var(--fast); }
 .season-strip button:hover { color: var(--fg); border-color: var(--line-2); }
 .season-strip button.on { background: var(--fg); color: var(--on-fg); border-color: transparent; }
-.ep-jump { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 6px 0 12px; border-radius: var(--r-md); background: var(--s0); border: 1px solid var(--line); color: var(--fg3); transition: border-color var(--base); }
+.ep-jump { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 6px 0 12px;    color: var(--fg3); transition: border-color var(--base); }
 .ep-jump:focus-within { border-color: var(--tone-ink); }
 .ep-jump input { width: 130px; background: none; border: 0; outline: 0; color: var(--fg); font: 500 13px var(--f-ui); }
 .ep-jump .chip { height: 24px; padding: 0 9px; font-size: 11.5px; }
@@ -318,7 +302,7 @@
 .ep-slot.unaired { opacity: 0.62; cursor: default; }
 .ep-thumb-wrap { position: relative; }
 .ep-thumb-hit { display: block; width: 100%; text-align: left; border-radius: var(--r-md); }
-.ec-th { position: relative; aspect-ratio: 16 / 9; border-radius: var(--r-md); overflow: hidden; background: var(--s1); border: 1px solid rgb(255 255 255 / 0.08); box-shadow: var(--card-shadow); flex: none;
+.ec-th { position: relative; aspect-ratio: 16 / 9;  overflow: hidden; background: var(--s1); border: 1px solid rgb(255 255 255 / 0.08); box-shadow: var(--card-shadow); flex: none;
   transition: transform var(--emph) var(--ease-out), border-color var(--emph) var(--ease), box-shadow var(--emph) var(--ease); }
 :root[data-mode="light"] .ec-th { border-color: rgb(24 22 20 / 0.09); }
 .ec-th img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transition: transform 1.2s var(--ease-out); }
@@ -389,10 +373,10 @@ button.ec-t:hover { color: var(--tone-ink); }
 .ec-status.seen { color: var(--ok); }
 .ec-d { font-size: 12px; color: var(--fg3); margin-top: 1px; line-height: 1.45; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 
-.ep-grid.list { grid-template-columns: 1fr; gap: 0; max-width: 1080px; border-top: 1px solid var(--line); }
-.ep-grid.list .ep-slot { display: grid; grid-template-columns: clamp(148px, 13vw, 196px) minmax(0, 1fr); align-items: center; gap: 18px; padding: 10px 10px; border-radius: 0; border-bottom: 1px solid var(--line); transition: background var(--fast); }
-.ep-grid.list .ep-slot:hover { background: color-mix(in oklab, var(--fg) 3%, transparent); }
-.ep-grid.list .ec-th { width: 100%; border-radius: 10px; }
+.ep-grid.list { grid-template-columns: 1fr;  max-width: 1080px;  }
+.ep-grid.list .ep-slot { display: grid; grid-template-columns: clamp(148px, 13vw, 196px) minmax(0, 1fr); align-items: center; gap: 18px;     }
+
+.ep-grid.list .ec-th { width: 100%;  }
 .ep-grid.list .ec-num { font-size: 20px; }
 .ep-grid.list .ec-t { font-size: 15px; white-space: normal; }
 .ep-grid.list .ec-d { -webkit-line-clamp: 2; font-size: 12.5px; margin-top: 2px; max-width: 72ch; }
@@ -404,7 +388,6 @@ button.ec-t:hover { color: var(--tone-ink); }
   width: 100%;
   padding: 12px 14px;
   border: 1px dashed color-mix(in oklab, var(--ok) 30%, var(--line));
-  border-radius: 10px;
   background: color-mix(in oklab, var(--ok) 5%, transparent);
   color: var(--fg2);
   font-size: 13px;
@@ -454,7 +437,7 @@ button.ec-t:hover { color: var(--tone-ink); }
   filter: saturate(1.02) contrast(1.04);
 }
 .person-name { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.person-role { font: 400 italic 12.5px/1.25 var(--f-serif); color: var(--fg2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+.person-role {   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
 .people-hd { grid-column: 1 / -1; margin: 16px 0 -6px; }
 .person.crew .person-img { aspect-ratio: 1 / 1; }
 .person.crew .person-role { font: 500 10.5px/1.2 var(--f-mono); font-style: normal; letter-spacing: 0.01em; color: var(--fg3); }
@@ -483,12 +466,10 @@ button.ec-t:hover { color: var(--tone-ink); }
 :root.reduce-motion .tp-poster:hover,
 :root.reduce-motion .person:hover .person-img,
 :root.reduce-motion .ep-card:hover .ec-th { transform: none; }
-:root.reduce-motion .gauge-arc,
 :root.reduce-motion .tp-roi-track i { transition: none; }
 @media (prefers-reduced-motion: reduce) {
   .tp-poster:hover,
   .person:hover .person-img,
   .ep-card:hover .ec-th { transform: none; }
-  .gauge-arc,
   .tp-roi-track i { transition: none; }
 }

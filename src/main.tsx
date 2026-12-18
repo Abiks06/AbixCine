@@ -7,7 +7,6 @@ import App from "./App";
 import "./styles/base.css";
 import "./styles/browse.css";
 import "./styles/player.css";
-import "./styles/archival.css";
 import "./styles/trailer.css";
 import "./styles/sources.css";
 import "./styles/lumen.css";

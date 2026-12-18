@@ -124,12 +124,10 @@
 }
 :root[data-mode="light"] .person-scrim { background: rgb(24 22 20 / 0.42); }
 .person-modal {
-  position: relative;
   width: min(960px, 100%);
   max-height: min(86vh, 820px);
   display: flex;
   flex-direction: column;
-  border-radius: 20px;
   overflow: hidden;
   animation: pop 260ms var(--spring-ios) both;
 }
@@ -271,16 +269,13 @@
   color: var(--tone-ink);
 }
 .col-pick-pop {
-  position: absolute;
   top: calc(100% + 8px);
   z-index: 70;
   width: min(276px, calc(100vw - var(--rail-w) - 36px));
   padding: 12px;
-  border-radius: var(--r-lg);
   display: flex;
   flex-direction: column;
   gap: 10px;
-  animation: pop 200ms var(--spring-ios) both;
 }
 .col-pick-pop.align-left { left: 0; }
 .col-pick-pop.align-right { right: 0; }
