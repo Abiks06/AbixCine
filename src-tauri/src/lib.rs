@@ -76,7 +76,7 @@ fn probe_local_media_cached(canonical: &Path, ffprobe: &Path) -> Result<serde_js
             "-v",
             "error",
             "-show_entries",
-            "format=duration:stream=index,codec_type,codec_name,channels:stream_tags=language,title:stream_disposition=attached_pic,default,forced,hearing_impaired",
+            "format=duration:stream=index,codec_type,codec_name,channels:stream_tags=language,title:stream_disposition=attached_pic,default,forced,hearing_impaired:chapter=start_time,end_time:chapter_tags=title",
             "-of",
             "json",
         ])
@@ -1224,6 +1224,29 @@ mod local_media_tests {
         assert_eq!(extracted_sub_format_and_codec("SSA"), ("ass", "ass"));
         assert_eq!(extracted_sub_format_and_codec("subrip"), ("vtt", "webvtt"));
         assert_eq!(extracted_sub_format_and_codec("mov_text"), ("vtt", "webvtt"));
+    }
+
+    #[test]
+    fn parses_ffprobe_chapters_in_order_and_drops_bad_ones() {
+        let probe = serde_json::json!({
+            "chapters": [
+                { "start_time": "90.5", "end_time": "180.0", "tags": { "title": " Opening " } },
+                { "start_time": "0.000000", "end_time": "90.500000", "tags": { "title": "Prologue" } },
+                { "start_time": "180.0", "end_time": "180.0", "tags": { "title": "Empty" } },
+                { "start_time": "nope", "end_time": "200.0" },
+                { "start_time": "180.0", "end_time": "1400.0", "tags": { "title": "" } }
+            ]
+        });
+        let got = super::parse_local_chapters(&probe);
+        assert_eq!(
+            got,
+            vec![
+                super::LocalChapter { start_sec: 0.0, end_sec: 90.5, title: Some("Prologue".into()) },
+                super::LocalChapter { start_sec: 90.5, end_sec: 180.0, title: Some("Opening".into()) },
+                super::LocalChapter { start_sec: 180.0, end_sec: 1400.0, title: None },
+            ]
+        );
+        assert!(super::parse_local_chapters(&serde_json::json!({ "format": {} })).is_empty());
     }
 
     #[test]
@@ -2670,6 +2693,59 @@ struct LocalAudioTrack {
     is_default: bool,
 }
 
+#[derive(serde::Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct LocalChapter {
+    start_sec: f64,
+    end_sec: f64,
+    title: Option<String>,
+}
+
+/// The chapter markers a library file carries (MKV/MP4), for the seek bar and Skip Intro.
+#[tauri::command]
+async fn probe_local_chapters(app: tauri::AppHandle, path: String) -> Result<Vec<LocalChapter>, String> {
+    let path = PathBuf::from(path);
+    let ffprobe = ffprobe_tool(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let canonical = ensure_in_library_roots(&path)?;
+        let probe = probe_local_media_cached(&canonical, &ffprobe)?;
+        Ok(parse_local_chapters(&probe))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Chapters in start order; ones with no usable times or no length are dropped.
+fn parse_local_chapters(probe: &serde_json::Value) -> Vec<LocalChapter> {
+    let secs = |c: &serde_json::Value, k: &str| {
+        c.get(k)
+            .and_then(|v| v.as_str().and_then(|s| s.parse::<f64>().ok()).or_else(|| v.as_f64()))
+            .filter(|t| t.is_finite() && *t >= 0.0)
+    };
+    let mut out: Vec<LocalChapter> = probe
+        .get("chapters")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|c| {
+            let (start_sec, end_sec) = (secs(c, "start_time")?, secs(c, "end_time")?);
+            (end_sec > start_sec).then(|| LocalChapter {
+                start_sec,
+                end_sec,
+                title: c
+                    .get("tags")
+                    .and_then(|t| t.get("title"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_string),
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
+    out
+}
+
 /// The audio streams of a library file, so the player can offer a choice WebView2 can't make itself.
 #[tauri::command]
 async fn probe_local_audio(app: tauri::AppHandle, path: String) -> Result<Vec<LocalAudioTrack>, String> {
@@ -3674,6 +3750,7 @@ pub fn run() {
             cancel_local_prewarm,
             disk_free_bytes,
             probe_local_audio,
+            probe_local_chapters,
             probe_local_subtitles,
             local_media_status,
             extract_local_subtitle,

@@ -321,6 +321,8 @@
 .scrub .c .ghost { position: absolute; inset: 0; width: 100%; transform-origin: left center; background: rgb(242 239 233 / 0.2); }
 .scrub .c i { position: absolute; inset: 0; width: 100%; transform-origin: left center; }
 .scrub .c .part { position: absolute; top: 0; bottom: 0; background: color-mix(in oklab, var(--gold) 80%, transparent); mix-blend-mode: screen; pointer-events: none; }
+/* Chapter starts: a 2px gap cut through the bar (the scrubber's own track shows through). */
+.scrub .c .chap { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: rgb(0 0 0 / 0.75); pointer-events: none; }
 .knob { position: absolute; top: 50%; width: 12px; height: 14px; margin: -7px 0 0 -6px; border-radius: var(--r-xs); background: var(--fg); pointer-events: none;
   box-shadow: 0 0 0 3px color-mix(in oklab, var(--tone) 34%, transparent), 0 2px 8px rgb(0 0 0 / 0.6);
   opacity: 0; transform: scale(0.6); transition: transform var(--base) var(--ease-out), opacity var(--fast) var(--ease); }

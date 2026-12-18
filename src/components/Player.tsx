@@ -16,6 +16,7 @@ import { useSubtitles } from "./player/useSubtitles";
 import { useStreamEngine } from "./player/useStreamEngine";
 import { useFullscreen, useIdleChrome, usePip } from "./player/useChrome";
 import { fetchSkipSegments, mergeSkipRanges, type SkipSegments } from "../lib/skipSegments";
+import { chapterTicks, chapterTitleAt, preferFileSkip, skipFromChapters, type Chapter } from "../lib/chapters";
 import { TranscriptSheet } from "./TranscriptSheet";
 import { hasAudioFx, loadAudioFx, releaseAudioFx, resumeAudioFx, saveAudioFx, setAudioFx, type AudioFx } from "../lib/audioFx";
 import { createHoverStore, createPlayhead, Scrubber, TimeReadout, usePlayhead } from "./Playhead";
@@ -1195,7 +1196,8 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     [],
   );
   /** What the scrubber tooltip calls the stretch you're pointing at. */
-  const partAt = (t: number) => (sk?.intro && t >= sk.intro[0] && t < sk.intro[1] ? "Intro" : sk?.outro && t >= sk.outro[0] && t < sk.outro[1] ? "Credits" : null);
+  const partAt = (t: number) =>
+    sk?.intro && t >= sk.intro[0] && t < sk.intro[1] ? "Intro" : sk?.outro && t >= sk.outro[0] && t < sk.outro[1] ? "Credits" : chapterTitleAt(chapters, t);
 
   const hide = idle && playing && !sheet && !showUpNext && !dragging && !keysOpen;
   const embedHide = isEmbed && idle && !sheet && !keysOpen;
@@ -1236,6 +1238,25 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     curLatency ? (curLatency >= 1000 ? `${(curLatency / 1000).toFixed(1)} s` : `${curLatency} ms`) : null,
   ].filter(Boolean).join(" · ");
 
+  // A local file's own chapter markers: seek-bar ticks, tooltip names, and exact skip ranges.
+  const [chapters, setChapters] = useState<Chapter[]>([]);
+  useEffect(() => {
+    setChapters([]);
+    const path = cur?.localPath;
+    if (!path || !isTauri()) return;
+    let live = true;
+    invoke<Chapter[]>("probe_local_chapters", { path })
+      .then((list) => {
+        if (live && mountedRef.current) setChapters(list);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [cur?.localPath]);
+  const fileSkip = useMemo(() => skipFromChapters(chapters, dur > 0 ? dur : undefined), [chapters, Math.round(dur)]); // eslint-disable-line react-hooks/exhaustive-deps
+  const ticks = useMemo(() => chapterTicks(chapters, dur), [chapters, Math.round(dur)]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // Universal intro/outro skip segments: merge candidate-provided ranges with TheIntroDB v4 / AniSkip v2.
   const [fetchedSkip, setFetchedSkip] = useState<SkipSegments | null>(null);
   const durRef = useRef(dur);
@@ -1244,6 +1265,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     setFetchedSkip(null);
     if (!cur || isEmbed) return;
     if (cur.skip?.intro && cur.skip?.outro) return;
+    if (fileSkip.intro && fileSkip.outro) return;
     if (!media?.tmdbId && !media?.imdbId && !media?.malId) return;
     const ctl = new AbortController();
     fetchSkipSegments(
@@ -1265,9 +1287,10 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     return () => ctl.abort();
     // Asked again once the duration is known (rounded, so live duration jitter doesn't refetch):
     // AniSkip matches on episode length, and the first ask happens before metadata arrives.
-  }, [cur?.url, isEmbed, cur?.skip?.intro, cur?.skip?.outro, media?.kind, media?.tmdbId, media?.imdbId, media?.malId, epSeason, epNumber, Math.round(dur / 10)]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [cur?.url, isEmbed, cur?.skip?.intro, cur?.skip?.outro, !!(fileSkip.intro && fileSkip.outro), media?.kind, media?.tmdbId, media?.imdbId, media?.malId, epSeason, epNumber, Math.round(dur / 10)]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const sk = useMemo(() => mergeSkipRanges(cur?.skip, fetchedSkip), [cur?.skip, fetchedSkip]);
+  // The source's own ranges, then the file's chapters, then the online lookup.
+  const sk = useMemo(() => mergeSkipRanges(cur?.skip, preferFileSkip(fileSkip, fetchedSkip)), [cur?.skip, fileSkip, fetchedSkip]);
   const outroEnd = sk?.outro ? (Number.isFinite(sk.outro[1]) ? sk.outro[1] : (dur > 0 ? dur : Infinity)) : undefined;
   const inIntro = usePlayhead(playhead, (t) => !!sk?.intro && t >= sk.intro[0] && t < sk.intro[1] - 1.5);
   const inOutro = usePlayhead(playhead, (t) => !!sk?.outro && outroEnd != null && t >= sk.outro[0] && t < outroEnd - 1.5);
@@ -1696,6 +1719,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
               hoverStore={hoverStore}
               intro={sk?.intro}
               outro={sk?.outro}
+              ticks={ticks}
               scrubRef={scrubRef}
               partAt={partAt}
               onPointerDown={onScrubDown}
