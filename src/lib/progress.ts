@@ -606,6 +606,9 @@ export function getEntry(mediaKey: string, fallbackKeys?: (string | undefined)[]
   return undefined;
 }
 
+/** Notified on every progress change (for engines outside React, such as Smart Offline). */
+export const subscribeProgress = (cb: () => void) => subscribe(cb);
+
 const subscribe = (cb: () => void) => {
   listeners.add(cb);
   return () => {

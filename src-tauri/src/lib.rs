@@ -162,6 +162,26 @@ fn terminate_pid(pid: u32) {
     }
 }
 
+/// Free bytes on the drive holding `path` (the downloads folder): Smart Offline stops queueing
+/// before it would fill the disk.
+#[tauri::command]
+fn disk_free_bytes(path: String) -> Result<u64, String> {
+    #[cfg(windows)]
+    {
+        use windows::core::HSTRING;
+        use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+        let mut free: u64 = 0;
+        unsafe { GetDiskFreeSpaceExW(&HSTRING::from(path.as_str()), Some(&mut free), None, None) }
+            .map_err(|e| e.to_string())?;
+        Ok(free)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Err("Free space is only checked on Windows".into())
+    }
+}
+
 #[tauri::command]
 fn cancel_local_prepare() {
     let gen = LOCAL_PREPARE_GEN.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
@@ -1474,6 +1494,14 @@ mod local_media_tests {
         stop_local_prewarm();
         assert!(b.join("playlist.m3u8").is_file());
         stop_local_prewarm();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn disk_free_bytes_reads_the_drive_and_rejects_bad_paths() {
+        let tmp = std::env::temp_dir();
+        assert!(disk_free_bytes(tmp.to_string_lossy().into_owned()).unwrap() > 0);
+        assert!(disk_free_bytes(r"Q:\no\such\drive".into()).is_err());
     }
 
     #[test]
@@ -3644,6 +3672,7 @@ pub fn run() {
             cancel_local_prepare,
             prewarm_local_media,
             cancel_local_prewarm,
+            disk_free_bytes,
             probe_local_audio,
             probe_local_subtitles,
             local_media_status,

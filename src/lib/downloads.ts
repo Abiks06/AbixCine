@@ -266,6 +266,11 @@ export function subscribeDownloads(cb: () => void): () => void {
   };
 }
 
+/** Downloaded files right now (for engines outside React). */
+export function getDownloadedEntries(): DownloadedEntry[] {
+  return state.items;
+}
+
 export function getDownloadJobs(): DownloadJob[] {
   return state.jobs;
 }

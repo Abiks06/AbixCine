@@ -910,6 +910,16 @@
   color: var(--fg3);
 }
 .dl-prefs-chips { display: flex; gap: 5px; flex-wrap: wrap; }
+
+/* Smart Offline pill: shares the prefs popover */
+.smart-off .dl-prefs-pill.armed { border-color: color-mix(in oklab, var(--ok) 55%, var(--line-2)); }
+.smart-off .dl-prefs-pill.armed svg { color: var(--ok); }
+.smart-off-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.smart-off-head label { display: flex; flex-direction: column; gap: 3px; cursor: pointer; }
+.smart-off-head strong { font: 650 13px/1.2 var(--f-ui); color: var(--fg); }
+.smart-off-head small { font: 500 11.5px/1.3 var(--f-ui); color: var(--fg2); }
+.smart-off-idle { opacity: 0.55; }
+.smart-off-note { margin: 0; font: 500 11.5px/1.45 var(--f-ui); color: var(--fg2); }
 .dl-prefs-fmts { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .dl-fmt-opt {
   display: flex;

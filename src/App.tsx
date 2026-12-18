@@ -15,6 +15,7 @@ import { bootAccount, useAuth } from "./lib/account";
 import { closeDossier, lookupMedia, openDossier } from "./lib/dossier";
 import { getDownloadJobs, initDownloads, subscribeDownloads } from "./lib/downloads";
 import { installTaskbarProgress } from "./lib/taskbarProgress";
+import { installSmartOffline } from "./lib/smartOffline";
 import { closeHoverPreviewNow } from "./lib/hoverPreview";
 import { syncThemeLight } from "./lib/light";
 import { getSettings, useSettings } from "./lib/settings";
@@ -177,6 +178,8 @@ function Shell() {
   }, []);
   // The download queue's progress on the Windows taskbar button, like Explorer copies.
   useEffect(() => installTaskbarProgress(subscribeDownloads, getDownloadJobs), []);
+  // Smart Offline: keep each opted-in show's next episodes downloaded as they're watched.
+  useEffect(() => installSmartOffline(), []);
 
   // Software rendering can't afford live blur: solid surfaces instead of glass (lumen.css).
   const safeGpu = useSafeGraphicsMode().active;

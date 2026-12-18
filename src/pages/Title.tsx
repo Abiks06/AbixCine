@@ -7,6 +7,7 @@ import { Art, sized } from "../components/Art";
 import { Card, CardSkeleton, kindLabel, seedState } from "../components/Card";
 import { CollectionPicker } from "../components/CollectionPicker";
 import { DownloadPrefsPill, EpisodeDownloadControl } from "../components/DownloadControl";
+import { SmartOfflinePill } from "../components/SmartOfflinePill";
 import { DownloadMenu } from "../components/DownloadMenu";
 import { openQualityReviewModal } from "../components/DownloadQualityModal";
 import { Icon } from "../components/Icon";
@@ -685,6 +686,7 @@ export function Title() {
                   {desktop && epList.length > 0 && (
                     <>
                       <DownloadPrefsPill />
+                      <SmartOfflinePill canonicalKey={canonicalKey} mediaKey={key} title={d.title} />
                       {batchForSeason || (seasonProg?.active ?? 0) > 0 ? (() => {
                         const seasonJobTotal = (seasonProg?.active ?? 0) + (seasonProg?.paused ?? 0) + (seasonProg?.awaitingQuality ?? 0) + (seasonProg?.failed ?? 0);
                         const needsConfirm = Boolean(batchForSeason) || seasonJobTotal > 1;
