@@ -5,7 +5,6 @@ import { AiringStrip } from "../components/AiringStrip";
 import { ChartLedger, type ChartTab } from "../components/ChartLedger";
 import { DownloadsVault } from "../components/DownloadsVault";
 import { DriveSection } from "../components/Drive";
-import { FitsTonight } from "../components/FitsTonight";
 import { Hero } from "../components/Hero";
 import { HomeWelcome, type HomeLens } from "../components/HomeWelcome";
 import { Icon } from "../components/Icon";
@@ -221,10 +220,6 @@ export function Home() {
   );
   const showLane = (l: Lane) => lens === "all" || lens === l;
 
-  const filmPct = Math.round(taste.share.film * 100);
-  const seriesPct = Math.round(taste.share.series * 100);
-  const animePct = Math.max(0, 100 - filmPct - seriesPct);
-
   const recRows = useMemo(() => {
     const exclude = new Set([...recs.picks.map((p) => p.media.key), ...cont.map((c) => c.media.key)]);
     return buildRecommendationRows({
@@ -266,11 +261,7 @@ export function Home() {
         lens={lens}
         onLens={setLens}
         catalog={catalog}
-        filmPct={filmPct}
-        seriesPct={seriesPct}
-        animePct={animePct}
         topGenres={recs.topGenres}
-        hasSignals={recs.hasSignals}
         hasDownloads={hasDownloads}
       />
 
@@ -301,6 +292,8 @@ export function Home() {
           hasWatchlist={watchlist.length > 0}
           hasBecause={seedRelated.length > 0}
           onShuffle={() => setShuffleOffset((n) => n + 1)}
+          pool={pool}
+          poolLoading={poolLoading}
           onDismiss={(media) => {
             dismissRecommendation(media);
             toast(`Hid “${media.title}”`, {
@@ -312,8 +305,6 @@ export function Home() {
             });
           }}
         />
-
-        {(catalog || pool.some((m) => !isNaN(m.year ?? NaN))) && <FitsTonight pool={pool} loading={poolLoading} />}
 
         <RecRows rows={recRows.slice(0, 2)} />
 

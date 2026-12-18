@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../lib/account";
-import { getTrackingState, useAiringMap, useNowMinute } from "../lib/airing";
 import { toggleTasteSeed, useTasteSeeds } from "../lib/dismissed";
 import { useAllProgress } from "../lib/progress";
 import type { Lane } from "../lib/taste";
@@ -38,40 +37,30 @@ function greetingForHour(h: number): string {
 }
 
 /**
- * Warm personal welcome & programme status bar:
- * Gives the user an immediate sense of home—who's signed in, what episodes just dropped,
- * what they're caught up on, quick lens switching, and lightweight cold-start mood seeds.
+ * The Home lens switcher (All · Films · Series · Anime). On a first visit (nothing watched or
+ * saved yet) it also greets and offers the genre picker; returning viewers get the lens alone,
+ * since the reel above and the Library tab already cover what the old status pills pointed at.
  */
 export function HomeWelcome({
   lens,
   onLens,
   catalog,
-  filmPct,
-  seriesPct,
-  animePct,
   topGenres,
-  hasSignals,
   hasDownloads,
 }: {
   lens: HomeLens;
   onLens: (l: HomeLens) => void;
   catalog: boolean;
-  filmPct: number;
-  seriesPct: number;
-  animePct: number;
   topGenres: string[];
-  hasSignals: boolean;
   hasDownloads: boolean;
 }) {
   const { user } = useAuth();
   const lensInd = useSlidingIndicator();
   const allProgress = useAllProgress();
   const watchlist = useWatchlist();
-  const airingMap = useAiringMap();
-  const nowMs = useNowMinute();
   const seeds = useTasteSeeds();
   // The picker is for a first visit. Once genres are chosen (or it's waved off) it folds into a
-  // pill in the row below the greeting instead of sitting above the programme every time.
+  // pill instead of sitting above the programme every time.
   const [pickerOpen, setPickerOpen] = useState(() => seeds.length === 0 && !seedsClosed());
   const closePicker = () => {
     setPickerOpen(false);
@@ -82,17 +71,27 @@ export function HomeWelcome({
     }
   };
 
-  const firstName = user?.name?.trim().split(/\s+/)[0];
-  const greeting = greetingForHour(new Date(nowMs).getHours());
+  const coldStart = isColdStart(allProgress.length, watchlist.length);
+  const lensBar = (
+    <div className="seg-pills" role="tablist" aria-label="Filter home programme" ref={lensInd}>
+      {LENSES.filter((l) => catalog || l.id === "all" || l.id === "anime").map((l) => (
+        <button key={l.id} role="tab" aria-selected={lens === l.id} className={lens === l.id ? "on" : ""} onClick={() => onLens(l.id)}>
+          {l.label}
+        </button>
+      ))}
+    </div>
+  );
 
-  let caughtUpCount = 0;
-  for (const p of allProgress) {
-    if (p.finished) continue;
-    const st = getTrackingState(p.media, p, airingMap[p.media.key], nowMs);
-    if (st.kind === "caught-up") caughtUpCount += 1;
+  if (!coldStart) {
+    return (
+      <section className="home-welcome home-lens pad" aria-label="Filter Home">
+        <div className="hw-top">{lensBar}</div>
+      </section>
+    );
   }
 
-  const coldStart = !allProgress.length && !watchlist.length;
+  const firstName = user?.name?.trim().split(/\s+/)[0];
+  const greeting = greetingForHour(new Date().getHours());
 
   return (
     <section className="home-welcome pad" aria-label="Your screening room">
@@ -115,38 +114,12 @@ export function HomeWelcome({
           </div>
 
           <div className="hw-pulse">
-            {/* New episodes and shows in progress live in "On the reel", which sits directly
-                above this header on Home: pills for them would only point back up at it. */}
-            {caughtUpCount > 0 && (
-              <button
-                type="button"
-                className="hw-pill caught-up"
-                onClick={() => document.getElementById("airing-schedule")?.scrollIntoView({ behavior: "smooth", block: "start" })}
-              >
-                <Icon name="check" size={12} /> {caughtUpCount} caught up
-              </button>
-            )}
-            {watchlist.length > 0 && (
-              <Link to="/library?tab=list" viewTransition className="hw-pill">
-                <Icon name="bookmark" size={12} /> {watchlist.length} saved
-              </Link>
-            )}
             {hasDownloads && (
               <Link to="/library?tab=offline" viewTransition className="hw-pill offline">
-                <Icon name="download" size={12} /> Vault ready
+                <Icon name="download" size={12} /> Downloads ready
               </Link>
             )}
-            {allProgress.length > 0 && (
-              <Link
-                to="/library?tab=history"
-                viewTransition
-                className="hw-pill"
-                title={hasSignals ? `Home mix: ${filmPct}% Film · ${seriesPct}% Series · ${animePct}% Anime` : "View watch history and stats"}
-              >
-                <Icon name="clock" size={12} /> Activity
-              </Link>
-            )}
-            {coldStart && !pickerOpen && (
+            {!pickerOpen && (
               <button type="button" className="hw-pill" aria-expanded={false} onClick={() => setPickerOpen(true)}>
                 <Icon name="sliders" size={12} /> {seeds.length ? "Edit taste" : "Personalize Home"}
               </button>
@@ -154,22 +127,10 @@ export function HomeWelcome({
           </div>
         </div>
 
-        <div className="seg-pills" role="tablist" aria-label="Filter home programme" ref={lensInd}>
-          {LENSES.filter((l) => catalog || l.id === "all" || l.id === "anime").map((l) => (
-            <button
-              key={l.id}
-              role="tab"
-              aria-selected={lens === l.id}
-              className={lens === l.id ? "on" : ""}
-              onClick={() => onLens(l.id)}
-            >
-              {l.label}
-            </button>
-          ))}
-        </div>
+        {lensBar}
       </div>
 
-      {coldStart && pickerOpen && (
+      {pickerOpen && (
         <div className="hw-seeds" aria-label="Shape your initial recommendations">
           <span className="hw-seeds-lbl">Pick genres you love to personalize Home:</span>
           <div className="hw-seeds-list">
@@ -197,3 +158,6 @@ export function HomeWelcome({
     </section>
   );
 }
+
+/** First visit: nothing watched and nothing saved yet. */
+export const isColdStart = (progressCount: number, savedCount: number) => progressCount === 0 && savedCount === 0;

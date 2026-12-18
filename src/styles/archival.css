@@ -6,27 +6,7 @@
    ========================================================= */
 
 /* ---------- elevated luminous archival cards & containers ---------- */
-.panel,
-.facts,
-.file,
-.source-block,
-.source-tile,
-.preset-card,
-.tt-ticket,
-.dlv-card,
-.theme-card,
-.smart,
-.tp-telemetry-card,
-.nw-spotlight,
-.lp-card,
-.spread-lead,
-.reel-lead,
-.filmreel,
-.top-hit,
-.dlv-setup,
-.dlv-queue,
-.ep-season-prog,
-.ml-stats {
+.panel, .facts, .file, .source-block, .source-tile, .preset-card, .dlv-card, .theme-card, .smart, .tp-telemetry-card, .nw-spotlight, .lp-card, .spread-lead, .reel-lead, .filmreel, .top-hit, .dlv-setup, .dlv-queue, .ep-season-prog, .ml-stats {
   position: relative;
   background-color: color-mix(in oklab, var(--s0) 84%, transparent);
   background-image: none;
@@ -343,7 +323,7 @@ a.file:hover,
     -webkit-backdrop-filter: none !important;
     background-image: none;
   }
-  .panel, .facts, .file, .notice, .source-block, .source-tile, .preset-card, .tt-ticket, .dlv-card, .theme-card, .race-grid-wrap {
+  .panel, .facts, .file, .notice, .source-block, .source-tile, .preset-card, .dlv-card, .theme-card, .race-grid-wrap {
     background-image: none;
   }
 }

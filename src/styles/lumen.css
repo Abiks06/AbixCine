@@ -142,8 +142,8 @@ code { font-family: var(--f-code); }
 .btn { height: 44px; padding: 0 22px; border-radius: 999px; font: 600 14px/1 var(--f-ui); letter-spacing: -0.005em; gap: 8px;
   transition: transform var(--fast) var(--ease-out), background-color var(--base) var(--ease), box-shadow var(--base) var(--ease), color var(--fast), border-color var(--fast); }
 .btn.sm { height: 34px; padding: 0 15px; font-size: 13px; }
-.btn.icon { width: 44px; }
-.btn.sm.icon { width: 34px; }
+.btn.icon { width: 44px; padding: 0; }
+.btn.sm.icon { width: 34px; padding: 0; }
 .btn:active:not(:disabled) { transform: scale(0.97); }
 .btn.play { background: var(--fg); color: var(--on-fg); box-shadow: 0 10px 28px -14px rgb(0 0 0 / 0.6); }
 .btn.play::after { display: none; }
@@ -490,3 +490,8 @@ input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.2); backgr
 :root.reduce-motion .race-pill, :root.reduce-motion .race-pill-dot { animation: none; }
 @media (prefers-reduced-transparency: reduce) { .race-pill { backdrop-filter: none; -webkit-backdrop-filter: none; background-color: var(--s1); } }
 :root.safe-gpu .race-pill { background-color: var(--s1); }
+
+/* ---------- 3.0 Home: lens-only strip for returning viewers; length filter on "Picked for tonight" ---------- */
+.home-welcome.home-lens { padding-top: 24px; padding-bottom: 0; }
+.home-lens .hw-top { justify-content: flex-start; }
+.nw-fit { margin: -4px 0 16px; }
