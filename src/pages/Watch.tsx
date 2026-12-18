@@ -671,7 +671,7 @@ export function Watch() {
                   <Icon name="refresh" size={13} /> Look again
                 </button>
               )}
-              <span className={`auto ${pick ? "ok" : ""}`}>{pick ? "LOCKED" : snap?.busy ? "LIVE" : "DONE"}</span>
+              <span className={`auto ${pick ? "ok" : ""}`}>{pick ? "Locked" : snap?.busy ? "Live" : "Done"}</span>
             </span>
           </div>
           {snap && (

@@ -85,15 +85,11 @@ export function HomeWelcome({
   const firstName = user?.name?.trim().split(/\s+/)[0];
   const greeting = greetingForHour(new Date(nowMs).getHours());
 
-  let newEpCount = 0;
   let caughtUpCount = 0;
-  let inProgressCount = 0;
   for (const p of allProgress) {
     if (p.finished) continue;
     const st = getTrackingState(p.media, p, airingMap[p.media.key], nowMs);
-    if (st.kind === "new-episode") newEpCount += 1;
-    else if (st.kind === "caught-up") caughtUpCount += 1;
-    else if (p.position > 15 || p.upNext) inProgressCount += 1;
+    if (st.kind === "caught-up") caughtUpCount += 1;
   }
 
   const coldStart = !allProgress.length && !watchlist.length;
@@ -119,24 +115,8 @@ export function HomeWelcome({
           </div>
 
           <div className="hw-pulse">
-            {newEpCount > 0 && (
-              <button
-                type="button"
-                className="hw-pill new-ep"
-                onClick={() => document.getElementById("active-reel")?.scrollIntoView({ behavior: "smooth", block: "start" })}
-              >
-                <Icon name="spark" size={12} /> {newEpCount} new episode{newEpCount === 1 ? "" : "s"} out
-              </button>
-            )}
-            {inProgressCount > 0 && (
-              <button
-                type="button"
-                className="hw-pill"
-                onClick={() => document.getElementById("active-reel")?.scrollIntoView({ behavior: "smooth", block: "start" })}
-              >
-                <Icon name="play" size={11} /> {inProgressCount} in progress
-              </button>
-            )}
+            {/* New episodes and shows in progress live in "On the reel", which sits directly
+                above this header on Home: pills for them would only point back up at it. */}
             {caughtUpCount > 0 && (
               <button
                 type="button"

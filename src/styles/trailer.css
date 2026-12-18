@@ -55,7 +55,6 @@
   color: var(--fg2);
   font: 600 13.5px var(--f-mono);
   letter-spacing: 0.04em;
-  text-transform: uppercase;
 }
 .trailer-title > svg {
   color: var(--tone-ink);

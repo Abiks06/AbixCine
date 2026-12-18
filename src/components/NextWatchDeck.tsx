@@ -156,7 +156,7 @@ export function NextWatchDeck({
             >
               <Art media={leadMedia} variant="backdrop" hd eager />
               <span className="gate-brackets" aria-hidden><i /></span>
-              {lead.showMatchPct && <span className="nw-match">{lead.matchPct}% MATCH</span>}
+              {lead.showMatchPct && <span className="nw-match">{lead.matchPct}% match</span>}
             </Link>
 
             <div className="nw-spot-body">

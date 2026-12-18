@@ -1800,7 +1800,7 @@ export function naturalCompare(a: string, b: string): number {
   return NATURAL_COLLATOR.compare(a, b);
 }
 
-export type DownloadVaultSort = "recent" | "title" | "year" | "size" | "quality";
+export type DownloadVaultSort = "watching" | "recent" | "title" | "year" | "size" | "quality";
 
 export interface DownloadedTitleGroup {
   canonicalKey: string;
@@ -1881,6 +1881,7 @@ export function sortDownloadedGroups(
         (a, b) => (b.bestQuality ?? 0) - (a.bestQuality ?? 0) || b.latestAt - a.latestAt || naturalCompare(a.media.title, b.media.title),
       );
     case "recent":
+    case "watching": // needs watch progress: see sortForBinge in vaultOrder.ts
     default:
       return copy.sort((a, b) => b.latestAt - a.latestAt || naturalCompare(a.media.title, b.media.title));
   }

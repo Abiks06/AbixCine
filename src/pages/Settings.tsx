@@ -1224,6 +1224,13 @@ export function Settings() {
           <div><strong>Autoplay next episode</strong></div>
           <input type="checkbox" className="switch" checked={s.autoplayNext} onChange={(e) => updateSettings({ autoplayNext: e.target.checked })} />
         </label>
+        <label className="setting-line toggle">
+          <div>
+            <strong>Skip intros automatically</strong>
+            <span className="muted">When an episode's opening is known, jump past it. A Watch intro button brings it back.</span>
+          </div>
+          <input type="checkbox" className="switch" checked={!!s.autoSkipIntro} onChange={(e) => updateSettings({ autoSkipIntro: e.target.checked })} />
+        </label>
         <div className="setting-line">
           <div>
             <strong>TV mode</strong>

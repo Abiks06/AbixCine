@@ -633,35 +633,215 @@ pub(crate) struct ParsedVaultFile {
     pub quality: Option<u32>,
 }
 
-fn parse_season_ep_token(token: &str) -> Option<(u32, u32)> {
-    let up = token.to_ascii_uppercase();
-    let bytes = up.as_bytes();
-    for i in 0..bytes.len() {
-        if bytes[i] == b'S' {
-            let mut j = i + 1;
-            let mut s_val = 0u32;
-            let mut s_digits = 0;
-            while j < bytes.len() && bytes[j].is_ascii_digit() && s_digits < 3 {
-                s_val = s_val * 10 + u32::from(bytes[j] - b'0');
-                j += 1;
-                s_digits += 1;
+/// Where an episode number sits in a file or folder name, and what it says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct EpisodeMarker {
+    pub season: Option<u32>,
+    pub episode: u32,
+    /// Byte range of the marker in the original string (always ASCII boundaries).
+    pub start: usize,
+    pub end: usize,
+}
+
+fn read_digits(b: &[u8], i: usize, max: usize) -> (u32, usize) {
+    let mut v = 0u32;
+    let mut n = 0usize;
+    while i + n < b.len() && n < max && b[i + n].is_ascii_digit() {
+        v = v * 10 + u32::from(b[i + n] - b'0');
+        n += 1;
+    }
+    // A longer digit run than allowed isn't this pattern ("S2024…").
+    if n == max && i + n < b.len() && b[i + n].is_ascii_digit() {
+        return (0, 0);
+    }
+    (v, n)
+}
+
+fn boundary_before(b: &[u8], i: usize) -> bool {
+    i == 0 || !b[i - 1].is_ascii_alphanumeric()
+}
+
+fn boundary_after(b: &[u8], j: usize) -> bool {
+    j >= b.len() || !b[j].is_ascii_alphanumeric()
+}
+
+fn looks_like_year(v: u32, digits: usize) -> bool {
+    digits == 4 && (1900..=2100).contains(&v)
+}
+
+/// Find an episode marker. `loose` also accepts markers without a season ("EP09", "E09",
+/// "Episode 9") and, with `absolute`, the anime style "Title - 10".
+///
+/// Explicit season markers: `S01E02`, `S01 E02`, `S01.E02`, `s1e2`, `1x02`, `S02 - 10`.
+pub(crate) fn find_episode_marker(text: &str, loose: bool, absolute: bool) -> Option<EpisodeMarker> {
+    let up = text.to_ascii_uppercase();
+    let b = up.as_bytes();
+    let n = b.len();
+    let skip_seps = |mut k: usize, max: usize| {
+        let start = k;
+        while k < n && k - start < max && matches!(b[k], b' ' | b'.' | b'_' | b'-') {
+            k += 1;
+        }
+        k
+    };
+    // S01E02 / S01 E02 / S01.E02 / S02 - 10
+    for i in 0..n {
+        if b[i] != b'S' || !boundary_before(b, i) {
+            continue;
+        }
+        let (sv, sd) = read_digits(b, i + 1, 3);
+        if sd == 0 {
+            continue;
+        }
+        let after_s = i + 1 + sd;
+        let k = skip_seps(after_s, 3);
+        if k < n && b[k] == b'E' {
+            let (ev, ed) = read_digits(b, k + 1, 4);
+            if ed > 0 {
+                return Some(EpisodeMarker { season: Some(sv), episode: ev, start: i, end: k + 1 + ed });
             }
-            if s_digits > 0 && j < bytes.len() && bytes[j] == b'E' {
-                let mut k = j + 1;
-                let mut e_val = 0u32;
-                let mut e_digits = 0;
-                while k < bytes.len() && bytes[k].is_ascii_digit() && e_digits < 4 {
-                    e_val = e_val * 10 + u32::from(bytes[k] - b'0');
-                    k += 1;
-                    e_digits += 1;
-                }
-                if e_digits > 0 {
-                    return Some((s_val, e_val));
-                }
+        }
+        // "S02 - 10": season, a dash, then the episode.
+        let mut k = after_s;
+        while k < n && b[k] == b' ' {
+            k += 1;
+        }
+        if k < n && b[k] == b'-' {
+            let k2 = skip_seps(k + 1, 3);
+            let (ev, ed) = read_digits(b, k2, 4);
+            if ed > 0 && boundary_after(b, k2 + ed) && !looks_like_year(ev, ed) {
+                return Some(EpisodeMarker { season: Some(sv), episode: ev, start: i, end: k2 + ed });
             }
         }
     }
+    // 1x02
+    for i in 0..n {
+        if !b[i].is_ascii_digit() || !boundary_before(b, i) {
+            continue;
+        }
+        let (sv, sd) = read_digits(b, i, 2);
+        let j = i + sd;
+        if sd > 0 && j < n && b[j] == b'X' {
+            let (ev, ed) = read_digits(b, j + 1, 3);
+            if ed >= 2 && boundary_after(b, j + 1 + ed) {
+                return Some(EpisodeMarker { season: Some(sv), episode: ev, start: i, end: j + 1 + ed });
+            }
+        }
+    }
+    if !loose {
+        return None;
+    }
+    // EP09 / E09 / Episode 9
+    for i in 0..n {
+        if !boundary_before(b, i) {
+            continue;
+        }
+        for pre in [&b"EPISODE"[..], &b"EP"[..], &b"E"[..]] {
+            if !b[i..].starts_with(pre) {
+                continue;
+            }
+            let k = skip_seps(i + pre.len(), 2);
+            let (ev, ed) = read_digits(b, k, 4);
+            if ed > 0 && boundary_after(b, k + ed) && !looks_like_year(ev, ed) {
+                return Some(EpisodeMarker { season: None, episode: ev, start: i, end: k + ed });
+            }
+        }
+    }
+    // "Title - 10" (anime releases number episodes across the whole show).
+    if absolute {
+        let mut i = 0;
+        while let Some(off) = up[i..].find(" - ") {
+            let k = i + off + 3;
+            let (ev, ed) = read_digits(b, k, 4);
+            if ed > 0 && boundary_after(b, k + ed) && !looks_like_year(ev, ed) {
+                return Some(EpisodeMarker { season: None, episode: ev, start: i + off, end: k + ed });
+            }
+            i = k;
+        }
+    }
     None
+}
+
+/// The show or film name in a release name, cut around its episode marker:
+/// "Show - S01E02 - Name [1080p]" → "Show", "S01 E02 - Show [Sub]" → "Show".
+fn title_around_marker(src: &str, marker: Option<EpisodeMarker>) -> String {
+    let is_sep = |c: char| c == ' ' || c == '-' || c == '.' || c == '_';
+    let mut t = match marker {
+        Some(m) if !src[..m.start].trim_matches(is_sep).is_empty() => src[..m.start].to_string(),
+        Some(m) => src[m.end..].to_string(),
+        None => src.to_string(),
+    };
+    if let Some(idx) = t.find('[') {
+        t.truncate(idx);
+    }
+    // Drop a trailing "(2019)" and anything after a remaining episode title separator.
+    let mut out = t.replace(['.', '_'], " ");
+    if let Some(open) = out.rfind('(') {
+        let inner: String = out[open + 1..].chars().take_while(|c| c.is_ascii_digit()).collect();
+        if inner.len() == 4 {
+            out.truncate(open);
+        }
+    }
+    out.trim_matches(is_sep).trim().to_string()
+}
+
+/// The shared key for every file of one local show (or one local film), so a season found on
+/// disk is one Vault card, not one card per file.
+pub(crate) fn local_vault_key(media_kind: &str, is_film: bool, title: &str, year: Option<u32>) -> String {
+    let mut slug = String::with_capacity(title.len());
+    let mut dash = false;
+    for ch in title.chars().flat_map(char::to_lowercase) {
+        if ch.is_alphanumeric() {
+            slug.push(ch);
+            dash = false;
+        } else if !dash && !slug.is_empty() {
+            slug.push('-');
+            dash = true;
+        }
+    }
+    let slug = slug.trim_end_matches('-');
+    let slug = if slug.is_empty() { "untitled" } else { slug };
+    if is_film {
+        match year {
+            Some(y) => format!("local:movie:{slug}-{y}"),
+            None => format!("local:movie:{slug}"),
+        }
+    } else {
+        let lane = if media_kind == "anime" { "anime" } else { "tv" };
+        format!("local:{lane}:{slug}")
+    }
+}
+
+/// Files adopted from disk before episode markers like "S01 E02" or "S02 - 10" were understood
+/// became one film per file. Re-read them, and give every local file of a show one shared key.
+/// Returns how many entries changed. File moves are left to the next organize pass.
+pub(crate) fn normalize_local_vault_entries(root: &Path, items: &mut [DownloadedEntry]) -> usize {
+    let mut changed = 0usize;
+    for it in items.iter_mut() {
+        if it.provider_id != "local-vault" {
+            continue;
+        }
+        if it.episode.is_none() {
+            let parsed = parse_vault_filename(&clean_native_path(&it.file_path), root);
+            if parsed.episode.is_some() && !parsed.title.is_empty() && parsed.title != "Untitled" {
+                it.title = parsed.title;
+                it.season = parsed.season.or(Some(1));
+                it.episode = parsed.episode;
+                it.is_film = false;
+                if it.media_kind == "movie" {
+                    it.media_kind = if parsed.media_kind == "movie" { "tv".into() } else { parsed.media_kind };
+                }
+                changed += 1;
+            }
+        }
+        let key = local_vault_key(&it.media_kind, it.is_film, &it.title, it.year);
+        if it.canonical_key != key || it.media_key != key {
+            it.canonical_key = key.clone();
+            it.media_key = key;
+            changed += 1;
+        }
+    }
+    changed
 }
 
 pub(crate) fn parse_vault_filename(path: &Path, root: &Path) -> ParsedVaultFile {
@@ -705,9 +885,19 @@ pub(crate) fn parse_vault_filename(path: &Path, root: &Path) -> ParsedVaultFile 
         None
     };
 
-    let se = comps.iter().find_map(|c| parse_season_ep_token(c));
-    let mut season = se.map(|(s, _)| s);
-    let episode = se.map(|(_, e)| e);
+    let in_movies = bucket_low == "movies";
+    let anime_hint = bucket_low == "anime" || stem_low.contains("[sub]") || stem_low.contains("[dub]") || stem_low.contains("dual");
+    // The file name first; a bare "EP09" or "Title - 10" only counts outside the Movies folder, so a
+    // film called "… Episode 1" isn't split into a show.
+    let stem_marker = find_episode_marker(&stem, !in_movies, !in_movies && anime_hint);
+    let folder_marker = || {
+        comps[..comps.len().saturating_sub(1)]
+            .iter()
+            .find_map(|c| find_episode_marker(c, false, false))
+    };
+    let marker = stem_marker.or_else(folder_marker);
+    let mut season = marker.and_then(|m| m.season);
+    let episode = marker.map(|m| m.episode);
     if season.is_none() {
         for c in &comps {
             let low = c.to_ascii_lowercase();
@@ -723,10 +913,10 @@ pub(crate) fn parse_vault_filename(path: &Path, root: &Path) -> ParsedVaultFile 
         }
     }
 
-    let is_film = if bucket_low == "movies" {
-        true
-    } else if bucket_low == "series" || bucket_low == "anime" || episode.is_some() {
+    let is_film = if episode.is_some() || bucket_low == "series" || bucket_low == "anime" {
         false
+    } else if in_movies {
+        true
     } else {
         season.is_none()
     };
@@ -763,24 +953,25 @@ pub(crate) fn parse_vault_filename(path: &Path, root: &Path) -> ParsedVaultFile 
     } else {
         stem.clone()
     };
-    let mut cleaned_title = raw_title_src;
-    if let Some(idx) = cleaned_title.find(" - S").or_else(|| cleaned_title.find(" - s")) {
-        cleaned_title.truncate(idx);
-    } else if let Some((s, e)) = season.zip(episode) {
-        let pat1 = format!("S{s:02}E{e:02}");
-        let pat2 = format!("s{s:02}e{e:02}");
-        if let Some(idx) = cleaned_title.find(&pat1).or_else(|| cleaned_title.find(&pat2)) {
-            cleaned_title.truncate(idx);
+    let src_marker = find_episode_marker(&raw_title_src, !in_movies, !in_movies && anime_hint);
+    let mut cleaned_title = title_around_marker(&raw_title_src, src_marker);
+    if let Some(y) = year {
+        cleaned_title = cleaned_title.replace(&format!("({y})"), "");
+    }
+    // A name that was only a marker ("EP09"): fall back to the nearest folder that names something.
+    if cleaned_title.trim().is_empty() {
+        for c in comps[..comps.len().saturating_sub(1)].iter().rev() {
+            let low = c.to_ascii_lowercase();
+            if matches!(low.as_str(), "movies" | "series" | "anime" | "specials") || low.starts_with("season ") {
+                continue;
+            }
+            let t = title_around_marker(c, find_episode_marker(c, true, false));
+            if !t.is_empty() {
+                cleaned_title = t;
+                break;
+            }
         }
     }
-    if let Some(idx) = cleaned_title.find('[') {
-        cleaned_title.truncate(idx);
-    }
-    if let Some(y) = year {
-        let paren = format!("({y})");
-        cleaned_title = cleaned_title.replace(&paren, "");
-    }
-    cleaned_title = cleaned_title.replace('.', " ");
     let title = sanitize_component(cleaned_title.trim().trim_end_matches('-').trim());
 
     ParsedVaultFile {
@@ -1260,6 +1451,17 @@ pub(crate) fn select_hls_variant(variants: &[HlsVariant], preferred_quality: Opt
 pub(crate) fn normalize_video_resolution(width: Option<u32>, height: Option<u32>) -> Option<u32> {
     let w = width.unwrap_or(0);
     let h = height.unwrap_or(0);
+    // A frame wider than 16:9 whose height is exactly a standard height is that resolution:
+    // 2582x1080 or 2560x1080 is 1080p stretched wide, not 1440p. (Scope 1440p is 2560x1072, so
+    // the width rule below still catches real wide masters.) Without this, two encodes of the
+    // same 1080p episode were labelled 1080p and 1440p, and a season read as mixed.
+    if h > 0 && u64::from(w) * 9 > u64::from(h) * 16 {
+        for std_h in [2160u32, 1440, 1080, 720, 480] {
+            if h.abs_diff(std_h) * 1000 <= std_h * 5 {
+                return Some(std_h);
+            }
+        }
+    }
     if w >= 3800 || h >= 2000 {
         return Some(2160);
     }
@@ -2484,7 +2686,7 @@ impl DownloadManager {
 
         let mut idx = load_index(&canonical);
         idx.items.retain(|it| Path::new(&it.file_path).is_file());
-        let mut idx_changed = false;
+        let mut idx_changed = normalize_local_vault_entries(&canonical, &mut idx.items) > 0;
         let mut dir_cache: HashMap<PathBuf, CachedDirListing> = HashMap::new();
         for it in &mut idx.items {
             let prev_len = it.subtitle_paths.len();
@@ -3101,6 +3303,44 @@ impl DownloadManager {
                         j.updated_at = ts;
                         views.push(DownloadJobView::from(&*j));
                         requeue.push(j.id.clone());
+                    }
+                }
+                // One answer covers the season: episodes of the same season that are still waiting
+                // their turn take the accepted quality now, instead of each stopping to ask again
+                // (and a season ending up half 4K, half 1080p).
+                if let Some(new_q) = new_preferred_quality.filter(|&q| q > 0) {
+                    let seasons: HashSet<(String, Option<u32>)> = g
+                        .jobs
+                        .iter()
+                        .filter(|j| id_set.contains(&j.id))
+                        .map(|j| (j.canonical_key.clone(), j.season))
+                        .collect();
+                    let active_ids: HashSet<String> = g.active.keys().cloned().collect();
+                    for j in &mut g.jobs {
+                        if id_set.contains(&j.id)
+                            || active_ids.contains(&j.id)
+                            || !seasons.contains(&(j.canonical_key.clone(), j.season))
+                        {
+                            continue;
+                        }
+                        // Siblings that already stopped to ask the same question get the same answer.
+                        if j.status == DownloadStatus::AwaitingQuality {
+                            j.preferred_quality = Some(new_q);
+                            j.allow_below_target = true;
+                            j.status = DownloadStatus::Queued;
+                            j.stage = Some("Queued (approved)…".into());
+                            j.error = None;
+                            j.updated_at = ts;
+                            views.push(DownloadJobView::from(&*j));
+                            requeue.push(j.id.clone());
+                        } else if matches!(j.status, DownloadStatus::Queued | DownloadStatus::Paused)
+                            && j.preferred_quality != Some(new_q)
+                        {
+                            j.preferred_quality = Some(new_q);
+                            j.allow_below_target = true;
+                            j.updated_at = ts;
+                            views.push(DownloadJobView::from(&*j));
+                        }
                     }
                 }
                 for id in requeue {
@@ -7241,6 +7481,8 @@ pub(crate) fn organize_vault_root(
         .map(|p| normalize_cmp_path(Path::new(p)))
         .collect();
 
+    normalize_local_vault_entries(root, items);
+
     let mut found_videos = Vec::new();
     collect_vault_videos(root, 0, &mut found_videos);
 
@@ -7271,7 +7513,7 @@ pub(crate) fn organize_vault_root(
             "adopted_{:016x}",
             stable_id_hash(&[fp_str.as_bytes(), parsed.title.as_bytes()])
         );
-        let canonical_key = format!("local:{adopted_id}");
+        let canonical_key = local_vault_key(&parsed.media_kind, parsed.is_film, &parsed.title, parsed.year);
         items.push(DownloadedEntry {
             id: adopted_id,
             media_key: canonical_key.clone(),
@@ -7758,6 +8000,10 @@ seg2.m4s
     #[test]
     fn normalizes_cinemascope_resolutions_and_friendly_codecs() {
         assert_eq!(normalize_video_resolution(Some(1920), Some(804)), Some(1080));
+        assert_eq!(normalize_video_resolution(Some(2582), Some(1080)), Some(1080));
+        assert_eq!(normalize_video_resolution(Some(2560), Some(1080)), Some(1080));
+        assert_eq!(normalize_video_resolution(Some(2560), Some(1072)), Some(1440));
+        assert_eq!(normalize_video_resolution(Some(1918), Some(802)), Some(1080));
         assert_eq!(normalize_video_resolution(Some(1280), Some(534)), Some(720));
         assert_eq!(normalize_video_resolution(Some(3840), Some(1608)), Some(2160));
         assert_eq!(normalize_video_resolution(Some(854), Some(480)), Some(480));
@@ -8339,6 +8585,76 @@ seg2.m4s
         assert!(is_closer_quality_to_target(720, 480, 1080));
         assert!(is_closer_quality_to_target(720, 1080, 720));
         assert!(is_closer_quality_to_target(1080, 2160, 720));
+    }
+
+    #[test]
+    fn finds_episode_markers_in_common_release_names() {
+        let m = |t: &str| find_episode_marker(t, true, true).map(|m| (m.season, m.episode));
+        assert_eq!(m("Silo - S03E07 - Radio [1080p]"), Some((Some(3), 7)));
+        assert_eq!(m("S01 E02 - Witch Hat Atelier [Sub] [1080p]"), Some((Some(1), 2)));
+        assert_eq!(m("show.s1.e12.720p"), Some((Some(1), 12)));
+        assert_eq!(m("Tanya The Evil S02 - 10 [Sub]"), Some((Some(2), 10)));
+        assert_eq!(m("Tanya The Evil S2 - 11"), Some((Some(2), 11)));
+        assert_eq!(m("Fleabag 1x02"), Some((Some(1), 2)));
+        assert_eq!(m("EP09"), Some((None, 9)));
+        assert_eq!(m("Frieren - 12 [Sub]"), Some((None, 12)));
+        assert_eq!(m("Dune Part Two (2024) [1080p]"), None);
+        assert_eq!(m("Blade Runner - 2049"), None);
+        assert_eq!(find_episode_marker("Star Wars Episode 1", false, false), None);
+    }
+
+    #[test]
+    fn rereads_old_adoptions_and_groups_local_shows_under_one_key() {
+        let root = Path::new(r"C:\Vault");
+        let mk = |path: &str, title: &str, kind: &str| DownloadedEntry {
+            id: format!("adopted_{title}"),
+            media_key: format!("local:adopted_{title}"),
+            canonical_key: format!("local:adopted_{title}"),
+            title: title.into(),
+            media_kind: kind.into(),
+            is_film: true,
+            year: None,
+            season: None,
+            episode: None,
+            episode_title: None,
+            audio: None,
+            quality: None,
+            quality_verified: false,
+            requested_quality: None,
+            video_codec: None,
+            container: None,
+            web_ready: true,
+            audio_codec: None,
+            audio_channels: None,
+            provider_id: "local-vault".into(),
+            provider_name: "Local Vault".into(),
+            file_path: path.into(),
+            file_size: 0,
+            subtitle_paths: vec![],
+            poster_path: None,
+            backdrop_path: None,
+            downloaded_at: 0,
+            media_snapshot: serde_json::json!({}),
+        };
+        let mut items = vec![
+            mk(r"C:\Vault\Movies\S01 E02 - Witch Hat Atelier\S01 E02 - Witch Hat Atelier [Sub] [1080p].mkv", "S01 E02 - Witch Hat Atelier", "anime"),
+            mk(r"C:\Vault\Movies\S01 E03 - Witch Hat Atelier\S01 E03 - Witch Hat Atelier [Sub] [1080p].mkv", "S01 E03 - Witch Hat Atelier", "anime"),
+            mk(r"C:\Vault\Movies\Tanya The Evil S02 - 10\Tanya The Evil S02 - 10 [Sub] [1080p].mkv", "Tanya The Evil S02 - 10", "anime"),
+            mk(r"C:\Vault\Movies\Tanya The Evil S2 - 11\Tanya The Evil S2 - 11 [Sub] [1080p].mkv", "Tanya The Evil S2 - 11", "anime"),
+            mk(r"C:\Vault\Movies\What Is Chernobyl (2019)\What Is Chernobyl (2019) [1080p].mkv", "What Is Chernobyl", "movie"),
+        ];
+        assert!(normalize_local_vault_entries(root, &mut items) > 0);
+        assert_eq!(items[0].title, "Witch Hat Atelier");
+        assert_eq!((items[0].season, items[0].episode, items[0].is_film), (Some(1), Some(2), false));
+        assert_eq!(items[0].canonical_key, items[1].canonical_key);
+        assert_eq!(items[0].canonical_key, "local:anime:witch-hat-atelier");
+        assert_eq!(items[2].title, "Tanya The Evil");
+        assert_eq!((items[3].season, items[3].episode), (Some(2), Some(11)));
+        assert_eq!(items[2].canonical_key, items[3].canonical_key);
+        assert!(items[4].is_film);
+        assert_eq!(items[4].episode, None);
+        // Idempotent.
+        assert_eq!(normalize_local_vault_entries(root, &mut items), 0);
     }
 
     #[test]

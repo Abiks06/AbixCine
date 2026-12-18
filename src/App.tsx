@@ -18,7 +18,7 @@ import { closeHoverPreviewNow } from "./lib/hoverPreview";
 import { syncThemeLight } from "./lib/light";
 import { getSettings, useSettings } from "./lib/settings";
 import { applyThemeToDom, resolveTheme } from "./lib/themes";
-import { getLogPath, installErrorLog, isChunkLoadError, logFrontendError, reloadForFreshChunks, reportAppReady } from "./lib/startup";
+import { getLogPath, installErrorLog, isChunkLoadError, logFrontendError, reloadForFreshChunks, reportAppReady, useSafeGraphicsMode } from "./lib/startup";
 import { installTvMode, setTvMode } from "./lib/tvMode";
 import { Auth } from "./pages/Auth";
 import { Home } from "./pages/Home";
@@ -175,6 +175,12 @@ function Shell() {
     void initDownloads();
   }, []);
 
+  // Software rendering can't afford live blur: solid surfaces instead of glass (lumen.css).
+  const safeGpu = useSafeGraphicsMode().active;
+  useEffect(() => {
+    document.documentElement.classList.toggle("safe-gpu", safeGpu);
+  }, [safeGpu]);
+
   // Reduced motion lives on <html>, where it can reach ::view-transition pseudo-elements too.
   useEffect(() => {
     document.documentElement.classList.toggle("reduce-motion", s.reduceMotion);
@@ -212,6 +218,8 @@ function Shell() {
     const want = navType === "POP" ? scrolls.current.get(loc.key) ?? 0 : 0;
     el.scrollTop = want;
     app.current?.toggleAttribute("data-scrolled", want > 24);
+    // Keep the scroll handler's record in step, or the bar's glass never comes back on this page.
+    scrolledRef.current = want > 24;
     if (!want) return;
     // Rows may still be mounting from the cache: keep trying for a moment until the page is tall
     // enough, but hand control back the instant the viewer scrolls for themselves.

@@ -281,6 +281,7 @@ export async function buildLocalStreamCandidate(
     signal?: AbortSignal;
     skipSubtitleProbe?: boolean;
     localWebReady?: boolean;
+    localVideoCodec?: string;
   },
 ): Promise<StreamCandidate> {
   const canProbe = isTauri();
@@ -305,6 +306,7 @@ export async function buildLocalStreamCandidate(
     via: "direct",
     ...(isHls ? {} : { localPath: file.path }),
     ...(opts.localWebReady ? { localWebReady: true } : {}),
+    ...(opts.localVideoCodec ? { localVideoCodec: opts.localVideoCodec } : {}),
     quality: opts.quality ?? qualityOf(file.name),
     ...(opts.audio ? { audio: opts.audio } : {}),
     ...(file.subs !== undefined || subtitles.length ? { subtitles } : {}),

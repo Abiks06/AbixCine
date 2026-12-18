@@ -47,7 +47,8 @@ import { loadShowSpeed, saveShowSpeed, showKeyFor } from "../lib/showSpeed";
 import { SubtitleOverlay } from "./SubtitleOverlay";
 import { SubtitleSheet } from "./SubtitleSheet";
 import { MAX_VOL, SLOW_MS, SPEEDS, TIME_LEFT_KEY, bufferedAhead, candKey, revealIn, readEmbedMessage, volMeter, withStart, type Sheet, type EpisodeNav, type PlayerMedia, type SleepTimer, type VideoFit } from "./player/shared";
-import { EpisodeSheet, ServerSheet, UpNext, CaughtUpCard } from "./player/sheets";
+import { EpisodeSheet, ServerSheet, UpNext, CaughtUpCard, StillWatchingCard, FinaleCard } from "./player/sheets";
+import { autoStreak, autoplayHeld, noteAutoAdvance, noteUserInput } from "../lib/stillWatching";
 import { AudioPanel, CastPanel, FailureCard, OfflineCard, PicturePanel, ShortcutsDialog } from "./player/panels";
 import { Ambilight } from "./player/Ambilight";
 
@@ -91,7 +92,9 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   const video = useRef<HTMLVideoElement>(null);
   // The side sheet's tabs and every segmented picker inside it (subtitle sheet included) glide.
   const sheetInd = useSlidingIndicators<HTMLElement>(".ps-tabs, .seg3");
-  const cinemaGlow = !!useSettings().cinemaGlow;
+  const playerSettings = useSettings();
+  const cinemaGlow = !!playerSettings.cinemaGlow;
+  const autoSkipIntro = !!playerSettings.autoSkipIntro;
   const canvas = useRef<HTMLCanvasElement>(null);
   const hlsRef = useRef<Hls | null>(null);
   /** The HLS stream's first presentation timestamp (s), for aligning side-loaded subtitle segments. */
@@ -659,7 +662,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
           return;
         }
         // "Keep watching" means stay, here as for our own video.
-        if (!upNextDismissedRef.current) onEnded?.();
+        finishEpisodeRef.current();
       }
     };
     window.addEventListener("message", onMsg);
@@ -1030,6 +1033,32 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   const [upNextDismissed, setUpNextDismissed] = useState(false);
   const upNextDismissedRef = useRef(false);
   upNextDismissedRef.current = upNextDismissed;
+  // "Still watching?": after a few unattended autoplays the next one waits for a yes (lib/stillWatching).
+  const [askStill, setAskStill] = useState(0);
+  const finishEpisodeRef = useRef(() => {});
+  finishEpisodeRef.current = () => {
+    // "Keep watching" means stay here: don't auto-advance behind the viewer's back.
+    if (upNextDismissedRef.current) return;
+    if (autoNext && onNext) {
+      if (autoplayHeld()) {
+        setAskStill(autoStreak());
+        return;
+      }
+      noteAutoAdvance();
+    }
+    onEnded?.();
+  };
+  useEffect(() => {
+    const here = () => noteUserInput();
+    window.addEventListener("keydown", here, true);
+    window.addEventListener("pointerdown", here, true);
+    window.addEventListener("wheel", here, { capture: true, passive: true });
+    return () => {
+      window.removeEventListener("keydown", here, true);
+      window.removeEventListener("pointerdown", here, true);
+      window.removeEventListener("wheel", here, { capture: true } as EventListenerOptions);
+    };
+  }, []);
   // "Keep watching" holds for this run to the end. Seek back out of the last stretch and the card
   // (and autoplay at the end) come back, instead of being gone for the rest of the episode.
   const inUpNext = inUpNextWindow(remaining, ended);
@@ -1055,6 +1084,8 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   // With autoplay off the card used to vanish exactly at the end (0.5 s left), when it's needed most.
   const showUpNext = upNextVisible({ hasNext: !!onNext, dismissed: upNextDismissed, remaining, duration: clock.duration, ended });
   const showCaughtUp = !onNext && !upNextDismissed && (ongoing || Boolean(nextAiring)) && (ended || (clock.duration > 120 && remaining <= UP_NEXT_AT && remaining > 0.5));
+  // Closure at the true end of a finished show: say so instead of leaving a black frame.
+  const showFinale = !onNext && !upNextDismissed && !ongoing && !nextAiring && !episodes?.nextAiring && episode != null && (ended || (clock.duration > 120 && remaining <= UP_NEXT_AT && remaining > 0.5));
 
   // Keyboard shortcuts (player/shortcuts.ts), bound once; this render's actions are read through a ref.
   usePlayerShortcuts({
@@ -1255,6 +1286,25 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   };
   const skipActiveRef = useRef(skipActive);
   skipActiveRef.current = skipActive;
+  // Auto-skip: once per intro per stream, so going back to watch it doesn't skip it again.
+  const autoSkippedRef = useRef<string | null>(null);
+  const rewatchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [rewatchIntroAt, setRewatchIntroAt] = useState<number | null>(null);
+  useEffect(() => {
+    if (!autoSkipIntro || !inIntro || isEmbed || !sk?.intro) return;
+    // Keyed on the episode: after "Watch intro", switching server must not skip it again.
+    const id = `${title}|${season ?? ""}:${episode ?? ""}|${sk.intro[0]}`;
+    if (autoSkippedRef.current === id) return;
+    autoSkippedRef.current = id;
+    const introStart = sk.intro[0];
+    skipActiveRef.current();
+    setRewatchIntroAt(introStart);
+    if (rewatchTimerRef.current) clearTimeout(rewatchTimerRef.current);
+    rewatchTimerRef.current = setTimeout(() => setRewatchIntroAt(null), 8000);
+  }, [autoSkipIntro, inIntro, isEmbed, sk?.intro, cur?.url]);
+  useEffect(() => () => {
+    if (rewatchTimerRef.current) clearTimeout(rewatchTimerRef.current);
+  }, []);
   const isPrimAss = Boolean(primTrack && (primTrack.format === "ass" || primTrack.format === "ssa") && primTrack.raw);
   // Subtitles toggled off with C: keep handing the overlay the ASS track it was rendering (marked
   // disabled), so it hides the renderer instead of destroying and later reloading its WASM worker.
@@ -1406,6 +1456,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
                 clearIntentionalPause();
                 setPlaying(true);
                 setEnded(false);
+                setAskStill(0);
                 resumeAudioFx();
               }}
               onPause={() => {
@@ -1454,7 +1505,10 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
                 const off = mediaOffsetRef.current;
                 setDur(Number.isFinite(raw) && raw > 0 ? Math.max(off + raw, knownDurationRef.current) : knownDurationRef.current);
               }}
-              onSeeking={() => setEnded(false)}
+              onSeeking={() => {
+                setEnded(false);
+                setAskStill(0);
+              }}
               onEnded={() => {
                 const v = video.current;
                 if (v) {
@@ -1468,7 +1522,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
                   return;
                 }
                 // "Keep watching" means stay here: don't auto-advance behind the viewer's back.
-                if (!upNextDismissedRef.current) onEnded?.();
+                finishEpisodeRef.current();
               }}
               onError={(e) => {
                 onVideoError(e.currentTarget);
@@ -1705,6 +1759,19 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
         )}
       </div>
 
+      {!isEmbed && rewatchIntroAt != null && !inIntro && !inOutro && (
+        <button
+          className="skip-btn"
+          onClick={(e) => {
+            e.stopPropagation();
+            seekTo(rewatchIntroAt);
+            setRewatchIntroAt(null);
+          }}
+        >
+          <Icon name="rew" size={16} /> Watch intro
+        </button>
+      )}
+
       {!isEmbed && (inIntro || inOutro) && (
         <button
           className="skip-btn"
@@ -1718,12 +1785,43 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
         </button>
       )}
 
-      {showUpNext && (
+      {askStill > 0 && (
+        <StillWatchingCard
+          title={title}
+          count={askStill}
+          still={media?.backdrop}
+          onContinue={() => {
+            noteUserInput();
+            setAskStill(0);
+            goNext();
+          }}
+          onStop={() => {
+            setAskStill(0);
+            leave();
+          }}
+        />
+      )}
+
+      {showFinale && (
+        <FinaleCard
+          title={title}
+          season={season}
+          still={media?.backdrop}
+          onBackToShow={() => {
+            saveNowRef.current();
+            if (onInfo) goInfo();
+            else leave();
+          }}
+          onDismiss={() => setUpNextDismissed(true)}
+        />
+      )}
+
+      {showUpNext && askStill === 0 && (
         <UpNext
           label={episodes?.nextLabel ?? nextLabel ?? "Next episode"}
           still={media?.backdrop}
           seconds={ended || !Number.isFinite(remaining) ? 0 : Math.ceil(remaining)}
-          auto={!!autoNext && sleepTimer?.kind !== "episode"}
+          auto={!!autoNext && sleepTimer?.kind !== "episode" && !autoplayHeld()}
           onPlay={goNext}
           onDismiss={() => setUpNextDismissed(true)}
         />

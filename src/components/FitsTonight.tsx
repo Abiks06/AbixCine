@@ -125,7 +125,7 @@ export function FitsTonight({ pool, loading }: { pool: Media[]; loading?: boolea
         accentWord="tonight"
         right={
           <div className="fit">
-            <span className="fit-now">NOW {clock(now)} · FINISH</span>
+            <span className="fit-now">Now {clock(now)} · finish by</span>
             <div className="seg-pills" role="radiogroup" aria-label="Finish by" ref={finishInd}>
               {opts.map((o, i) => (
                 <button key={o.label} role="radio" aria-checked={i === sel} className={i === sel ? "on" : ""} onClick={() => setSel(i)}>
@@ -138,11 +138,11 @@ export function FitsTonight({ pool, loading }: { pool: Media[]; loading?: boolea
       />
 
       <div className="tt-ruler" aria-hidden>
-        <span>START {clock(now)}</span>
+        <span>Start {clock(now)}</span>
         <span className="tt-rule" />
-        <span>+{Math.round(scaleMax / 2)}M · {midClock}</span>
+        <span>+{Math.round(scaleMax / 2)}m · {midClock}</span>
         <span className="tt-rule" />
-        <span>CUTOFF · {activeOpt.max >= 24 * 60 ? `+4H (${endClock})` : endClock}</span>
+        <span>Cutoff · {activeOpt.max >= 24 * 60 ? `+4h (${endClock})` : endClock}</span>
       </div>
 
       <div className="tt-grid">
@@ -188,7 +188,7 @@ export function FitsTonight({ pool, loading }: { pool: Media[]; loading?: boolea
               <div className="tt-perf" aria-hidden />
 
               <div className="tt-stub">
-                <span className="tt-end-lbl">ENDS</span>
+                <span className="tt-end-lbl">Ends</span>
                 <b className="tt-end-val">{end}</b>
                 <div className="tt-acts">
                   <button

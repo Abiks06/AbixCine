@@ -47,8 +47,7 @@
   padding-bottom: 8px;
   border-bottom: 1px solid var(--line);
   font: 600 11px/1 var(--f-mono);
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
+  letter-spacing: 0.01em;
   color: var(--fg2);
 }
 .dl-pop-head > span { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -193,7 +192,7 @@
   animation: pop 260ms var(--spring-ios) both;
 }
 .dl-modal-head { display: grid; grid-template-columns: 38px minmax(0, 1fr) auto; align-items: center; gap: 12px; }
-.dl-modal-head h2 { margin: 2px 0 0; font: 750 20px/1.1 var(--f-disp); font-stretch: 82%; color: var(--fg); }
+.dl-modal-head h2 { margin: 2px 0 0; font: 750 20px/1.1 var(--f-disp);color: var(--fg); }
 .dl-modal-ic {
   width: 38px;
   height: 38px;
@@ -215,7 +214,7 @@
   font-size: 12px;
 }
 .dl-tree > div { display: flex; align-items: baseline; gap: 10px; }
-.dl-tree code { font: 600 11.5px var(--f-mono); color: var(--tone-ink); min-width: 72px; }
+.dl-tree code { font: 600 11.5px var(--f-code); color: var(--tone-ink); min-width: 72px; }
 .dl-tree span { color: var(--fg3); }
 .dl-default-box {
   display: flex;
@@ -226,8 +225,8 @@
   background: var(--bg);
   border: 1px solid var(--line);
 }
-.dl-default-lbl { font: 600 9.5px var(--f-mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--fg3); }
-.dl-default-box code { font: 500 11.5px var(--f-mono); color: var(--fg); overflow-wrap: anywhere; }
+.dl-default-lbl { font: 600 9.5px var(--f-mono); letter-spacing: 0.01em; color: var(--fg3); }
+.dl-default-box code { font: 500 11.5px var(--f-code); color: var(--fg); overflow-wrap: anywhere; }
 .dl-modal-acts { display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex-wrap: wrap; margin-top: 4px; }
 
 /* ---------- episode & season offline downloads ---------- */
@@ -417,8 +416,7 @@
   gap: 10px;
   flex-wrap: wrap;
   font: 600 11px/1 var(--f-mono);
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
+  letter-spacing: 0.01em;
   color: var(--fg2);
 }
 .dlv-queue-acts {
@@ -551,8 +549,7 @@
 .dlv-ep-season {
   font: 600 10.5px/1 var(--f-mono);
   font-variant-numeric: tabular-nums;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
+  letter-spacing: 0.01em;
   color: var(--fg3);
   padding: 8px 2px 2px;
 }
@@ -561,6 +558,25 @@
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
   gap: 14px;
+}
+.dlv-shelf {
+  grid-column: 1 / -1;
+  margin: 10px 0 -4px;
+  font: 600 11px/1 var(--f-mono);
+  letter-spacing: 0.01em;
+  color: var(--fg3);
+}
+.dlv-shelf:first-child { margin-top: 0; }
+.dlv-ep.up-next {
+  border-color: color-mix(in oklab, var(--tone) 55%, var(--line));
+  background: color-mix(in oklab, var(--tone) 7%, var(--s0));
+}
+.dlv-next-tag {
+  margin-left: 8px;
+  font-style: normal;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: var(--tone);
 }
 .dlv-section.compact .dlv-grid {
   grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
@@ -805,7 +821,7 @@
 .tp-eps-title {
   margin: 0;
   font: 750 22px/1.1 var(--f-disp);
-  font-stretch: 84%;
+
   letter-spacing: -0.02em;
   color: var(--fg);
 }
@@ -921,8 +937,7 @@
 .dl-prefs-sec { display: flex; flex-direction: column; gap: 6px; }
 .dl-prefs-lbl {
   font: 600 10px/1 var(--f-mono);
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
+  letter-spacing: 0.01em;
   color: var(--fg3);
 }
 .dl-prefs-chips { display: flex; gap: 5px; flex-wrap: wrap; }
@@ -1109,8 +1124,7 @@
 }
 .dlv-ov-stat span {
   font: 600 10px/1 var(--f-mono);
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
+  letter-spacing: 0.01em;
   color: var(--fg3);
 }
 .dlv-ov-stat strong {
@@ -1188,8 +1202,7 @@
 }
 .dl-qmodal-policy > span {
   font: 600 10.5px/1 var(--f-mono);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  letter-spacing: 0.01em;
   color: var(--fg2);
 }
 .dl-qmodal-policy-tabs { display: flex; flex-wrap: wrap; gap: 5px; }

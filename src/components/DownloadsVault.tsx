@@ -1,5 +1,5 @@
 import { isTauri } from "@tauri-apps/api/core";
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useBatchDownloads } from "../lib/batchDownload";
 import { encodeKey } from "../lib/catalog";
@@ -45,6 +45,7 @@ import { DownloadPrefsPill } from "./DownloadControl";
 import { openQualityReviewModal } from "./DownloadQualityModal";
 import { Icon } from "./Icon";
 import { SectionHead } from "./SectionHead";
+import { loadVaultSort, saveVaultSort, sortForBinge, VAULT_SHELF_LABEL, vaultShelf, vaultWatchState, type VaultShelf } from "../lib/vaultOrder";
 
 type KindFilter = "all" | "movie" | "tv" | "anime";
 type FormatFilter = "all" | "mp4" | "mkv";
@@ -169,7 +170,7 @@ function DownloadsVaultInner({
   const online = useOnlineStatus();
   const batch = useBatchDownloads();
   const nav = useNavigate();
-  useProgressStore();
+  const progressStore = useProgressStore();
 
   useEffect(() => {
     if (desktop && root) void refreshDownloads({ minIntervalMs: 1500 });
@@ -178,7 +179,11 @@ function DownloadsVaultInner({
   const [query, setQuery] = useState("");
   const [kindFilter, setKindFilter] = useState<KindFilter>("all");
   const [formatFilter, setFormatFilter] = useState<FormatFilter>("all");
-  const [sortBy, setSortBy] = useState<DownloadVaultSort>("recent");
+  const [sortBy, setSortByState] = useState<DownloadVaultSort>(loadVaultSort);
+  const setSortBy = (v: DownloadVaultSort) => {
+    setSortByState(v);
+    saveVaultSort(v);
+  };
   const [tidying, setTidying] = useState(false);
   const [expandedKeys, setExpandedKeys] = useState<Set<string>>(() => new Set());
   const [confirmGroup, setConfirmGroup] = useState<string | null>(null);
@@ -255,8 +260,21 @@ function DownloadsVaultInner({
       }
       return true;
     });
-    return compact ? list : sortDownloadedGroups(list, sortBy);
-  }, [groups, compact, kindFilter, formatFilter, query, sortBy]);
+    // The compact strip and the "Continue watching" order both lead with what you're watching.
+    if (compact || sortBy === "watching") return sortForBinge(list);
+    return sortDownloadedGroups(list, sortBy);
+    // progressStore: re-rank when an episode is watched.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [groups, compact, kindFilter, formatFilter, query, sortBy, progressStore]);
+  // Shelf headings only make sense in binge order with more than one shelf in view.
+  const shelfOf = useMemo(() => {
+    const m = new Map<string, VaultShelf>();
+    if (compact || sortBy !== "watching") return m;
+    for (const g of filtered) m.set(g.canonicalKey, vaultShelf(vaultWatchState(g)));
+    if (new Set(m.values()).size < 2) m.clear();
+    return m;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filtered, compact, sortBy, progressStore]);
 
   if (!desktop) return null;
 
@@ -334,8 +352,8 @@ function DownloadsVaultInner({
         right={
           <div className="dlv-head-acts">
             <span className="shelf-note">
-              {groups.length} {groups.length === 1 ? "TITLE" : "TITLES"} · {items.length}{" "}
-              {items.length === 1 ? "FILE" : "FILES"} · {fmtSize(totalBytes)}
+              {groups.length} {groups.length === 1 ? "title" : "titles"} · {items.length}{" "}
+              {items.length === 1 ? "file" : "files"} · {fmtSize(totalBytes)}
             </span>
             {!compact && <DownloadPrefsPill />}
             {!compact && root && (
@@ -389,8 +407,8 @@ function DownloadsVaultInner({
           <div className="dlv-queue-head">
             <span>
               TRANSFERS · {liveJobs.length}
-              {awaitingCount > 0 ? ` (${awaitingCount} NEEDS CHOICE)` : ""}
-              {failedCount > 0 ? ` (${failedCount} FAILED)` : ""}
+              {awaitingCount > 0 ? ` (${awaitingCount} need a choice)` : ""}
+              {failedCount > 0 ? ` (${failedCount} failed)` : ""}
             </span>
             <div className="dlv-queue-acts">
               {awaitingCount > 0 && (
@@ -749,6 +767,7 @@ function DownloadsVaultInner({
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value as DownloadVaultSort)}
           >
+            <option value="watching">Continue watching</option>
             <option value="recent">Recently saved</option>
             <option value="title">Title A–Z</option>
             <option value="year">Newest release</option>
@@ -779,8 +798,15 @@ function DownloadsVaultInner({
         </div>
       ) : (
       <div className="dlv-grid">
-        {shown.map((g) => {
+        {shown.map((g, gi) => {
           const isExp = expandedKeys.has(g.canonicalKey);
+          const shelf = shelfOf.get(g.canonicalKey);
+          const shelfHead =
+            shelf != null && (gi === 0 || shelfOf.get(shown[gi - 1].canonicalKey) !== shelf) ? (
+              <h3 className="dlv-shelf" key={`shelf-${shelf}`}>
+                {VAULT_SHELF_LABEL[shelf]}
+              </h3>
+            ) : null;
           const isConfirm = confirmGroup === g.canonicalKey;
           const isConfirmClean = confirmCleanGroup === g.canonicalKey;
           const qBadge = qualityBadge(g.bestQuality);
@@ -803,7 +829,9 @@ function DownloadsVaultInner({
             .join(" · ");
 
           return (
-            <article key={g.canonicalKey} className={`dlv-card ${isExp ? "open" : ""}`}>
+            <Fragment key={g.canonicalKey}>
+            {shelfHead}
+            <article className={`dlv-card ${isExp ? "open" : ""}`}>
               <div className="dlv-top">
                 <Link
                   to={`/title/${encodeKey(g.canonicalKey)}`}
@@ -1002,9 +1030,14 @@ function DownloadsVaultInner({
                       return (
                         <div key={e.id}>
                           {needHdr && <div className="dlv-ep-season">Season {sNum}</div>}
-                          <div className={`dlv-ep ${watched ? "seen" : ""} ${resumeSec != null ? "in-prog" : ""}`}>
+                          <div
+                            className={`dlv-ep ${watched ? "seen" : ""} ${resumeSec != null ? "in-prog" : ""} ${playEntry?.id === e.id ? "up-next" : ""}`}
+                          >
                             <div className="dlv-ep-main">
-                              <b>{code}</b>
+                              <b>
+                                {code}
+                                {playEntry?.id === e.id && !watched && <em className="dlv-next-tag">{resumeSec != null ? "Resume" : "Up next"}</em>}
+                              </b>
                               <span>{e.episodeTitle || `Episode ${eNum}`}</span>
                               <small>
                                 {[
@@ -1118,6 +1151,7 @@ function DownloadsVaultInner({
                 </div>
               )}
             </article>
+            </Fragment>
           );
         })}
       </div>

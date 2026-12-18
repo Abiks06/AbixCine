@@ -32,7 +32,6 @@ interface Item {
 }
 
 const MAX_TITLES = 8;
-const CLOSE_MS = 130;
 
 /**
  * Ctrl+K (or /): one box to jump anywhere, search everything, or run an action. The list is on
@@ -41,7 +40,7 @@ const CLOSE_MS = 130;
  * focus returns to wherever it came from.
  */
 export function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void }) {
-  // Stays mounted for a beat after closing so it can animate out, and mounts ZERO store
+  // Opens and closes instantly (a keyboard toggle used many times a day), and mounts ZERO store
   // subscriptions while closed so background download/progress ticks never re-render a hidden modal.
   const [shown, setShown] = useState(open);
   const returnTo = useRef<HTMLElement | null>(null);
@@ -52,11 +51,10 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       setShown(true);
       return;
     }
-    const t = setTimeout(() => setShown(false), CLOSE_MS);
+    setShown(false);
     const back = returnTo.current;
     returnTo.current = null;
     if (back?.isConnected) back.focus({ preventScroll: true });
-    return () => clearTimeout(t);
   }, [open]);
 
   if (!shown) return null;
@@ -162,6 +160,7 @@ function CommandPaletteInner({ open, onClose }: { open: boolean; onClose: () => 
       { id: "sources", group: "Actions", label: "Add a media folder", icon: "folder", run: go("/settings#sources") },
       { id: "subs", group: "Actions", label: "Subtitle style", icon: "subtitles", run: go("/settings#subtitles") },
       { id: "dub", group: "Actions", label: `Default anime audio: switch to ${s.animeAudio === "sub" ? "Dub" : "Sub"}`, icon: "cc", run: () => updateSettings({ animeAudio: s.animeAudio === "sub" ? "dub" : "sub" }) },
+      { id: "autoskip", group: "Actions", label: `Skip intros automatically: turn ${s.autoSkipIntro ? "off" : "on"}`, icon: "next", run: () => updateSettings({ autoSkipIntro: !s.autoSkipIntro }) },
       { id: "autoplay", group: "Actions", label: `Autoplay next episode: turn ${s.autoplayNext ? "off" : "on"}`, icon: "next", run: () => updateSettings({ autoplayNext: !s.autoplayNext }) },
       { id: "motion", group: "Actions", label: `${s.reduceMotion ? "Enable" : "Reduce"} motion`, icon: "spark", run: () => updateSettings({ reduceMotion: !s.reduceMotion }) },
       getAuth().user

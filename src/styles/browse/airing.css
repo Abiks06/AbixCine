@@ -29,7 +29,7 @@
 }
 .hw-hello h2 {
   font: 750 clamp(22px, 2.3vw, 30px)/1.05 var(--f-disp);
-  font-stretch: 82%;
+
   letter-spacing: -0.02em;
   color: var(--fg);
 }
@@ -90,8 +90,7 @@
 }
 .hw-seeds-lbl {
   font: 600 11px var(--f-mono);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  letter-spacing: 0.01em;
   color: var(--fg3);
 }
 .hw-seeds-list {
@@ -143,8 +142,7 @@
   align-items: center;
   gap: 6px;
   font: 600 11px var(--f-mono);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  letter-spacing: 0.01em;
   color: var(--ok);
   flex: none;
 }

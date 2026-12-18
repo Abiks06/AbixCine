@@ -55,6 +55,8 @@ export interface Settings {
   downloadQualityPolicy?: DownloadQualityPolicy;
   autoplayNext: boolean;
   reduceMotion: boolean;
+  /** Jump past an episode's opening song when its timing is known (a "Watch intro" button undoes it). */
+  autoSkipIntro?: boolean;
   /** Default audio for anime. */
   animeAudio: Audio;
   /** Per-title override, so switching one show to dub doesn't change the rest. */
@@ -84,6 +86,7 @@ const SYNCED: (keyof Settings)[] = [
   "downloadFormat",
   "downloadQualityPolicy",
   "autoplayNext",
+  "autoSkipIntro",
   "reduceMotion",
   "animeAudio",
   "audioByTitle",

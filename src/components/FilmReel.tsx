@@ -182,7 +182,7 @@ export function FilmReel({
   items,
   loading,
   variant = "poster",
-  edgeLabel = "SIMULCAST",
+  edgeLabel = "Simulcast",
 }: {
   eyebrow?: string;
   title: string;
@@ -553,7 +553,7 @@ export function FilmReel({
                     title={paused ? "Resume reel motion" : "Pause reel motion"}
                   >
                     <ReelSpool innerRef={spoolRef} />
-                    <span>{paused ? "PAUSED" : "ROLLING"}</span>
+                    <span>{paused ? "Paused" : "Rolling"}</span>
                   </button>
                   <button
                     type="button"

@@ -52,7 +52,7 @@ export function SmartSource({
         <span><Icon name="layers" size={16} /> Servers</span>
         <span className="smart-acts">
           <span className={`auto ${pick ? "ok" : ""}`}>
-            {pick ? `${snap.ready} READY` : snap.busy ? "SCANNING" : snap.waiting ? `${snap.waiting} STANDBY` : "NONE"}
+            {pick ? `${snap.ready} ready` : snap.busy ? "Scanning" : snap.waiting ? `${snap.waiting} standby` : "None"}
           </span>
           {enabled > 0 && (
             <button type="button" className={`smart-refresh ${snap.busy && !pick ? "spinning" : ""}`} onClick={recheck} title="Look again" aria-label="Look for servers again">

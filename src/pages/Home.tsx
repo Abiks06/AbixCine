@@ -256,6 +256,12 @@ export function Home() {
     <div className="page-flush">
       <Hero items={stage} label={heroLabel} loading={staging} />
 
+      {/* Resuming is the most frequent task on Home, so the reel sits right under the hero
+          (HCI: order by frequency); the lens header and discovery rows follow it. */}
+      <div className="shelves pad home-reel">
+        <ActiveReel items={cont} onRemove={handleRemoveReel} />
+      </div>
+
       <HomeWelcome
         lens={lens}
         onLens={setLens}
@@ -278,8 +284,6 @@ export function Home() {
             <Icon name="chevR" />
           </Link>
         )}
-
-        <ActiveReel items={cont} onRemove={handleRemoveReel} />
 
         <AiringStrip lens={lens} />
 

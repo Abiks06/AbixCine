@@ -181,13 +181,13 @@ function DownloadsPopoverBody({ onClose }: { onClose: () => void }) {
               <span>
                 DOWNLOADS{" "}
                 {activeJobs.length > 0
-                  ? `· ${activeJobs.length} ACTIVE`
+                  ? `· ${activeJobs.length} active`
                   : awaitingJobs.length > 0
-                    ? `· ${awaitingJobs.length} CHOICE${awaitingJobs.length === 1 ? "" : "S"}`
+                    ? `· ${awaitingJobs.length} to choose`
                     : pausedJobs.length > 0
-                      ? `· ${pausedJobs.length} PAUSED`
+                      ? `· ${pausedJobs.length} paused`
                       : failedJobs.length > 0
-                        ? `· ${failedJobs.length} FAILED`
+                        ? `· ${failedJobs.length} failed`
                         : ""}
               </span>
               <span className="dlq-links">

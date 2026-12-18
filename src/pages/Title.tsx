@@ -189,6 +189,10 @@ export function Title() {
   }, [desktop, dl.root, key]);
   const saved = useSaved(key, d?.canonicalKey, d?.key);
   const [swap, setSwap] = useState(false);
+  // Episodes already watched before the one you're on fold into a single row, so the list opens
+  // where you are instead of making you scroll past everything you've seen.
+  const [showWatchedRun, setShowWatchedRun] = useState(false);
+  useEffect(() => setShowWatchedRun(false), [key, season]);
   const [trailerOpen, setTrailerOpen] = useState(false);
   const swapTimer = useRef<number>();
   useEffect(() => () => clearTimeout(swapTimer.current), []);
@@ -937,7 +941,55 @@ export function Title() {
                       const lookupEp = (sNum: number | undefined, eNum: number) =>
                         seasonEpMap[epKey(sNum, eNum)] ??
                         (sNum == null ? seasonEpMap[`s1:e${eNum}`] : sNum === 1 ? seasonEpMap[`s0:e${eNum}`] : undefined);
-                      return shown.map((e, i) => {
+                      const curHere = upNext != null && (validProgress?.season ?? season) === season;
+                      let watchedRun = 0;
+                      if (curHere) {
+                        for (const ep of shown) {
+                          if (ep.number >= upNext) break;
+                          const pr = lookupEp(season, ep.number) ?? lookupEp(undefined, ep.courEpisode ?? ep.number);
+                          if (!pr || !(pr.completed || isDone(pr.position, pr.duration))) break;
+                          watchedRun += 1;
+                        }
+                        if (watchedRun < 3) watchedRun = 0;
+                      }
+                      const foldCount = showWatchedRun ? 0 : watchedRun;
+                      const foldRow =
+                        watchedRun > 0 && showWatchedRun ? (
+                          <button
+                            key="fold"
+                            type="button"
+                            className="ep-fold open"
+                            onClick={() => setShowWatchedRun(false)}
+                            aria-label={`Hide ${watchedRun} watched episodes`}
+                          >
+                            <Icon name="check" size={14} />
+                            <span>
+                              <strong>
+                                Episodes {shown[0].number}–{shown[watchedRun - 1].number}
+                              </strong>{" "}
+                              watched
+                            </span>
+                            <em>Hide</em>
+                          </button>
+                        ) : foldCount > 0 ? (
+                          <button
+                            key="fold"
+                            type="button"
+                            className="ep-fold"
+                            onClick={() => setShowWatchedRun(true)}
+                            aria-label={`Show ${foldCount} watched episodes`}
+                          >
+                            <Icon name="check" size={14} />
+                            <span>
+                              <strong>
+                                Episodes {shown[0].number}–{shown[foldCount - 1].number}
+                              </strong>{" "}
+                              watched
+                            </span>
+                            <em>Show</em>
+                          </button>
+                        ) : null;
+                      const rows = shown.slice(foldCount).map((e, i) => {
                       const unaired = isUnairedEpisode(e, { airedCount, airedCountAuthoritative, seriesStatus: d.status });
                       const still = e.still ?? sized(d.backdrop, "w780");
                       const fallback = e.airDate
@@ -1091,6 +1143,7 @@ export function Title() {
                         </div>
                       );
                     });
+                      return foldRow ? [foldRow, ...rows] : rows;
                     })()}
                     {d.nextAiring &&
                       isNextAiringInFuture(d.nextAiring, new Date(nowMs)) &&

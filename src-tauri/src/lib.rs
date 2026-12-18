@@ -771,6 +771,69 @@ fn is_attached_pic_stream(s: &serde_json::Value) -> bool {
         == Some(1)
 }
 
+/// The first H.264 encoder that works on this machine: the GPU's (Intel, NVIDIA, AMD), then
+/// Windows Media Foundation, then software. Checked once with a tiny test encode.
+fn h264_encoder(ffmpeg: &Path) -> &'static str {
+    static PICK: OnceLock<&'static str> = OnceLock::new();
+    PICK.get_or_init(|| {
+        // Hardware first; Media Foundation before AMF (its key-frame control is the dependable
+        // one); then the software encoders, which a given FFmpeg build may or may not include.
+        // Every candidate is tried at once, so the first HEVC play waits for one probe, not six.
+        const ORDER: [&str; 6] = ["h264_qsv", "h264_nvenc", "h264_mf", "h264_amf", "libx264", "libopenh264"];
+        let probes: Vec<_> = ORDER
+            .iter()
+            .map(|&enc| {
+                let ffmpeg = ffmpeg.to_path_buf();
+                std::thread::spawn(move || {
+                    let pix = if enc.starts_with("lib") { "yuv420p" } else { "nv12" };
+                    background_command(&ffmpeg)
+                        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", "color=c=black:s=320x240:d=0.2"])
+                        .args(["-vf", &format!("format={pix}"), "-c:v", enc, "-f", "null", "-"])
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .status()
+                        .is_ok_and(|st| st.success())
+                })
+            })
+            .collect();
+        let ok: Vec<bool> = probes.into_iter().map(|h| h.join().unwrap_or(false)).collect();
+        ORDER
+            .iter()
+            .zip(ok)
+            .find_map(|(&enc, ok)| ok.then_some(enc))
+            // Nothing passed the probe: the build's own default H.264 encoder is the last resort.
+            .unwrap_or("libx264")
+    })
+}
+
+/// FFmpeg arguments that convert the picture to 8-bit H.264 with a key frame every 4 s (one per
+/// HLS segment). 10-bit sources are brought down to 8-bit, which every decoder handles.
+fn h264_encode_args(ffmpeg: &Path) -> Vec<String> {
+    let enc = h264_encoder(ffmpeg);
+    let pix = if enc.starts_with("lib") { "yuv420p" } else { "nv12" };
+    let mut args: Vec<String> = vec!["-vf".into(), format!("format={pix}"), "-c:v".into(), enc.into()];
+    args.extend(
+        ["-b:v", "8M", "-maxrate", "12M", "-bufsize", "16M", "-force_key_frames", "expr:gte(t,n_forced*4)"]
+            .iter()
+            .map(|s| s.to_string()),
+    );
+    // Without these, Quick Sync and NVENC ignore the forced key frames (one 24 s segment).
+    // AMF and the software encoders get a bounded GOP as well, so a segment can always be cut
+    // near 4 s even where forced key frames are only a hint.
+    let extra: &[&str] = match enc {
+        "h264_qsv" => &["-forced_idr", "1"],
+        "h264_nvenc" => &["-forced-idr", "1"],
+        "h264_mf" => &["-hw_encoding", "1"],
+        "h264_amf" => &["-g", "96", "-header_insertion_mode", "idr"],
+        "libx264" => &["-preset", "veryfast", "-g", "96"],
+        "libopenh264" => &["-g", "96"],
+        _ => &[],
+    };
+    args.extend(extra.iter().map(|s| s.to_string()));
+    args
+}
+
 fn primary_video_codec(probe: &serde_json::Value) -> Option<String> {
     let streams = probe
         .get("streams")
@@ -1533,6 +1596,7 @@ fn prepare_local_media_file(
     force_remux: bool,
     start_at_sec: Option<f64>,
     expected_gen: Option<u64>,
+    transcode_hevc: bool,
 ) -> Result<PreparedLocalMedia, String> {
     use std::io::{BufRead, BufReader, Read};
     use std::process::Stdio;
@@ -1557,29 +1621,33 @@ fn prepare_local_media_file(
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|time| time.as_nanos())
         .unwrap_or_default();
-    let hls_dir_name_for = |chosen: Option<u32>| {
+    // A converted (H.264) copy is cached apart from a re-packaged one, so a later launch with
+    // working HEVC decode doesn't keep playing the slower converted copy.
+    let hls_dir_name_for = |chosen: Option<u32>, tx: bool| {
         let key = stable_hash(&[
             canonical.to_string_lossy().as_bytes(),
             &metadata.len().to_le_bytes(),
             &modified.to_le_bytes(),
             b"abixcine-local-hls-v1",
             &chosen.map(|i| i.to_le_bytes()).unwrap_or([0xff; 4]),
+            if tx { b"tx-h264" } else { b"" },
         ]);
         format!("hls-{key:016x}")
     };
-    let cache_path_for = |chosen: Option<u32>| {
+    let cache_path_for = |chosen: Option<u32>, tx: bool| {
         let key = stable_hash(&[
             canonical.to_string_lossy().as_bytes(),
             &metadata.len().to_le_bytes(),
             &modified.to_le_bytes(),
             b"abixcine-local-mp4-aac-v5",
             &chosen.map(|i| i.to_le_bytes()).unwrap_or([0xff; 4]),
+            if tx { b"tx-h264" } else { b"" },
         ]);
         cache_dir.join(format!("{key:016x}.mp4"))
     };
 
     // Instant cache hit BEFORE spawning ffprobe.exe on repeat plays of already-prepared files.
-    let fast_hls_name = hls_dir_name_for(audio_index);
+    let fast_hls_name = hls_dir_name_for(audio_index, transcode_hevc);
     if let Some(hls_url) = gateway::local_hls_url(&fast_hls_name, "playlist.m3u8") {
         let pl = cache_dir.join(&fast_hls_name).join("playlist.m3u8");
         if let Ok(text) = std::fs::read_to_string(&pl) {
@@ -1594,7 +1662,7 @@ fn prepare_local_media_file(
             }
         }
     }
-    let fast_output = cache_path_for(audio_index);
+    let fast_output = cache_path_for(audio_index, transcode_hevc);
     if fast_output.metadata().map(|m| m.len() > 0).unwrap_or(false) {
         return Ok(PreparedLocalMedia {
             url: fast_output.to_string_lossy().into_owned(),
@@ -1616,7 +1684,10 @@ fn prepare_local_media_file(
     let audio_count = audio_stream_count(&probe);
     let chosen_audio = audio_index.filter(|&i| i < audio_count && (i > 0 || audio_count > 1));
     let can_fast_path_default = chosen_audio.is_none() || chosen_audio == Some(0);
-    if !force_remux && can_fast_path_default && !media_needs_audio_conversion(&canonical, &probe) {
+    // The WebView can't decode HEVC here (no hardware decoder, or safe graphics mode with the GPU
+    // off): it plays the sound over a black picture. Convert the picture to H.264 instead.
+    let transcode = transcode_hevc && matches!(primary_video_codec(&probe).as_deref(), Some("hevc" | "h265"));
+    if !transcode && !force_remux && can_fast_path_default && !media_needs_audio_conversion(&canonical, &probe) {
         return Ok(PreparedLocalMedia {
             url: canonical.to_string_lossy().into_owned(),
             is_hls: false,
@@ -1626,7 +1697,7 @@ fn prepare_local_media_file(
     }
     let ffmpeg = ffmpeg?;
 
-    let hls_name = hls_dir_name_for(chosen_audio);
+    let hls_name = hls_dir_name_for(chosen_audio, transcode);
     let hls_dir = cache_dir.join(&hls_name);
     if let Some(hls_url) = gateway::local_hls_url(&hls_name, "playlist.m3u8") {
         let pl = hls_dir.join("playlist.m3u8");
@@ -1643,7 +1714,7 @@ fn prepare_local_media_file(
         }
     }
 
-    let output = cache_path_for(chosen_audio);
+    let output = cache_path_for(chosen_audio, transcode);
     if output.metadata().map(|m| m.len() > 0).unwrap_or(false) {
         return Ok(PreparedLocalMedia {
             url: output.to_string_lossy().into_owned(),
@@ -1671,7 +1742,7 @@ fn prepare_local_media_file(
     // while FFmpeg finishes the rest of the file in the background with ZERO +faststart rewrite.
     // For deep resumes (>30 s) that require audio transcoding, seek directly with `-ss` into an
     // uncached session folder so playback starts immediately without transcoding from 0:00.
-    let seek_offset_sec = if !copy_audio {
+    let seek_offset_sec = if !copy_audio || transcode {
         start_at_sec
             .filter(|s| s.is_finite() && *s > 30.0 && duration_sec.is_none_or(|d| *s < d - 10.0))
             .map(|s| (s - 4.0).max(0.0))
@@ -1721,9 +1792,14 @@ fn prepare_local_media_file(
                 Some(i) => format!("0:a:{i}"),
                 None => "0:a?".to_string(),
             })
-            .args(["-c:v", "copy"]);
-        if use_fmp4 && is_hevc {
-            command.args(["-tag:v", "hvc1"]);
+            ;
+        if transcode {
+            command.args(h264_encode_args(&ffmpeg));
+        } else {
+            command.args(["-c:v", "copy"]);
+            if use_fmp4 && is_hevc {
+                command.args(["-tag:v", "hvc1"]);
+            }
         }
         if copy_audio {
             command.args(["-c:a", "copy", "-map_metadata", "0", "-sn", "-dn"]);
@@ -1952,10 +2028,14 @@ fn prepare_local_media_file(
             Some(i) => format!("0:a:{i}"),
             None => "0:a?".to_string(),
         });
-    if copy_audio {
-        command.args(["-c:v", "copy", "-c:a", "copy", "-map_metadata", "0", "-sn", "-dn"]);
+    if transcode {
+        command.args(h264_encode_args(&ffmpeg));
     } else {
         command.args(["-c:v", "copy"]);
+    }
+    if copy_audio {
+        command.args(["-c:a", "copy", "-map_metadata", "0", "-sn", "-dn"]);
+    } else {
         if let Some(af) = audio_downmix_filter(target_channels) {
             command.args(["-af", af]);
         }
@@ -2139,6 +2219,7 @@ async fn prepare_local_media(
     audio_index: Option<u32>,
     force_remux: Option<bool>,
     start_at: Option<f64>,
+    transcode_hevc: Option<bool>,
 ) -> Result<PreparedLocalMedia, String> {
     let raw_path = path.clone();
     let path = PathBuf::from(path);
@@ -2176,6 +2257,7 @@ async fn prepare_local_media(
             force_remux.unwrap_or(false),
             start_at,
             Some(my_gen),
+            transcode_hevc.unwrap_or(false),
         )
     })
     .await

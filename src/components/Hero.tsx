@@ -151,9 +151,6 @@ export function Hero({ items, label, onActive, loading = true }: { items: Media[
                     title={`${pad2(j + 1)} · ${p.title}`}
                     aria-label={`Show ${p.title}`}
                   >
-                    <span className="hs-thumb" aria-hidden><Art media={p} variant="backdrop" size="xs" eager /></span>
-                    <span className="hs-num">{pad2(j + 1)}</span>
-                    <span className="hs-title">{p.title}</span>
                     {j === cur && !still && (
                       <i
                         key={cur}

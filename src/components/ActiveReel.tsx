@@ -23,9 +23,9 @@ function fmtWhere(p: ProgressEntry) {
     ep,
     left,
     line: [
-      p.upNext ? `UP NEXT${ep ? ` ${ep}` : ""}` : ep,
+      p.upNext ? `Up next${ep ? ` ${ep}` : ""}` : ep,
       p.audio ? (p.audio === "dub" ? "DUB" : "SUB") : null,
-      p.upNext ? null : `${left}M LEFT`,
+      p.upNext ? null : `${left}m left`,
     ]
       .filter(Boolean)
       .join(" · "),
@@ -53,7 +53,7 @@ export function ActiveReel({ items, onRemove }: { items: ProgressEntry[]; onRemo
     for (const p of caughtUpRaw) {
       const st = getTrackingState(p.media, p, airingMap[p.media.key], nowMs);
       if (st.kind === "new-episode" && st.nextPlay) {
-        prom.push({ entry: p, nextPlay: st.nextPlay, badge: st.badge ?? "NEW EP" });
+        prom.push({ entry: p, nextPlay: st.nextPlay, badge: st.badge ?? "New episode" });
       } else {
         wait.push({ entry: p, badge: st.badge ?? "Caught up", detail: st.detail });
       }
@@ -99,9 +99,9 @@ export function ActiveReel({ items, onRemove }: { items: ProgressEntry[]; onRemo
         right={
           <div className="reel-head-right">
             {waitingCaughtUp.length > 0 && (
-              <span className="shelf-note caught-up-note">{waitingCaughtUp.length} CAUGHT UP</span>
+              <span className="shelf-note caught-up-note">{waitingCaughtUp.length} caught up</span>
             )}
-            {mergedItems.length > 0 && <span className="shelf-note">{mergedItems.length} ACTIVE</span>}
+            {mergedItems.length > 0 && <span className="shelf-note">{mergedItems.length} in progress</span>}
             {mergedItems.length > 7 && (
               <button type="button" className="chip" onClick={() => setShowAll((v) => !v)}>
                 {showAll ? "Show fewer" : `Show all ${mergedItems.length}`}
@@ -128,7 +128,7 @@ export function ActiveReel({ items, onRemove }: { items: ProgressEntry[]; onRemo
             <Art media={lead.media} variant="backdrop" hd eager />
             <span className="gate-brackets" aria-hidden><i /></span>
             <span className={`reel-code ${leadObj.isNewEp ? "new-ep" : ""}`}>
-              {leadObj.isNewEp ? (leadObj.newBadge ?? "NEW EPISODE") : "ACTIVE REEL"}
+              {leadObj.isNewEp ? (leadObj.newBadge ?? "New episode") : "Continue watching"}
             </span>
             {!lead.upNext && !leadObj.isNewEp && lead.duration > 0 && (
               <div className="reel-prog"><i style={{ transform: `scaleX(${leadPct})` }} /></div>
@@ -185,7 +185,7 @@ export function ActiveReel({ items, onRemove }: { items: ProgressEntry[]; onRemo
               const pct = isNewEp || p.upNext || !(p.duration > 0) ? null : Math.min(1, Math.max(0.03, p.position / p.duration));
               const airInfo = airingMap[p.media.key]?.nextAiring ?? p.media.nextAiring;
               const subLine = isNewEp
-                ? (newBadge ?? `NEW ${fmtEpCode(sNum, eNum)}`)
+                ? (newBadge ?? `New ${fmtEpCode(sNum, eNum)}`)
                 : [meta.line, airInfo ? `Next ${fmtEpCode(airInfo.season ?? p.season, airInfo.episode)}` : null].filter(Boolean).join(" · ");
               return (
                 <div

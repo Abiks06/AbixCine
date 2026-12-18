@@ -18,6 +18,7 @@ import { initStreamGateway, isUrlTokenExpired, localFileUrl, native, playbackUrl
 import type { SourceSession } from "../../sources/session";
 import { type UnifiedSubTrack } from "../SubtitleSheet";
 import { candKey, type TrackCueCache } from "./shared";
+import { canDecodeHevc, isHevcCodec } from "../../lib/hevcSupport";
 import type * as React from "react";
 
 export interface StreamEngineContext {
@@ -1023,8 +1024,10 @@ export function useStreamEngine(ctx: StreamEngineContext) {
         const audioIndex = localAudioRef.current;
         const forceRemux = forceLocalRemuxRef.current;
         forceLocalRemuxRef.current = false;
+        // HEVC this WebView can't decode goes straight to a converted (H.264) stream.
+        const hevcBlocked = isHevcCodec(target.localVideoCodec) && !canDecodeHevc();
         const shouldFastPath = Boolean(
-          !forceRemux && target.localWebReady && audioIndex == null && !localRemuxAttemptedRef.current,
+          !forceRemux && target.localWebReady && audioIndex == null && !localRemuxAttemptedRef.current && !hevcBlocked,
         );
 
         const loadLocalAudioTracks = () => {
@@ -1087,6 +1090,9 @@ export function useStreamEngine(ctx: StreamEngineContext) {
             ...(audioIndex != null ? { audioIndex } : {}),
             ...(forceRemux ? { forceRemux: true } : {}),
             ...(startAtSec != null ? { startAt: startAtSec } : {}),
+            // Rust only converts when the file really is HEVC. A file known to be another codec
+            // skips the flag, so its cached copy is found before ffprobe runs on a replay.
+            ...(!canDecodeHevc() && (!target.localVideoCodec || isHevcCodec(target.localVideoCodec)) ? { transcodeHevc: true } : {}),
           })
             .then((raw) => {
               prepareActive = false;

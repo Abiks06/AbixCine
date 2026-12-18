@@ -1,6 +1,4 @@
 import "@fontsource-variable/geist";
-import "@fontsource-variable/bricolage-grotesque/standard.css";
-import "@fontsource/instrument-serif/400.css";
 import "@fontsource/instrument-serif/400-italic.css";
 import "@fontsource-variable/jetbrains-mono";
 import React from "react";
@@ -12,6 +10,7 @@ import "./styles/player.css";
 import "./styles/archival.css";
 import "./styles/trailer.css";
 import "./styles/sources.css";
+import "./styles/lumen.css";
 import { installPointerLight } from "./lib/pointerLight";
 import { installGamepad } from "./lib/gamepad";
 import { kick as retryScrobbles } from "./lib/scrobble";
