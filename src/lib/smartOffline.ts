@@ -2,7 +2,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useSyncExternalStore } from "react";
 import { queueEpisodeDownload, selectMissingEpisodes } from "./batchDownload";
 import { getDetail, getSeasonEpisodes } from "./catalog";
-import { getDownloadedEntries, getDownloadJobs, removeDownloadedItem, downloadsReady, type DownloadedEntry, type DownloadJob } from "./downloads";
+import { getDownloadedEntries, getDownloadJobs, removeDownloadedItem, resumeDownload, downloadsReady, type DownloadedEntry, type DownloadJob } from "./downloads";
 import { resolveNextEpisode } from "./normalizer";
 import { getEntry, getEpisodeProgress, isDone, subscribeProgress, type ProgressEntry } from "./progress";
 import { audioFor, getDownloadQuality, getSettings, normalizeDownloadFormat, normalizeDownloadQualityPolicy, type Audio } from "./settings";
@@ -239,6 +239,41 @@ export function episodesThatFit(freeBytes: number | null, showItems: DownloadedE
   return Math.max(0, Math.min(wanted, Math.floor((freeBytes - DISK_RESERVE_BYTES) / per)));
 }
 
+/** The rule's own episode jobs (by either key), whatever their state. */
+function isShowJob(rule: Pick<SmartOfflineRule, "canonicalKey" | "mediaKey">, j: DownloadJob): boolean {
+  return (
+    !j.isFilm &&
+    j.episode != null &&
+    (j.canonicalKey === rule.canonicalKey || j.mediaKey === rule.canonicalKey || j.mediaKey === rule.mediaKey)
+  );
+}
+
+/** The engine pauses every unfinished job when the app starts; the user's own pauses read just "Paused". */
+export const RESTART_PAUSE_STAGE = "Paused (app restarted)";
+
+/**
+ * Jobs this rule queued, still inside the window, that are paused only because the app restarted.
+ * Nobody else resumes them, and while paused they count as live, so they would sit there forever.
+ */
+export function jobsToResume(rule: Pick<SmartOfflineRule, "canonicalKey" | "mediaKey" | "auto">, jobs: DownloadJob[], window: EpisodeRef[]): DownloadJob[] {
+  const inWindow = new Set(window.map((w) => episodeId(w.s, w.e)));
+  return jobs.filter((j) => {
+    if (!isShowJob(rule, j) || j.status !== "paused" || !j.stage?.startsWith(RESTART_PAUSE_STAGE)) return false;
+    const id = episodeId(j.season, j.episode!);
+    return inWindow.has(id) && rule.auto[id] != null;
+  });
+}
+
+/**
+ * An episode this rule queued less than AUTO_KEY_STALE_MS ago is still being looked for, or its
+ * attempt failed or was cancelled: don't queue it again until the mark goes stale (one retry per
+ * 6h instead of a new attempt, and a "no server found" toast, on every run).
+ */
+export function queuedRecently(rule: Pick<SmartOfflineRule, "auto">, id: string, now = Date.now()): boolean {
+  const at = rule.auto[id];
+  return at != null && now - at < AUTO_KEY_STALE_MS;
+}
+
 // ---------- running ----------
 
 function watchedAtFor(rule: SmartOfflineRule) {
@@ -251,13 +286,7 @@ function watchedAtFor(rule: SmartOfflineRule) {
 
 function hasLiveJob(rule: SmartOfflineRule, id: string, jobs: DownloadJob[]): boolean {
   return jobs.some(
-    (j) =>
-      !j.isFilm &&
-      j.episode != null &&
-      (j.canonicalKey === rule.canonicalKey || j.mediaKey === rule.canonicalKey || j.mediaKey === rule.mediaKey) &&
-      episodeId(j.season, j.episode) === id &&
-      j.status !== "cancelled" &&
-      j.status !== "failed",
+    (j) => isShowJob(rule, j) && episodeId(j.season, j.episode!) === id && j.status !== "cancelled" && j.status !== "failed",
   );
 }
 
@@ -305,6 +334,9 @@ export async function runSmartOffline(canonicalKey: string): Promise<void> {
       return auto;
     });
 
+    // Pick up its own downloads the last app restart paused.
+    for (const j of jobsToResume(rules[canonicalKey] ?? rule, jobs, window)) await resumeDownload(j.id);
+
     // Queue what's missing from the window, as far as the disk allows. Without a downloads
     // folder, queueing would open the folder dialog from the background: the pill asks instead.
     const s = getSettings();
@@ -322,7 +354,9 @@ export async function runSmartOffline(canonicalKey: string): Promise<void> {
     const missing: { season: number; ep: Awaited<ReturnType<typeof getSeasonEpisodes>>[number] }[] = [];
     for (const [season, numbers] of bySeason) {
       const eps = (await getSeasonEpisodes(detail, season)).filter((ep) => numbers.includes(ep.number));
-      for (const ep of selectMissingEpisodes(eps, { canonicalKey, season, audio, items, jobs })) missing.push({ season, ep });
+      for (const ep of selectMissingEpisodes(eps, { canonicalKey, season, audio, items, jobs })) {
+        if (!queuedRecently(rules[canonicalKey] ?? rule, episodeId(season, ep.number))) missing.push({ season, ep });
+      }
     }
     const fit = episodesThatFit(missing.length ? await freeBytes() : null, showEntries(rule, items), missing.length);
     for (const { season, ep } of missing.slice(0, fit)) {

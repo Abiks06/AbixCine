@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { DownloadedEntry } from "./downloads";
+import type { DownloadedEntry, DownloadJob } from "./downloads";
 import type { MediaDetail } from "./types";
-import { episodeId, episodesThatFit, planCleanup, planWindow, windowStart, DISK_RESERVE_BYTES } from "./smartOffline";
+import { episodeId, episodesThatFit, jobsToResume, planCleanup, planWindow, queuedRecently, windowStart, DISK_RESERVE_BYTES, RESTART_PAUSE_STAGE } from "./smartOffline";
 
 const now = new Date("2026-06-01T12:00:00Z");
 const DAY = 24 * 3600_000;
@@ -134,5 +134,36 @@ describe("episodesThatFit", () => {
 
   it("queues nothing below the reserve", () => {
     expect(episodesThatFit(DISK_RESERVE_BYTES - GB, [], 3)).toBe(0);
+  });
+});
+
+describe("jobsToResume", () => {
+  const rule = { canonicalKey: "tmdb:tv:1", mediaKey: "tmdb:tv:1", auto: { "1:2": 1, "1:3": 1, "1:9": 1 } };
+  const job = (e: number, over: Partial<DownloadJob> = {}) =>
+    ({ id: `j${e}`, canonicalKey: "tmdb:tv:1", mediaKey: "tmdb:tv:1", isFilm: false, season: 1, episode: e, status: "paused", stage: RESTART_PAUSE_STAGE, ...over }) as DownloadJob;
+  const window = [{ s: 1, e: 2 }, { s: 1, e: 3 }];
+
+  it("resumes its own restart-paused jobs inside the window", () => {
+    expect(jobsToResume(rule, [job(2), job(3)], window).map((j) => j.id)).toEqual(["j2", "j3"]);
+  });
+
+  it("leaves the user's own pauses, manual jobs, other shows and jobs outside the window", () => {
+    const jobs = [
+      job(2, { stage: "Paused" }),
+      job(3, { canonicalKey: "other", mediaKey: "other" }),
+      job(9),
+      job(3, { id: "running", status: "downloading", stage: "Downloading segments (1/9)" }),
+    ];
+    expect(jobsToResume(rule, jobs, window)).toEqual([]);
+    expect(jobsToResume({ ...rule, auto: {} }, [job(2)], window)).toEqual([]);
+  });
+});
+
+describe("queuedRecently", () => {
+  const now = 10 * DAY;
+  it("holds an episode queued within six hours, then lets it retry", () => {
+    expect(queuedRecently({ auto: { "1:1": now - 3600_000 } }, "1:1", now)).toBe(true);
+    expect(queuedRecently({ auto: { "1:1": now - 7 * 3600_000 } }, "1:1", now)).toBe(false);
+    expect(queuedRecently({ auto: {} }, "1:1", now)).toBe(false);
   });
 });
