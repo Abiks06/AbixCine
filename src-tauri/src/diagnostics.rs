@@ -258,6 +258,33 @@ pub fn reset_safe_mode() {
     log("safe graphics mode turned off for the next launch");
 }
 
+/// Use safe graphics mode from the next launch on.
+#[tauri::command]
+pub fn enable_safe_mode() -> Result<(), String> {
+    let d = dir().ok_or("no app data folder")?;
+    std::fs::write(d.join(SAFE_NAME), b"turned on in Settings\n").map_err(|e| e.to_string())?;
+    log("safe graphics mode turned on for the next launch");
+    Ok(())
+}
+
+/// Show startup.log in its folder.
+#[tauri::command]
+pub fn reveal_log() -> Result<(), String> {
+    let path = log_path().ok_or("no log yet")?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // Explorer parses `/select,"path"` itself, so it must not be quoted again as one argument.
+        std::process::Command::new("explorer.exe")
+            .raw_arg(format!("/select,\"{}\"", path.display()))
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(windows))]
+    let _ = path;
+    Ok(())
+}
+
 /// Renderer-side errors worth keeping (uncaught errors before/after first render).
 #[tauri::command]
 pub fn log_frontend_error(message: String) {

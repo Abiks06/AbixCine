@@ -3,43 +3,12 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useLocation } from "react-router-dom";
 import { useSlidingIndicators } from "../lib/useSlidingIndicator";
-import { AudioToggle } from "../components/AudioToggle";
 import { Avatar } from "../components/Avatar";
 import { TrackersPanel } from "../components/TrackersPanel";
 import { Icon } from "../components/Icon";
-import { SubtitleOverlay } from "../components/SubtitleOverlay";
 import { errorMessage, getApiBase, leaveGuest, signOut, updateProfile, useAuth } from "../lib/account";
 import { loadDebridConfig, saveDebridConfig, type DebridProvider } from "../lib/debrid";
-import {
-  clearDownloadsConfig,
-  configureDownloadsRoot,
-  migrateDownloadsFolder,
-  normalizePathKey,
-  openDownloadsFolder,
-  useDownloads,
-} from "../lib/downloads";
-import { getDownloadQuality, normalizeDownloadFormat, normalizeDownloadQualityPolicy, updateSettings, useSettings } from "../lib/settings";
-import { resolveTheme, THEMES } from "../lib/themes";
-import { clearSubtitleSearchCache } from "../lib/subtitleProviders";
-import {
-  COMMON_SUB_LANGS,
-  DEFAULT_SUB_PREF,
-  SUB_PREF_EVENT,
-  langLabel,
-  loadSubPref,
-  normalizeSubPref,
-  saveSubPref,
-  type CueSize,
-  type SubAssMode,
-  type SubBg,
-  type SubEdge,
-  type SubFont,
-  type SubHIFilter,
-  type SubMode,
-  type SubPref,
-  type SubSignLayout,
-  type SubtitleCue,
-} from "../lib/subtitles";
+import { updateSettings, useSettings } from "../lib/settings";
 import { isCircuitOpen } from "../sources/health";
 import { scanLibrary } from "../sources/local";
 import { httpFetch } from "../sources/native";
@@ -52,6 +21,11 @@ import {
   validatePluginManifest,
   type ProviderPluginManifest,
 } from "../sources/pluginRunner";
+import { AppearanceSettings } from "./settings/AppearanceSettings";
+import { DiagnosticsSettings } from "./settings/DiagnosticsSettings";
+import { OfflineSettings } from "./settings/OfflineSettings";
+import { PlaybackSettings } from "./settings/PlaybackSettings";
+import { SubtitleSettings } from "./settings/SubtitleSettings";
 import { PROVIDERS } from "../sources/registry";
 import { ServerTable } from "../components/ServerTable";
 import { invalidateSessions } from "../sources/session";
@@ -73,73 +47,29 @@ import {
 } from "../sources/stremio";
 import { appVersion, checkForUpdates, installUpdate, useUpdate } from "../lib/updater";
 
-const SUB_COLOR_SWATCHES = [
-  { hex: "#ffffff", label: "White" },
-  { hex: "#ffe88a", label: "Warm Gold" },
-  { hex: "#98f5ff", label: "Cyan" },
-  { hex: "#b8ff9e", label: "Mint" },
-  { hex: "#e8eefc", label: "Ice Blue" },
-] as const;
-
-const PREVIEW_PRIMARY_CUES: SubtitleCue[] = [
+/** Two tiers: what viewers change, then the plumbing. The page follows the same order. */
+const GROUPS = [
   {
-    id: "preview-primary",
-    start: 0,
-    end: 10,
-    text: "We'll stay awake until the city lights fade.",
-    spans: [
-      { text: "We'll stay awake until " },
-      { text: "the city lights", italic: true },
-      { text: " fade." },
+    label: "Preferences",
+    sections: [
+      { id: "account", label: "Account", icon: "user" },
+      { id: "appearance", label: "Appearance", icon: "palette" },
+      { id: "playback", label: "Playback", icon: "play" },
+      { id: "subtitles", label: "Subtitles", icon: "subtitles" },
+      { id: "offline", label: "Downloads & offline", icon: "download" },
+      { id: "trackers", label: "Trackers", icon: "check" },
     ],
-    align: 2,
-  },
-];
-
-const PREVIEW_SIGN_CUES: SubtitleCue[] = [
-  {
-    id: "preview-sign-1",
-    start: 0,
-    end: 10,
-    text: "Bountiful Harvest Tavern",
-    spans: [{ text: "Bountiful Harvest Tavern" }],
-    align: 8,
-    kind: "sign",
-    pos: { xPct: 24, yPct: 34 },
   },
   {
-    id: "preview-sign-2",
-    start: 0,
-    end: 10,
-    text: "Special: Miso Ramen ¥850",
-    spans: [{ text: "Special: Miso Ramen ¥850" }],
-    align: 8,
-    kind: "sign",
-    pos: { xPct: 74, yPct: 38 },
+    label: "Advanced",
+    sections: [
+      { id: "sources", label: "Servers & media", icon: "layers" },
+      { id: "extensions", label: "Addons & plugins", icon: "puzzle" },
+      { id: "catalog", label: "Catalog", icon: "film" },
+      { id: "diagnostics", label: "Diagnostics", icon: "sliders" },
+      { id: "about", label: "About", icon: "info" },
+    ],
   },
-];
-
-const PREVIEW_SECONDARY_CUES: SubtitleCue[] = [
-  {
-    id: "preview-secondary",
-    start: 0,
-    end: 10,
-    text: "街の灯りが消えるまで、起きていよう。",
-    spans: [{ text: "街の灯りが消えるまで、起きていよう。" }],
-    align: 2,
-  },
-];
-
-const SECTIONS = [
-  { id: "account", label: "Account", icon: "user" },
-  { id: "appearance", label: "Appearance", icon: "palette" },
-  { id: "sources", label: "Servers", icon: "layers" },
-  { id: "extensions", label: "Addons & plugins", icon: "puzzle" },
-  { id: "playback", label: "Playback", icon: "play" },
-  { id: "subtitles", label: "Subtitles", icon: "subtitles" },
-  { id: "trackers", label: "Trackers", icon: "check" },
-  { id: "catalog", label: "Catalog", icon: "film" },
-  { id: "about", label: "About", icon: "info" },
 ] as const;
 
 export function Settings() {
@@ -179,10 +109,6 @@ export function Settings() {
   const [tmdb, setTmdb] = useState(s.tmdbKey);
   const [jf, setJf] = useState(s.jellyfin);
   const [scan, setScan] = useState<string | null>(null);
-  const dl = useDownloads();
-  const [dlNote, setDlNote] = useState<string | null>(null);
-  const [pendingDlFolder, setPendingDlFolder] = useState<string | null>(null);
-  const [dlMigrating, setDlMigrating] = useState(false);
   const [jfTest, setJfTest] = useState<string | null>(null);
   const [name, setName] = useState(user?.name ?? "");
   const [profileMsg, setProfileMsg] = useState<string | null>(null);
@@ -196,11 +122,6 @@ export function Settings() {
     const t = window.setInterval(() => setHealthTick((n) => n + 1), 15_000);
     return () => window.clearInterval(t);
   }, [hasOpenCircuit]);
-  const [subPref, setSubPref] = useState<SubPref>(() =>
-    normalizeSubPref({ ...loadSubPref(), ...(s.subtitlePref ?? {}) }),
-  );
-  const [previewDual, setPreviewDual] = useState(false);
-  const [previewSigns, setPreviewSigns] = useState(true);
   const upd = useUpdate();
   const [version, setVersion] = useState("");
   const mountedRef = useRef(true);
@@ -229,9 +150,6 @@ export function Settings() {
   const [pluginBusy, setPluginBusy] = useState(false);
   const [pluginMsg, setPluginMsg] = useState("");
 
-  const [subdlKey, setSubdlKey] = useState(s.subdlApiKey ?? "");
-  const [subdlMsg, setSubdlMsg] = useState("");
-
   useEffect(() => {
     mountedRef.current = true;
     void appVersion().then((v) => mountedRef.current && setVersion(v));
@@ -240,30 +158,13 @@ export function Settings() {
         .then((ok) => mountedRef.current && setTorrentSupported(Boolean(ok)))
         .catch(() => mountedRef.current && setTorrentSupported(false));
     }
-    const syncSub = () => setSubPref(loadSubPref());
-    const onStorage = (e: StorageEvent) => {
-      if (!e.key || e.key === "abx.subs.v1") syncSub();
-    };
-    window.addEventListener(SUB_PREF_EVENT, syncSub);
-    window.addEventListener("storage", onStorage);
     return () => {
       mountedRef.current = false;
       jfCtlRef.current?.abort();
       stremioCtlRef.current?.abort();
       pluginCtlRef.current?.abort();
-      window.removeEventListener(SUB_PREF_EVENT, syncSub);
-      window.removeEventListener("storage", onStorage);
     };
   }, []);
-  useEffect(() => {
-    if (s.subtitlePref) {
-      setSubPref((prev) => normalizeSubPref({ ...prev, ...s.subtitlePref }));
-    }
-  }, [s.subtitlePref]);
-  useEffect(() => {
-    setSubdlKey(s.subdlApiKey ?? "");
-  }, [s.subdlApiKey]);
-
   const refreshStremioState = () => {
     const cfg = getStremioConfig();
     setStremioAddons(cfg.addons);
@@ -503,31 +404,6 @@ export function Settings() {
     setPluginMsg(`Removed ${plugin.name}`);
   };
 
-  const handleSaveSubdlKey = (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = subdlKey.trim();
-    updateSettings({ subdlApiKey: trimmed || undefined });
-    clearSubtitleSearchCache();
-    setSubdlMsg(trimmed ? "SubDL API key saved locally." : "SubDL API key cleared.");
-  };
-
-  const patchSubPref = (patch: Partial<SubPref>) => {
-    const next = saveSubPref({
-      ...subPref,
-      ...patch,
-      ...(patch.mode !== undefined
-        ? { on: patch.mode === "on" ? true : patch.mode === "off" ? false : undefined }
-        : {}),
-    });
-    setSubPref(next);
-    updateSettings({ subtitlePref: next });
-  };
-  const resetSubPref = () => {
-    const next = saveSubPref(DEFAULT_SUB_PREF);
-    setSubPref(next);
-    updateSettings({ subtitlePref: next });
-  };
-
   useEffect(() => {
     const id = loc.hash.replace(/^#/, "");
     if (!id) return;
@@ -559,66 +435,6 @@ export function Settings() {
       if (mountedRef.current) setScan(`${files.length} video files indexed`);
     } catch (e: unknown) {
       if (mountedRef.current) setScan(`Scan failed: ${e instanceof Error ? e.message : String(e)}`);
-    }
-  };
-  const selectDownloadsTarget = async (dir: string) => {
-    setDlNote(null);
-    const trimmed = dir.trim();
-    if (!trimmed) return;
-    if (!s.downloadsPath) {
-      const root = await configureDownloadsRoot(trimmed);
-      if (mountedRef.current && root) setDlNote("Downloads vault ready");
-      return;
-    }
-    if (normalizePathKey(trimmed) === normalizePathKey(s.downloadsPath)) {
-      setPendingDlFolder(null);
-      setDlNote("Already using this folder");
-      return;
-    }
-    setPendingDlFolder(trimmed);
-  };
-
-  const applyPendingDownloadFolder = async (moveFiles: boolean) => {
-    if (!pendingDlFolder || dlMigrating) return;
-    setDlMigrating(true);
-    setDlNote(moveFiles ? "Moving downloaded files to new folder…" : "Switching Downloads folder…");
-    try {
-      const res = await migrateDownloadsFolder(pendingDlFolder, moveFiles);
-      if (!mountedRef.current) return;
-      setPendingDlFolder(null);
-      if (res.root) {
-        if (moveFiles) {
-          setDlNote(
-            res.movedFiles > 0
-              ? `Moved ${res.movedFiles} file${res.movedFiles === 1 ? "" : "s"} to the new Downloads folder`
-              : "Switched Downloads folder",
-          );
-        } else {
-          setDlNote("Switched Downloads folder (previous files kept in old location)");
-        }
-      }
-    } catch (e: unknown) {
-      if (mountedRef.current) {
-        setDlNote(`Couldn't change folder: ${e instanceof Error ? e.message : String(e)}`);
-      }
-    } finally {
-      if (mountedRef.current) setDlMigrating(false);
-    }
-  };
-
-  const chooseDownloadFolder = async () => {
-    setDlNote(null);
-    try {
-      const dir = await open({
-        directory: true,
-        multiple: false,
-        defaultPath: s.downloadsPath ?? dl.defaultDir ?? undefined,
-        title: "Choose or create a Downloads folder",
-      });
-      if (!mountedRef.current || typeof dir !== "string" || !dir.trim()) return;
-      await selectDownloadsTarget(dir);
-    } catch (e: unknown) {
-      if (mountedRef.current) setDlNote(`Couldn't set folder: ${e instanceof Error ? e.message : String(e)}`);
     }
   };
   const testJellyfin = async () => {
@@ -656,10 +472,15 @@ export function Settings() {
         </div>
       </div>
       <nav className="set-nav" aria-label="Settings sections">
-        {SECTIONS.map((sec) => (
-          <button key={sec.id} type="button" className={active === sec.id ? "on" : ""} onClick={() => jump(sec.id)}>
-            <Icon name={sec.icon} size={16} /> {sec.label}
-          </button>
+        {GROUPS.map((g) => (
+          <div className="set-nav-group" role="group" aria-label={g.label} key={g.label}>
+            <span className="set-nav-lbl" aria-hidden>{g.label}</span>
+            {g.sections.map((sec) => (
+              <button key={sec.id} type="button" className={active === sec.id ? "on" : ""} aria-current={active === sec.id ? "true" : undefined} onClick={() => jump(sec.id)}>
+                <Icon name={sec.icon} size={16} /> {sec.label}
+              </button>
+            ))}
+          </div>
         ))}
       </nav>
       <div className="set-body" ref={bodyRef}>
@@ -702,51 +523,12 @@ export function Settings() {
         </section>
       )}
 
-      <section className="panel" id="appearance">
-        <h2>Appearance &amp; Theme</h2>
-        <p className="muted">Choose a curated screening room palette or let dynamic ambient light calibrate accents from the artwork in focus.</p>
-        <div className="theme-grid" role="radiogroup" aria-label="Color theme">
-          {THEMES.map((t) => {
-            const on = resolveTheme(s.theme) === t.id;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                role="radio"
-                aria-checked={on}
-                className={`theme-card ${on ? "on" : ""}`}
-                onClick={() => updateSettings({ theme: t.id })}
-              >
-                <div className="tc-swatches" aria-hidden>
-                  <span style={{ background: t.swatches[0] }} />
-                  <span style={{ background: t.swatches[1] }} />
-                  <span style={{ background: t.swatches[2] }} />
-                  <span style={{ background: t.swatches[3] }} />
-                </div>
-                <div className="tc-copy">
-                  <div className="tc-head">
-                    <strong>{t.name}</strong>
-                    <span className="badge dim">{t.mode === "light" ? "Light" : "Dark"}</span>
-                  </div>
-                  <small className="muted">{t.tagline}</small>
-                </div>
-              </button>
-            );
-          })}
-        </div>
-        <label className="setting-line toggle" style={{ marginTop: 14 }}>
-          <div>
-            <strong>Dynamic poster light</strong>
-            <span className="muted">Sample accent highlights and soft corner glows from the active film or show. Switch off to keep the theme's signature accent locked.</span>
-          </div>
-          <input
-            type="checkbox"
-            className="switch"
-            checked={s.dynamicLight !== false}
-            onChange={(e) => updateSettings({ dynamicLight: e.target.checked })}
-          />
-        </label>
-      </section>
+
+      <AppearanceSettings />
+      <PlaybackSettings />
+      <SubtitleSettings />
+      <OfflineSettings />
+      <TrackersPanel />
 
       <section className="panel" id="sources" ref={sourcesRef}>
         <h2>Servers</h2>
@@ -770,103 +552,6 @@ export function Settings() {
             {scan && <span className="muted">{scan}</span>}
             {!isTauri() && <span className="muted">Folder access works in the desktop app.</span>}
           </div>
-        </div>
-
-        <div className="source-block">
-          <div className="source-head">
-            <Icon name="download" />
-            <strong>Downloads folder</strong>
-            <span className={`badge ${s.downloadsPath ? "on" : ""}`}>
-              {dl.items.length > 0 ? `${dl.items.length} saved` : s.downloadsPath ? "Ready" : "Not set up"}
-            </span>
-          </div>
-          <p className="muted">
-            Downloaded titles are sorted automatically into <code>Movies/</code>, <code>Series/</code>, and <code>Anime/</code> subfolders and played first as local servers—even when offline.
-          </p>
-          {s.downloadsPath ? (
-            <div className="path-row">
-              <code>{s.downloadsPath}</code>
-              <button
-                type="button"
-                className="icon-btn"
-                aria-label="Disconnect Downloads folder"
-                title="Stop using this Downloads folder (files stay on disk)"
-                onClick={() => {
-                  setDlNote(null);
-                  clearDownloadsConfig();
-                }}
-              >
-                <Icon name="x" size={14} />
-              </button>
-            </div>
-          ) : dl.defaultDir ? (
-            <div className="path-row">
-              <code>Default: {dl.defaultDir}</code>
-            </div>
-          ) : null}
-          <div className="field-row">
-            <button
-              type="button"
-              className="btn btn-ion sm"
-              onClick={() => void chooseDownloadFolder()}
-              disabled={!isTauri() || dlMigrating}
-            >
-              <Icon name="folder" size={15} /> {s.downloadsPath ? "Change folder" : "Choose or create folder"}
-            </button>
-            {dl.defaultDir && normalizePathKey(dl.defaultDir) !== normalizePathKey(s.downloadsPath) && (
-              <button
-                type="button"
-                className="btn btn-glass sm"
-                disabled={!isTauri() || dlMigrating}
-                onClick={() => void selectDownloadsTarget(dl.defaultDir!)}
-              >
-                Use default
-              </button>
-            )}
-            {s.downloadsPath && (
-              <button type="button" className="btn btn-glass sm" disabled={dlMigrating} onClick={() => void openDownloadsFolder(s.downloadsPath)}>
-                Open folder
-              </button>
-            )}
-            {dlNote && <span className="muted">{dlNote}</span>}
-            {!isTauri() && <span className="muted">Offline downloads work in the desktop app.</span>}
-          </div>
-          {pendingDlFolder && (
-            <div className="dl-migrate-box" role="region" aria-label="Change Downloads folder">
-              <div className="dl-migrate-head">
-                <strong>Switch Downloads folder</strong>
-                <span>Move existing offline titles and queued metadata to the new location?</span>
-              </div>
-              <code className="dl-migrate-dest">{pendingDlFolder}</code>
-              <div className="field-row">
-                <button
-                  type="button"
-                  className="btn btn-ion sm"
-                  disabled={dlMigrating}
-                  onClick={() => void applyPendingDownloadFolder(true)}
-                >
-                  <Icon name="download" size={14} />{" "}
-                  {dlMigrating ? "Moving files…" : "Move files & switch (Migrate)"}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-glass sm"
-                  disabled={dlMigrating}
-                  onClick={() => void applyPendingDownloadFolder(false)}
-                >
-                  Switch without moving
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-glass sm"
-                  disabled={dlMigrating}
-                  onClick={() => setPendingDlFolder(null)}
-                >
-                  Cancel
-                </button>
-              </div>
-            </div>
-          )}
         </div>
 
         <button className="expander" onClick={() => setShowExternal((x) => !x)} aria-expanded={showExternal}>
@@ -1141,467 +826,7 @@ export function Settings() {
         </div>
       </section>
 
-      <section className="panel" id="playback">
-        <h2>Playback</h2>
-        <div className="setting-line">
-          <div><strong>Anime audio</strong><span className="muted">Default for every show. You can still flip it per show or mid-episode.</span></div>
-          <AudioToggle value={s.animeAudio} onChange={(a) => updateSettings({ animeAudio: a })} />
-        </div>
-        <div className="setting-line">
-          <div><strong>Streaming quality</strong><span className="muted">Target resolution cap when auto-selecting live playback streams.</span></div>
-          <div className="tabs">
-            {[2160, 1080, 720, 480].map((q) => (
-              <button key={q} className={`chip ${s.preferredQuality === q ? "on" : ""}`} onClick={() => updateSettings({ preferredQuality: q })}>{q === 2160 ? "4K" : `${q}p`}</button>
-            ))}
-          </div>
-        </div>
-        <div className="setting-line">
-          <div><strong>Download quality</strong><span className="muted">Target resolution when saving episodes or films offline.</span></div>
-          <div className="tabs">
-            {[2160, 1080, 720, 480].map((q) => (
-              <button
-                key={q}
-                type="button"
-                aria-pressed={getDownloadQuality(s) === q}
-                className={`chip ${getDownloadQuality(s) === q ? "on" : ""}`}
-                onClick={() => updateSettings({ downloadQuality: q })}
-              >
-                {q === 2160 ? "4K" : `${q}p`}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="setting-line">
-          <div>
-            <strong>Download format</strong>
-            <span className="muted">Container strictly enforced for every offline download. MP4 optimizes audio for instant playback; MKV keeps embedded soft subtitles.</span>
-          </div>
-          <div className="tabs">
-            {(
-              [
-                ["mp4", "MP4 · Instant play"],
-                ["mkv", "MKV · With soft subs"],
-              ] as const
-            ).map(([fmt, label]) => (
-              <button
-                key={fmt}
-                type="button"
-                aria-pressed={normalizeDownloadFormat(s.downloadFormat) === fmt}
-                className={`chip ${normalizeDownloadFormat(s.downloadFormat) === fmt ? "on" : ""}`}
-                onClick={() => updateSettings({ downloadFormat: fmt })}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="setting-line">
-          <div>
-            <strong>If download quality unavailable</strong>
-            <span className="muted">Choose what happens when no server offers your target download resolution.</span>
-          </div>
-          <div className="tabs">
-            {(
-              [
-                ["ask", "Ask me"],
-                ["strict", "Exact quality only"],
-                ["best", "Best available"],
-              ] as const
-            ).map(([pid, label]) => (
-              <button
-                key={pid}
-                type="button"
-                aria-pressed={normalizeDownloadQualityPolicy(s.downloadQualityPolicy) === pid}
-                className={`chip ${normalizeDownloadQualityPolicy(s.downloadQualityPolicy) === pid ? "on" : ""}`}
-                onClick={() => updateSettings({ downloadQualityPolicy: pid })}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-        <label className="setting-line toggle">
-          <div><strong>Autoplay next episode</strong></div>
-          <input type="checkbox" className="switch" checked={s.autoplayNext} onChange={(e) => updateSettings({ autoplayNext: e.target.checked })} />
-        </label>
-        <label className="setting-line toggle">
-          <div>
-            <strong>Skip intros automatically</strong>
-            <span className="muted">When an episode's opening is known, jump past it. A Watch intro button brings it back.</span>
-          </div>
-          <input type="checkbox" className="switch" checked={!!s.autoSkipIntro} onChange={(e) => updateSettings({ autoSkipIntro: e.target.checked })} />
-        </label>
-        <div className="setting-line">
-          <div>
-            <strong>TV mode</strong>
-            <span className="muted">Everything larger, for a screen across the room. Works with a game controller: D-pad to move, A to select, B to go back.</span>
-          </div>
-          <div className="tabs">
-            {(["off", "auto", "on"] as const).map((m) => (
-              <button key={m} className={`chip ${(s.tvMode ?? "off") === m ? "on" : ""}`} onClick={() => updateSettings({ tvMode: m })}>
-                {m === "off" ? "Off" : m === "auto" ? "With a controller" : "Always"}
-              </button>
-            ))}
-          </div>
-        </div>
-        <label className="setting-line toggle">
-          <div><strong>Reduce motion</strong><span className="muted">Turns off the intro, page morphs and card tilt.</span></div>
-          <input type="checkbox" className="switch" checked={s.reduceMotion} onChange={(e) => updateSettings({ reduceMotion: e.target.checked })} />
-        </label>
-        <p className="muted kbd-help">Ctrl K or / anywhere: search and commands · Player: Space · ←/→ 5s (Shift 30s) · J/L 10s · 0–9 jump · ↑/↓ or wheel volume · M mute · &lt; &gt; speed · C subtitles (Shift + C cycle) · [ ] subtitle timing (Shift ±0.1s) · S servers · E episodes · F fullscreen · P picture-in-picture · N next · ? all shortcuts · Esc back</p>
-      </section>
 
-      <section className="panel" id="subtitles">
-        <div className="sub-sheet-head-row" style={{ marginBottom: 6 }}>
-          <h2>Subtitles</h2>
-          <button className="btn btn-glass sm" onClick={resetSubPref}>
-            <Icon name="refresh" size={14} /> Reset to Defaults
-          </button>
-        </div>
-        <p className="muted">Configure default language matching, online subtitle auto-fetch, dual subtitles, and cinema typography across every source.</p>
-
-        <div className="sub-preview-stage" aria-label="Live subtitle preview">
-          <div className="sub-preview-bg" aria-hidden />
-          <div className="sub-preview-bar">
-            <span className="sub-preview-badge">Live Preview</span>
-            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-              <button
-                className={`chip ${previewSigns ? "on" : ""}`}
-                onClick={() => setPreviewSigns((x) => !x)}
-              >
-                <Icon name="spark" size={13} /> {previewSigns ? "Signs on" : "Anime signs"}
-              </button>
-              <button
-                className={`chip ${previewDual || !!subPref.secondaryLang ? "on" : ""}`}
-                onClick={() => setPreviewDual((x) => !x)}
-              >
-                <Icon name="dual" size={13} /> {previewDual || subPref.secondaryLang ? "Dual on" : "Preview dual"}
-              </button>
-            </div>
-          </div>
-          <SubtitleOverlay
-            preview
-            cues={previewSigns ? [...PREVIEW_PRIMARY_CUES, ...PREVIEW_SIGN_CUES] : PREVIEW_PRIMARY_CUES}
-            secondaryCues={previewDual || subPref.secondaryLang ? PREVIEW_SECONDARY_CUES : undefined}
-            subPref={subPref}
-            controlsVisible={false}
-          />
-        </div>
-
-        <div className="setting-line">
-          <div>
-            <strong>Default mode</strong>
-            <span className="muted">Auto turns subtitles on for foreign-language audio and subbed anime.</span>
-          </div>
-          <div className="sub-seg">
-            {(
-              [
-                { id: "auto", label: "Auto" },
-                { id: "on", label: "Always On" },
-                { id: "off", label: "Always Off" },
-              ] as { id: SubMode; label: string }[]
-            ).map((m) => (
-              <button key={m.id} className={subPref.mode === m.id ? "on" : ""} onClick={() => patchSubPref({ mode: m.id })}>
-                {m.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="setting-line">
-          <div>
-            <strong>Primary language</strong>
-            <span className="muted">Preferred track and default online search language.</span>
-          </div>
-          <select
-            className="sub-select"
-            aria-label="Primary subtitle language"
-            value={subPref.lang}
-            onChange={(e) => patchSubPref({ lang: e.target.value })}
-          >
-            {subPref.lang && !COMMON_SUB_LANGS.some((l) => l.code === subPref.lang) && (
-              <option value={subPref.lang}>{langLabel(subPref.lang)}</option>
-            )}
-            {COMMON_SUB_LANGS.map((l) => (
-              <option key={l.code} value={l.code}>{l.label}</option>
-            ))}
-          </select>
-        </div>
-
-        <div className="setting-line">
-          <div>
-            <strong>Secondary (dual) language</strong>
-            <span className="muted">Optional second track displayed at top-center for bilingual viewing.</span>
-          </div>
-          <select
-            className="sub-select"
-            aria-label="Secondary subtitle language"
-            value={subPref.secondaryLang}
-            onChange={(e) => patchSubPref({ secondaryLang: e.target.value })}
-          >
-            <option value="">Off</option>
-            {subPref.secondaryLang && !COMMON_SUB_LANGS.some((l) => l.code === subPref.secondaryLang) && (
-              <option value={subPref.secondaryLang}>{langLabel(subPref.secondaryLang)}</option>
-            )}
-            {COMMON_SUB_LANGS.map((l) => (
-              <option key={l.code} value={l.code}>{l.label}</option>
-            ))}
-          </select>
-        </div>
-
-        <div className="setting-line">
-          <div>
-            <strong>Hearing impaired (SDH)</strong>
-            <span className="muted">Preference when picking embedded, sidecar, or online tracks.</span>
-          </div>
-          <div className="sub-seg">
-            {(
-              [
-                { id: "any", label: "Any" },
-                { id: "avoid", label: "Avoid SDH" },
-                { id: "prefer", label: "Prefer SDH" },
-              ] as { id: SubHIFilter; label: string }[]
-            ).map((f) => (
-              <button
-                key={f.id}
-                className={subPref.preferHearingImpaired === f.id ? "on" : ""}
-                onClick={() => patchSubPref({ preferHearingImpaired: f.id })}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="setting-line">
-          <div>
-            <strong>Anime signs &amp; notes</strong>
-            <span className="muted">Keep translated anime signs and item labels in a compact top band so they don&apos;t cover spoken dialogue.</span>
-          </div>
-          <div className="sub-seg">
-            {(
-              [
-                { id: "separate", label: "Separate" },
-                { id: "positioned", label: "On-screen" },
-                { id: "hide", label: "Dialogue only" },
-              ] as { id: SubSignLayout; label: string }[]
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                className={(subPref.signLayout ?? "separate") === opt.id ? "on" : ""}
-                onClick={() => patchSubPref({ signLayout: opt.id })}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="setting-line">
-          <div>
-            <strong>ASS / SSA subtitles</strong>
-            <span className="muted">Native ASS renders full anime typesetting; Clean layout uses your font, size, and separated sign band.</span>
-          </div>
-          <div className="sub-seg">
-            {(
-              [
-                { id: "native", label: "Native ASS" },
-                { id: "clean", label: "Clean layout" },
-              ] as { id: SubAssMode; label: string }[]
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                className={(subPref.assMode ?? "native") === opt.id ? "on" : ""}
-                onClick={() => patchSubPref({ assMode: opt.id })}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <label className="setting-line toggle">
-          <div>
-            <strong>Auto-fetch online subtitles</strong>
-            <span className="muted">Search Wyzie, OpenSubtitles &amp; SubDL automatically when no track matches your primary language.</span>
-          </div>
-          <input
-            type="checkbox"
-            className="switch"
-            checked={subPref.autoFetchOnline}
-            onChange={(e) => patchSubPref({ autoFetchOnline: e.target.checked })}
-          />
-        </label>
-
-        <form className="field" onSubmit={handleSaveSubdlKey} style={{ marginTop: 14 }}>
-          <span>SubDL API key (optional · device-only)</span>
-          <div className="field-row">
-            <input
-              type="password"
-              value={subdlKey}
-              onChange={(e) => setSubdlKey(e.target.value)}
-              placeholder="Paste your SubDL API key"
-            />
-            <button type="submit" className="btn btn-glass sm">Save</button>
-            <button
-              type="button"
-              className="btn btn-glass sm"
-              onClick={() => {
-                setSubdlKey("");
-                updateSettings({ subdlApiKey: undefined });
-                clearSubtitleSearchCache();
-                setSubdlMsg("SubDL API key cleared.");
-              }}
-            >
-              Clear
-            </button>
-          </div>
-          {subdlMsg && <span className="muted">{subdlMsg}</span>}
-        </form>
-
-        <div className="setting-line">
-          <div><strong>Font size</strong></div>
-          <div className="sub-seg">
-            {(["xs", "s", "m", "l", "xl"] as CueSize[]).map((sz) => (
-              <button key={sz} className={subPref.size === sz ? "on" : ""} onClick={() => patchSubPref({ size: sz })}>
-                {sz.toUpperCase()}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="setting-line">
-          <div><strong>Font family</strong></div>
-          <div className="sub-seg">
-            {(
-              [
-                { id: "sans", label: "Sans" },
-                { id: "serif", label: "Serif" },
-                { id: "mono", label: "Mono" },
-                { id: "rounded", label: "Rounded" },
-              ] as { id: SubFont; label: string }[]
-            ).map((fn) => (
-              <button key={fn.id} className={subPref.font === fn.id ? "on" : ""} onClick={() => patchSubPref({ font: fn.id })}>
-                {fn.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="setting-line">
-          <div><strong>Text color</strong></div>
-          <div className="sub-swatches" role="radiogroup" aria-label="Subtitle text color">
-            {SUB_COLOR_SWATCHES.map((sw) => (
-              <button
-                key={sw.hex}
-                type="button"
-                role="radio"
-                aria-checked={subPref.color.toLowerCase() === sw.hex}
-                aria-label={sw.label}
-                title={sw.label}
-                className={`sub-swatch ${subPref.color.toLowerCase() === sw.hex ? "on" : ""}`}
-                style={{ backgroundColor: sw.hex }}
-                onClick={() => patchSubPref({ color: sw.hex })}
-              />
-            ))}
-          </div>
-        </div>
-
-        <div className="setting-line">
-          <div><strong>Background</strong></div>
-          <div className="sub-seg">
-            {(
-              [
-                { id: "glass", label: "Glass" },
-                { id: "box", label: "Box" },
-                { id: "none", label: "None" },
-              ] as { id: SubBg; label: string }[]
-            ).map((bg) => (
-              <button key={bg.id} className={subPref.bg === bg.id ? "on" : ""} onClick={() => patchSubPref({ bg: bg.id })}>
-                {bg.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="setting-line">
-          <div>
-            <strong>Background opacity</strong>
-            <span className="muted">Applies to Glass and Box styles.</span>
-          </div>
-          <div className="sub-range-ctrl">
-            <input
-              type="range"
-              aria-label="Subtitle background opacity"
-              min={0}
-              max={1}
-              step={0.05}
-              disabled={subPref.bg === "none"}
-              value={subPref.bgOpacity}
-              style={{ ["--v" as any]: `${subPref.bgOpacity * 100}%` }}
-              onChange={(e) => patchSubPref({ bgOpacity: Number(e.target.value) })}
-            />
-            <code>{Math.round(subPref.bgOpacity * 100)}%</code>
-          </div>
-        </div>
-
-        <div className="setting-line">
-          <div><strong>Text edge</strong></div>
-          <div className="sub-seg">
-            {(
-              [
-                { id: "shadow", label: "Shadow" },
-                { id: "outline", label: "Outline" },
-                { id: "raised", label: "Raised" },
-                { id: "none", label: "None" },
-              ] as { id: SubEdge; label: string }[]
-            ).map((edge) => (
-              <button key={edge.id} className={subPref.edge === edge.id ? "on" : ""} onClick={() => patchSubPref({ edge: edge.id })}>
-                {edge.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="setting-line">
-          <div>
-            <strong>Bottom offset</strong>
-            <span className="muted">Vertical margin when player controls are hidden.</span>
-          </div>
-          <div className="sub-range-ctrl">
-            <input
-              type="range"
-              aria-label="Subtitle bottom offset"
-              min={2}
-              max={45}
-              step={1}
-              value={subPref.bottomPct}
-              style={{ ["--v" as any]: `${((subPref.bottomPct - 2) / 43) * 100}%` }}
-              onChange={(e) => patchSubPref({ bottomPct: Number(e.target.value) })}
-            />
-            <code>{subPref.bottomPct}%</code>
-          </div>
-        </div>
-
-        <div className="setting-line">
-          <div><strong>Line height</strong></div>
-          <div className="sub-range-ctrl">
-            <input
-              type="range"
-              aria-label="Subtitle line height"
-              min={1}
-              max={2.2}
-              step={0.05}
-              value={subPref.lineHeight}
-              style={{ ["--v" as any]: `${((subPref.lineHeight - 1) / 1.2) * 100}%` }}
-              onChange={(e) => patchSubPref({ lineHeight: Number(e.target.value) })}
-            />
-            <code>{subPref.lineHeight.toFixed(2)}</code>
-          </div>
-        </div>
-      </section>
-
-      <TrackersPanel />
 
       <section className="panel" id="catalog">
         <h2>Catalog</h2>
@@ -1617,6 +842,7 @@ export function Settings() {
           </div>
         </label>
       </section>
+      <DiagnosticsSettings />
       <section className="panel" id="about">
         <h2>About</h2>
         <div className="setting-line">

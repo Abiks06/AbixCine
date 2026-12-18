@@ -230,6 +230,36 @@ fn free_bytes_at(dir: &Path) -> Result<u64, String> {
 /// Free bytes on the drive holding the downloads folder: Smart Offline stops queueing before it
 /// would fill the disk. Only that folder is accepted, and the query runs off the main thread (a
 /// sleeping or removable drive can take seconds to answer).
+#[derive(Serialize)]
+struct MediaCacheUsage {
+    converted: u64,
+    previews: u64,
+}
+
+/// Space taken by converted copies and seek previews of local files.
+#[tauri::command]
+async fn media_cache_usage() -> Result<MediaCacheUsage, String> {
+    tauri::async_runtime::spawn_blocking(|| MediaCacheUsage {
+        converted: local_media_cache_root().map(|r| dir_size_bytes(&r)).unwrap_or(0),
+        previews: trickplay::used_bytes(),
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Empty both caches, except what is playing or being made.
+#[tauri::command]
+async fn clear_media_cache() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        trickplay::clear();
+        if let Some(root) = local_media_cache_root() {
+            prune_local_media_cache(&root, 0, &protected_cache_paths(Vec::new()));
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn disk_free_bytes(path: String) -> Result<u64, String> {
     let root = DOWNLOADS_ROOT
@@ -4007,6 +4037,8 @@ pub fn run() {
             prewarm_local_media,
             cancel_local_prewarm,
             disk_free_bytes,
+            media_cache_usage,
+            clear_media_cache,
             probe_local_audio,
             probe_local_chapters,
             trickplay::trickplay_start,
@@ -4051,6 +4083,8 @@ pub fn run() {
             diagnostics::app_ready,
             gateway::stream_gateway,
             diagnostics::reset_safe_mode,
+            diagnostics::enable_safe_mode,
+            diagnostics::reveal_log,
             diagnostics::log_frontend_error
         ])
         .build(context)

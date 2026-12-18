@@ -82,6 +82,29 @@ fn sweep(dir: &Path, cap: u64) {
     }
 }
 
+/// Space the finished sets take up.
+pub fn used_bytes() -> u64 {
+    finished_sets().iter().map(|p| crate::dir_size_bytes(p)).sum()
+}
+
+/// Delete every finished set. One being made right now is left alone.
+pub fn clear() {
+    let slot = job_slot();
+    for p in finished_sets() {
+        let _ = std::fs::remove_dir_all(p);
+    }
+    drop(slot);
+}
+
+fn finished_sets() -> Vec<PathBuf> {
+    let Some(entries) = ROOT.get().and_then(|r| std::fs::read_dir(r).ok()) else { return Vec::new() };
+    entries
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("trick-"))
+        .map(|e| e.path())
+        .collect()
+}
+
 /// Same file, same name: a replaced file (other size or date) gets a new set.
 fn cache_key(canonical: &Path, len: u64, modified: u128) -> String {
     let hash = crate::stable_hash(&[

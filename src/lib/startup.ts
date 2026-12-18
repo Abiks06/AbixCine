@@ -11,6 +11,7 @@ interface StartupInfo {
 
 interface SafeGpuState {
   active: boolean;
+  /** The next launch will differ from this one (the viewer changed it). */
   resetQueued: boolean;
 }
 
@@ -29,6 +30,14 @@ export async function resetSafeGraphicsMode(): Promise<void> {
   safeGpu = { ...safeGpu, resetQueued: true };
   emit();
   toast("GPU will be used again from the next launch.");
+}
+
+/** Choose safe graphics (no GPU) on or off for the next launch, from Settings. */
+export async function setSafeGraphicsNextLaunch(on: boolean): Promise<void> {
+  if (!isTauri()) return;
+  await invoke(on ? "enable_safe_mode" : "reset_safe_mode");
+  safeGpu = { ...safeGpu, resetQueued: on !== safeGpu.active };
+  emit();
 }
 
 export function useSafeGraphicsMode() {
