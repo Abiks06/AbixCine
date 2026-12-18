@@ -462,3 +462,31 @@ input[type="range"]::-webkit-slider-thumb {
 }
 input[type="range"]:hover::-webkit-slider-thumb { transform: scale(1.12); background: var(--fg); }
 input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.2); background: var(--fg); }
+
+/* ---------- 3.0 seamless theater entry: backdrop first, one calm pill, board on request ---------- */
+.race-calm { place-items: end center; padding-bottom: clamp(48px, 14vh, 120px); }
+.race-calm .race-bg .art img.in { animation: none; }
+.race-pill {
+  position: relative; z-index: 2; display: flex; align-items: center; gap: 12px;
+  min-height: 52px; max-width: min(620px, calc(100vw - 48px)); padding: 8px 8px 8px 18px; border-radius: 999px;
+  background-color: var(--mat-thick); backdrop-filter: var(--blur-thick); -webkit-backdrop-filter: var(--blur-thick);
+  box-shadow: var(--edge-hi-strong), var(--glass-shadow); color: var(--fg);
+  animation: fade 200ms var(--ease) both;
+}
+.race-pill-dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--tone); animation: breathe 1.6s ease-in-out infinite; }
+.race-pill-dot.ok { background: var(--ok); animation: none; }
+.race-pill-msg { display: grid; min-width: 0; line-height: 1.3; }
+.race-pill-msg b { font: 600 14px/1.3 var(--f-ui); letter-spacing: -0.01em; }
+.race-pill-msg small { font: 500 12px/1.35 var(--f-ui); color: var(--fg2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.race-pill-btn {
+  flex: none; height: 36px; padding: 0 16px; border-radius: 999px; border: 0; cursor: pointer;
+  font: 600 13px/1 var(--f-ui); color: var(--on-tone); background: var(--tone);
+  transition: transform 120ms var(--ease), opacity var(--fast) var(--ease);
+}
+.race-pill-btn.quiet { color: var(--fg); background: var(--mat-thin); box-shadow: var(--edge-hi); }
+.race-pill-btn:active { transform: scale(0.97); }
+@media (hover: hover) and (pointer: fine) { .race-pill-btn:hover { opacity: 0.88; } }
+@media (prefers-reduced-motion: reduce) { .race-pill, .race-pill-dot { animation: none; } }
+:root.reduce-motion .race-pill, :root.reduce-motion .race-pill-dot { animation: none; }
+@media (prefers-reduced-transparency: reduce) { .race-pill { backdrop-filter: none; -webkit-backdrop-filter: none; background-color: var(--s1); } }
+:root.safe-gpu .race-pill { background-color: var(--s1); }

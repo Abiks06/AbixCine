@@ -348,7 +348,7 @@ function DownloadsVaultInner({
         // The vault page already says "Your vault" above this, so the section names what it holds.
         title={compact ? "Downloads" : "Saved"}
         accentWord={compact ? (online ? "vault" : "ready offline") : "offline"}
-        to={compact && groups.length > (limit ?? 0) ? "/library" : undefined}
+        to={compact && groups.length > (limit ?? 0) ? "/library?tab=offline" : undefined}
         right={
           <div className="dlv-head-acts">
             <span className="shelf-note">

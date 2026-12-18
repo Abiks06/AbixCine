@@ -13,7 +13,8 @@ import { Toasts } from "./components/Toasts";
 import { UpdateToast } from "./components/UpdateToast";
 import { bootAccount, useAuth } from "./lib/account";
 import { closeDossier, lookupMedia, openDossier } from "./lib/dossier";
-import { initDownloads } from "./lib/downloads";
+import { getDownloadJobs, initDownloads, subscribeDownloads } from "./lib/downloads";
+import { installTaskbarProgress } from "./lib/taskbarProgress";
 import { closeHoverPreviewNow } from "./lib/hoverPreview";
 import { syncThemeLight } from "./lib/light";
 import { getSettings, useSettings } from "./lib/settings";
@@ -174,6 +175,8 @@ function Shell() {
   useEffect(() => {
     void initDownloads();
   }, []);
+  // The download queue's progress on the Windows taskbar button, like Explorer copies.
+  useEffect(() => installTaskbarProgress(subscribeDownloads, getDownloadJobs), []);
 
   // Software rendering can't afford live blur: solid surfaces instead of glass (lumen.css).
   const safeGpu = useSafeGraphicsMode().active;

@@ -127,18 +127,18 @@ export function HomeWelcome({
               </button>
             )}
             {watchlist.length > 0 && (
-              <Link to="/list" viewTransition className="hw-pill">
+              <Link to="/library?tab=list" viewTransition className="hw-pill">
                 <Icon name="bookmark" size={12} /> {watchlist.length} saved
               </Link>
             )}
             {hasDownloads && (
-              <Link to="/library" viewTransition className="hw-pill offline">
+              <Link to="/library?tab=offline" viewTransition className="hw-pill offline">
                 <Icon name="download" size={12} /> Vault ready
               </Link>
             )}
             {allProgress.length > 0 && (
               <Link
-                to="/list?tab=history"
+                to="/library?tab=history"
                 viewTransition
                 className="hw-pill"
                 title={hasSignals ? `Home mix: ${filmPct}% Film · ${seriesPct}% Series · ${animePct}% Anime` : "View watch history and stats"}

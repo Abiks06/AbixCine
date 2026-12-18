@@ -25,8 +25,7 @@ const NAV = [
   { to: "/movies", code: "02", label: "Films", full: "Films", icon: "film" },
   { to: "/series", code: "03", label: "Series", full: "Series", icon: "tv" },
   { to: "/anime", code: "04", label: "Anime", full: "Anime", icon: "spark" },
-  { to: "/library", code: "05", label: "Vault", full: "Vault", icon: "drive" },
-  { to: "/list", code: "06", label: "My List", full: "My List", icon: "bookmark" },
+  { to: "/library", code: "05", label: "Library", full: "Library: My List, History, downloads and files on this PC", icon: "bookmark" },
 ] as const;
 
 const SERVER_COUNT_KEY = "abx.serverCount.v1";
@@ -279,7 +278,7 @@ export function TitleBar({ onOpenPalette }: { onOpenPalette: () => void }) {
           </Link>
           {!isOnline && (
             <Link
-              to="/library"
+              to="/library?tab=offline"
               className="topbar-offline"
               title="No internet connection — local files and Downloads Vault still play"
               viewTransition
@@ -418,7 +417,7 @@ export function TitleBar({ onOpenPalette }: { onOpenPalette: () => void }) {
                         <span>{user.email}</span>
                       </div>
                     </div>
-                    <button role="menuitem" onClick={() => go("/list")}><Icon name="bookmark" size={16} /> My List</button>
+                    <button role="menuitem" onClick={() => go("/library?tab=list")}><Icon name="bookmark" size={16} /> My List</button>
                     <button role="menuitem" onClick={() => go("/settings")}><Icon name="gear" size={16} /> Settings</button>
                     <button role="menuitem" onClick={() => { setMenu(false); void signOut(); }}><Icon name="logout" size={16} /> Sign out</button>
                   </div>

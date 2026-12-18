@@ -107,7 +107,7 @@ export function DriveSection({ limit, rescan = 0, bare = false }: { limit?: numb
         <SectionHead
           title="Vault:"
           accentWord={where}
-          to={limit && drive.titles.length > limit ? "/library" : undefined}
+          to={limit && drive.titles.length > limit ? "/library?tab=offline" : undefined}
           right={drive.files ? <span className="shelf-note">{drive.files.toLocaleString()} FILES · {ago(drive.at)}</span> : null}
         />
       )}

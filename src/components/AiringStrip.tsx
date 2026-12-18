@@ -65,7 +65,7 @@ export function AiringStrip({ lens = "all" }: { lens?: "all" | "film" | "series"
       <SectionHead
         title="Airing"
         accentWord="this week"
-        to="/list"
+        to="/library?tab=list"
         right={<span className="shelf-note">{schedule.length} tracked</span>}
       />
       <div className="airing-strip">

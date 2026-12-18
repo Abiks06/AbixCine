@@ -258,6 +258,18 @@ function applySnapshot(snap: DownloadSnapshot) {
   if (itemsChanged) notifyDownloadsChanged();
 }
 
+/** Store access outside React (the taskbar progress mirror). */
+export function subscribeDownloads(cb: () => void): () => void {
+  listeners.add(cb);
+  return () => {
+    listeners.delete(cb);
+  };
+}
+
+export function getDownloadJobs(): DownloadJob[] {
+  return state.jobs;
+}
+
 export function useDownloads(): DownloadsStoreState {
   return useSyncExternalStore(
     (cb) => {

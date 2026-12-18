@@ -46,6 +46,25 @@ import { acquireSession, type SourceSession } from "../sources/session";
 import { useSourceSession } from "../sources/useSourceSession";
 import type { StreamCandidate } from "../sources/types";
 
+/** How long Play may take before AbixCine says anything about finding a stream. */
+export const ENTRY_HUSH_MS = 600;
+
+/**
+ * Show the full server board instead of the calm pill? Only when the viewer asked for it or
+ * something needs them: nothing found, a server they picked is being checked or failed, the
+ * show's own server is being waited on, or every server is switched off.
+ */
+export function needsServerBoard(s: {
+  boardOpen: boolean;
+  empty: boolean;
+  note: boolean;
+  busy: boolean;
+  awaiting: boolean;
+  noServers: boolean;
+}): boolean {
+  return s.boardOpen || s.empty || s.note || s.busy || s.awaiting || s.noServers;
+}
+
 export function Watch() {
   const key = decodeKey(useParams().key ?? "");
   const [params] = useSearchParams();
@@ -223,13 +242,27 @@ export function Watch() {
     if (c) void playFrom(c);
   }, [session, snap, preferred, playFrom]);
 
-  // Hold the result on screen for a beat so you see which server won, then play.
-  // Local/downloaded files play straight away with zero artificial showcase delay.
+  /*
+   * Seamless entry (3.0): no server telemetry unless it's needed. For the first ENTRY_HUSH_MS
+   * only the backdrop shows; a fast pick goes straight to the player. Slower lookups get one calm
+   * pill; the full server board appears when asked for, or when something needs a decision.
+   */
+  const [hushOver, setHushOver] = useState(false);
+  const [boardOpen, setBoardOpen] = useState(false);
+  useEffect(() => {
+    setHushOver(false);
+    setBoardOpen(false);
+    const t = setTimeout(() => setHushOver(true), ENTRY_HUSH_MS);
+    return () => clearTimeout(t);
+  }, [session]);
+
+  // Play as soon as there's a winner. Someone who opened the board to compare servers gets a
+  // beat to see which one won first.
   useEffect(() => {
     if (!pickKey || start || busyKey || prefPending) return;
-    const t = setTimeout(() => setStart(pickKey), settings.reduceMotion || quick || pickIsLocal ? 0 : 280);
+    const t = setTimeout(() => setStart(pickKey), boardOpen && !settings.reduceMotion && !quick && !pickIsLocal ? 280 : 0);
     return () => clearTimeout(t);
-  }, [pickKey, start, busyKey, prefPending, pickIsLocal]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [pickKey, start, busyKey, prefPending, pickIsLocal, boardOpen]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const next = useMemo(() => resolveNextEpisode(d, season, episode, audio), [d, season, episode, audio]);
 
@@ -522,6 +555,47 @@ export function Watch() {
   const fmtMs = (ms?: number) => (ms == null || ms <= 0 ? null : ms >= 1000 ? `${(ms / 1000).toFixed(1)} s` : `${ms} ms`);
   const pct = pick ? 1 : total ? 0.08 + (answered / total) * 0.8 : 0.2;
   const hasLocal = snap?.lanes.some((l) => l.providerId === "local" || l.providerId === "downloads");
+
+  const showBoard = needsServerBoard({
+    boardOpen,
+    empty: !!empty,
+    note: !!note,
+    busy: !!busyKey,
+    awaiting: !!awaiting,
+    noServers: !!snap && total === 0,
+  });
+  if (!showBoard) {
+    return (
+      <div className="race-page race-calm">
+        <Ambient media={d ?? undefined} />
+        <div className="race-bg" aria-hidden>
+          {d && <Art media={d} variant="backdrop" hd />}
+          <div className="race-shade" />
+        </div>
+        <div className="race-nav">
+          <button className="back" onClick={back}><Icon name="back" size={18} /> Back</button>
+          <button className="back" onClick={openInfo}><Icon name="info" size={16} /> Details</button>
+        </div>
+        {hushOver && (
+          <div className="race-pill" role="status" aria-live="polite">
+            <span className={`race-pill-dot ${pick ? "ok" : ""}`} aria-hidden />
+            <span className="race-pill-msg">
+              <b>{pick ? `Starting ${pick.providerName}` : "Finding the fastest stream"}</b>
+              {d && <small>{[d.title, chip].filter(Boolean).join(" · ")}</small>}
+            </span>
+            {!pick && best && !bestSuspect && (
+              <button type="button" className="race-pill-btn" onClick={() => session?.pickNow()}>
+                Play {best.providerName}
+              </button>
+            )}
+            <button type="button" className="race-pill-btn quiet" onClick={() => setBoardOpen(true)}>
+              Choose server
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="race-page">

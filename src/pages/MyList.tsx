@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { Card } from "../components/Card";
 import { Icon } from "../components/Icon";
 import { useAuth } from "../lib/account";
@@ -15,7 +15,7 @@ import { useAsync } from "../lib/useAsync";
 import { useSlidingIndicator } from "../lib/useSlidingIndicator";
 import { toggleList, useWatchlist } from "../lib/watchlist";
 
-type MainTab = "list" | "history";
+export type ListTab = "list" | "history";
 type Kind = "all" | MediaKind;
 type StatusFilter = "all" | TrackingKind;
 type HistoryFilter = "all" | "watching" | "caught-up" | "completed";
@@ -50,10 +50,14 @@ const HISTORY_FILTERS: { id: HistoryFilter; label: string }[] = [
   { id: "completed", label: "Completed" },
 ];
 
+/** Old `/list` links (bookmarks, other builds) land on the matching Library tab. */
 export function MyList() {
-  const [params, setParams] = useSearchParams();
-  const mainTab: MainTab = params.get("tab") === "history" ? "history" : "list";
-  const tabInd = useSlidingIndicator();
+  const [params] = useSearchParams();
+  return <Navigate to={`/library?tab=${params.get("tab") === "history" ? "history" : "list"}`} replace />;
+}
+
+/** My List (saved titles + collections) or watch History, shown as a tab of the Library. */
+export function MyListPanel({ tab: mainTab }: { tab: ListTab }) {
   const sortInd = useSlidingIndicator();
   const histInd = useSlidingIndicator();
 
@@ -61,7 +65,6 @@ export function MyList() {
   const progressStore = useProgressStore();
   const collections = useCollections();
   const { user } = useAuth();
-
   const [kind, setKind] = useState<Kind>("all");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [sort, setSort] = useState<Sort>("recent");
@@ -220,35 +223,11 @@ export function MyList() {
     toast(`Created collection “${created.name}”`, { icon: "folder" });
   };
 
-  const setTab = (t: MainTab) => {
-    if (t === "history") setParams({ tab: "history" }, { replace: true });
-    else setParams({}, { replace: true });
-  };
-
-  const showStats = stats.history.length > 0 || list.length > 0;
+  // Activity numbers belong with History; My List stays a calm grid of saved titles.
+  const showStats = mainTab === "history" && stats.history.length > 0;
 
   return (
-    <div className="page">
-      <div className="page-head">
-        <div>
-          <h1 className="page-title">
-            {mainTab === "history" ? <>Watch <em>History</em></> : <>My <em>List</em></>}
-          </h1>
-        </div>
-        <div className="seg-pills" role="tablist" aria-label="List view" ref={tabInd}>
-          <button type="button" role="tab" aria-selected={mainTab === "list"} className={mainTab === "list" ? "on" : ""} onClick={() => setTab("list")}>
-            My List <small>{list.length}</small>
-          </button>
-          <button type="button" role="tab" aria-selected={mainTab === "history"} className={mainTab === "history" ? "on" : ""} onClick={() => setTab("history")}>
-            History <small>{stats.history.length}</small>
-          </button>
-        </div>
-        <span className="grow" />
-        {(list.length > 0 || stats.history.length > 0) && (
-          <span className="shelf-note">{user ? "Synced to your account" : "Saved on this PC"}</span>
-        )}
-      </div>
-
+    <>
       {showStats && (
         <section className="ml-stats" aria-label="Viewing activity summary">
           <div className="ml-stat">
@@ -453,6 +432,6 @@ export function MyList() {
           </div>
         </>
       )}
-    </div>
+    </>
   );
 }

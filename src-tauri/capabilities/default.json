@@ -13,6 +13,7 @@
     "core:window:allow-close",
     "core:window:allow-start-dragging",
     "core:window:allow-set-fullscreen",
+    "core:window:allow-set-progress-bar",
     "updater:default",
     "process:allow-restart",
     "core:app:allow-version",
