@@ -27,6 +27,19 @@ export function pickLocalPrewarm(entries: DownloadedEntry[], hevcDecodes: boolea
   };
 }
 
+/** How long to wait before asking again after a "skipped" or failed pre-warm. */
+export const PREWARM_RETRY_MS = 20_000;
+
+/** Done asking: a ready copy, or FFmpeg already on it. "skipped" and failures are worth a retry. */
+export function prewarmSettled(state: LocalPrewarmState | null): boolean {
+  return state === "ready" || state === "warming";
+}
+
+/** The watch route a pre-warm serves, as `/watch/:key` with `e` reach it (Next lands there). */
+export function localPrewarmRoute(mediaKey: string, episode: number | null | undefined): string {
+  return `${mediaKey}|${episode ?? ""}`;
+}
+
 /** Start preparing the next episode's file in the background (own FFmpeg, below-normal priority). */
 export function prewarmLocal(pick: LocalPrewarmPick): Promise<LocalPrewarmState | null> {
   if (!isTauri()) return Promise.resolve(null);

@@ -70,6 +70,11 @@ export function NextWatchDeck({
   const windows = useMemo(() => fitWindows(now), [now.getHours() * 60 + now.getMinutes()]); // eslint-disable-line react-hooks/exhaustive-deps
   const win = windows.find((w) => w.id === fitId) ?? windows[0];
   const filtering = win.id !== "any";
+  // A window that ran out ("Before 00:00" under 45 minutes from midnight) falls back to Any
+  // length: keep the choice in step, so the pill and the filter agree when time moves on.
+  useEffect(() => {
+    if (fitId !== win.id) setFitId(win.id);
+  }, [fitId, win.id]);
   useEffect(() => {
     if (!filtering) return;
     setNow(new Date());

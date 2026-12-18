@@ -19,7 +19,6 @@
 .tp-col-head h2 {
   margin: 2px 0 0;
   font: 750 clamp(19px, 2vw, 24px)/1.1 var(--f-disp);
-
   letter-spacing: -0.02em;
   color: var(--fg);
 }
@@ -168,7 +167,6 @@
 }
 .pm-identity h2 {
   font: 800 clamp(22px, 2.4vw, 30px)/1.04 var(--f-disp);
-
   letter-spacing: -0.02em;
   color: var(--fg);
 }
@@ -390,7 +388,6 @@
 }
 .ml-stat strong {
   font: 750 19px/1.15 var(--f-disp);
-
   letter-spacing: -0.02em;
   color: var(--fg);
   font-variant-numeric: tabular-nums;

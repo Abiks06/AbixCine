@@ -15,7 +15,6 @@
 }
 .browse-bar-top { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
 
-
 .browse-ctrls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .browse-genres { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 

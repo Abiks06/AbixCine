@@ -63,7 +63,7 @@
 }
 .kicker b { font-weight: 600; color: var(--tone-ink); }
 
-.kicker em {  letter-spacing: 0; text-transform: none;  }
+.kicker em { letter-spacing: 0; text-transform: none; }
 .hero-air-tag {
   display: inline-flex;
   align-items: center;
@@ -186,20 +186,16 @@
   pointer-events: none;
 }
 
-@media (max-width: 1200px) {
-}
 @media (max-width: 900px) {
-  .hero { grid-template-columns: 1fr;  }
+  .hero { grid-template-columns: 1fr; }
   .hero-viewport { grid-column: 1; grid-row: 1; height: clamp(240px, 40vh, 380px); border-bottom: 1px solid var(--line); }
   .hero-plinth { grid-column: 1; grid-row: 2; margin: 18px var(--pad) 22px; padding: 0; }
   .hero-bg .art img.art-fg { inset: 6% 8%; width: 84%; height: 88%; }
 }
 @media (max-height: 680px) {
-  .hero-plinth { margin: calc(var(--top) + 12px) 0 18px var(--pad); padding: 8px 0 0;  }
+  .hero-plinth { margin: calc(var(--top) + 12px) 0 18px var(--pad); padding: 8px 0 0; }
   .hero .desc { -webkit-line-clamp: 2; }
 }
-
-@media (prefers-reduced-motion: reduce) {  }
 
 /* ---------- taste calibration ribbon ---------- */
 .taste-ribbon {
@@ -251,15 +247,15 @@
 .shelves { display: flex; flex-direction: column; gap: 44px; padding-top: 26px; position: relative; }
 .shelf { position: relative; min-width: 0; }
 .shelves > .shelf { content-visibility: auto; contain-intrinsic-size: auto 340px; }
-.shelf-head { display: flex;  justify-content: space-between; gap: 12px 20px;    flex-wrap: wrap; }
+.shelf-head { display: flex; justify-content: space-between; gap: 12px 20px; flex-wrap: wrap; }
 .shelf-title { min-width: 0; }
 
-.shelf-title h2 {  text-wrap: balance; }
+.shelf-title h2 { text-wrap: balance; }
 
 .shelf-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 
-.more { display: inline-flex; align-items: center;  height: 30px;    letter-spacing: 0.01em;  background-color: var(--s1);   }
-.more:hover {  border-color: var(--line-3); background-color: var(--s2); }
+.more { display: inline-flex; align-items: center; height: 30px; letter-spacing: 0.01em; background-color: var(--s1); }
+.more:hover { border-color: var(--line-3); background-color: var(--s2); }
 .more svg { transition: transform var(--base) var(--ease-out); }
 .more:hover svg { transform: translate(2px, -2px); }
 .shelf-nav { display: flex; gap: 5px; }
@@ -297,10 +293,10 @@
   box-shadow: var(--glass-media-rim);
 }
 .reel-prog {
-  position: absolute; left: 0; right: 0; bottom: 0;  z-index: 3;
+  position: absolute; left: 0; right: 0; bottom: 0; z-index: 3;
   background: rgb(255 255 255 / 0.22);
 }
-.reel-prog i { display: block;  width: 100%; transform-origin: left;  }
+.reel-prog i { display: block; width: 100%; transform-origin: left; }
 .reel-lead-body {
   padding: 18px;
   display: flex;
@@ -309,10 +305,10 @@
   gap: 10px;
   min-width: 0;
 }
-.reel-kicker { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;  color: var(--fg3); }
+.reel-kicker { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--fg3); }
 
 .reel-lead-body h3 a:hover { color: var(--tone-ink); }
-.reel-timecode {  color: var(--fg2);  }
+.reel-timecode { color: var(--fg2); }
 .reel-timecode b { color: var(--tone-ink); font-weight: 600; }
 .reel-acts { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
 .reel-x:hover { color: var(--bad) !important; border-color: color-mix(in oklab, var(--bad) 50%, transparent) !important; }
@@ -329,7 +325,7 @@
 }
 
 .reel-item-hit { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; }
-.reel-item-th { position: relative;  aspect-ratio: 16 / 9;  overflow: hidden; flex: none; background: var(--s2); }
+.reel-item-th { position: relative; aspect-ratio: 16 / 9; overflow: hidden; flex: none; background: var(--s2); }
 .reel-item-th .art { position: absolute; inset: 0; aspect-ratio: auto; height: 100%; }
 .reel-item-tx { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 /* Two lines for the title: in a binge queue the name is how you find your show. */
@@ -341,11 +337,9 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-.reel-item-tx span {   color: var(--fg2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reel-item-tx span { color: var(--fg2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .reel-item-acts { display: flex; gap: 2px; flex: none; }
 
-@media (max-width: 1120px) {
-}
 @media (max-width: 680px) {
   .reel-lead { grid-template-columns: 1fr; }
 }
@@ -512,7 +506,7 @@
 /* ---------- cards (pure unobstructed frames + projection gate brackets) ---------- */
 .card { position: relative; flex: none; scroll-snap-align: start; width: clamp(244px, 20.5vw, 320px); contain: layout style; animation: rise var(--emph) var(--ease-out) both; animation-delay: calc(var(--i, 0) * 24ms); }
 .card.port { width: clamp(154px, 12.2vw, 198px); }
-.card-hit { display: flex; flex-direction: column;  text-align: left; border-radius: var(--r-md); outline-offset: 4px; transition: opacity var(--base) var(--ease); }
+.card-hit { display: flex; flex-direction: column; text-align: left; border-radius: var(--r-md); outline-offset: 4px; transition: opacity var(--base) var(--ease); }
 .card .art-wrap {
   position: relative;
   aspect-ratio: 16 / 9;
@@ -541,19 +535,14 @@
   border-color: color-mix(in oklab, var(--tone) 40%, var(--line-3));
 }
 
-
-
-@media (prefers-reduced-motion: reduce) {
-}
-
 .card-info { display: flex; flex-direction: column; gap: 4px; padding: 0 1px; min-width: 0; }
-.card-name { display: flex; align-items: baseline; gap: 7px; font-weight: 600;  line-height: 1.25; }
+.card-name { display: flex; align-items: baseline; gap: 7px; font-weight: 600; line-height: 1.25; }
 .card-name-tx { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .card-name .star, .card-name .move { font-size: 11px; flex: none; }
-.card-sub { display: flex; align-items: center; gap: 7px;   white-space: nowrap; overflow: hidden; min-height: 18px; }
+.card-sub { display: flex; align-items: center; gap: 7px; white-space: nowrap; overflow: hidden; min-height: 18px; }
 .card-genre { overflow: hidden; text-overflow: ellipsis; }
-.prog { position: absolute; z-index: 3;      overflow: hidden; }
-.prog i { display: block; height: 100%; width: 100%;  transform-origin: left; }
+.prog { position: absolute; z-index: 3; overflow: hidden; }
+.prog i { display: block; height: 100%; width: 100%; transform-origin: left; }
 
 .card-acts {
   position: absolute;
@@ -858,7 +847,7 @@
 
 /* fallback ranked style if Row ranked is used */
 .rank { position: relative; display: flex; flex-direction: column; gap: 6px; flex: none; scroll-snap-align: start; }
-.rank-n { font: 700 11px var(--f-mono); color: var(--tone-ink);  }
+.rank-n { font: 700 11px var(--f-mono); color: var(--tone-ink); }
 .rank .card { animation: none; }
 
 /* ---------- discover shelves: streaming services, genre tiles ---------- */

@@ -766,7 +766,6 @@
   .tp-servers-pop { left: 0; right: auto; }
 }
 .tp-servers-pop > .smart {
-  -webkit-backdrop-filter: var(--glass-blur-lg);
   border-radius: 16px;
 }
 
@@ -792,7 +791,6 @@
 .tp-eps-title {
   margin: 0;
   font: 750 22px/1.1 var(--f-disp);
-
   letter-spacing: -0.02em;
   color: var(--fg);
 }

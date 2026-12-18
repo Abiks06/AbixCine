@@ -33,7 +33,14 @@ import {
 } from "../lib/catalog";
 import { fmtDate } from "../lib/format";
 import { canDecodeHevc } from "../lib/hevcSupport";
-import { cancelLocalPrewarm, pickLocalPrewarm, prewarmLocal } from "../lib/localPrewarm";
+import {
+  cancelLocalPrewarm,
+  localPrewarmRoute,
+  pickLocalPrewarm,
+  PREWARM_RETRY_MS,
+  prewarmLocal,
+  prewarmSettled,
+} from "../lib/localPrewarm";
 import type { MediaDetail } from "../lib/types";
 import { getEntry, getResumePosition, isDone, isOngoingMedia, saveProgress } from "../lib/progress";
 import { scrobble, watchedFrom } from "../lib/scrobble";
@@ -251,12 +258,14 @@ export function Watch() {
    */
   const [hushOver, setHushOver] = useState(false);
   const [boardOpen, setBoardOpen] = useState(false);
+  // Once per watched episode, not per session: the session only appears once the title's details
+  // load, and restarting the hush then would leave a cold load silent for twice as long.
   useEffect(() => {
     setHushOver(false);
     setBoardOpen(false);
     const t = setTimeout(() => setHushOver(true), ENTRY_HUSH_MS);
     return () => clearTimeout(t);
-  }, [session]);
+  }, [key, season, episode, audio]);
 
   // Play as soon as there's a winner. Someone who opened the board to compare servers gets a
   // beat to see which one won first.
@@ -304,11 +313,24 @@ export function Watch() {
   const scrobbled = useRef("");
   const prefetchedKeyRef = useRef("");
   const prefetchedSessionRef = useRef<SourceSession | null>(null);
+  /** reqKey of the next episode already pre-warmed (or being asked for). */
   const prewarmedLocalRef = useRef("");
-  // The pre-warm outlives episode changes (Next adopts it); only leaving the player stops it.
+  /** The route the pre-warm serves; Next lands on it and playback adopts the pre-warm. */
+  const prewarmRouteRef = useRef("");
+  /** After a "skipped" or failed pre-warm, when to ask again. */
+  const prewarmRetryAtRef = useRef(0);
+  // Moving onto the pre-warmed episode keeps it; any other route (another show, another
+  // episode) stops it, and so does leaving the player.
+  useEffect(() => {
+    if (prewarmRouteRef.current && prewarmRouteRef.current !== localPrewarmRoute(key, episode)) {
+      cancelLocalPrewarm();
+      prewarmRouteRef.current = "";
+      prewarmedLocalRef.current = "";
+    }
+  }, [key, episode]);
   useEffect(
     () => () => {
-      if (prewarmedLocalRef.current) cancelLocalPrewarm();
+      if (prewarmRouteRef.current) cancelLocalPrewarm();
     },
     [],
   );
@@ -334,10 +356,18 @@ export function Watch() {
         if (nextReq && downloaded.length > 0) {
           // Downloaded next episode: have Rust convert it now, so Next starts from a ready copy.
           const k = reqKey(nextReq);
-          if (prewarmedLocalRef.current !== k) {
+          if (prewarmedLocalRef.current !== k && Date.now() >= prewarmRetryAtRef.current) {
             prewarmedLocalRef.current = k;
             const pick = pickLocalPrewarm(downloaded, canDecodeHevc());
-            if (pick) void prewarmLocal(pick);
+            if (pick) {
+              prewarmRouteRef.current = localPrewarmRoute(nextReq.media.key, nextReq.episode);
+              void prewarmLocal(pick).then((state) => {
+                if (prewarmSettled(state) || prewarmedLocalRef.current !== k) return;
+                // Skipped (this episode is still converting) or failed: ask again shortly.
+                prewarmedLocalRef.current = "";
+                prewarmRetryAtRef.current = Date.now() + PREWARM_RETRY_MS;
+              });
+            }
           }
         } else if (nextReq && navigator.onLine !== false) {
           const k = reqKey(nextReq);
@@ -580,7 +610,7 @@ export function Watch() {
   });
   if (!showBoard) {
     return (
-      <div className="race-page race-calm">
+      <div className="race-page race-calm" aria-busy={!pick}>
         <Ambient media={d ?? undefined} />
         <div className="race-bg" aria-hidden>
           {d && <Art media={d} variant="backdrop" hd />}
@@ -590,6 +620,11 @@ export function Watch() {
           <button className="back" onClick={back}><Icon name="back" size={18} /> Back</button>
           <button className="back" onClick={openInfo}><Icon name="info" size={16} /> Details</button>
         </div>
+        {!hushOver && (
+          <p className="sr-only" role="status" aria-live="polite">
+            {`Loading ${[d?.title, chip].filter(Boolean).join(" · ") || thing}`}
+          </p>
+        )}
         {hushOver && (
           <div className="race-pill" role="status" aria-live="polite">
             <span className={`race-pill-dot ${pick ? "ok" : ""}`} aria-hidden />

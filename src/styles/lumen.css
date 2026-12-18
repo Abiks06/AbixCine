@@ -696,7 +696,7 @@ input[type="text"], input[type="search"], input[type="url"], input[type="passwor
   transition: width 360ms var(--ease-out), background-color var(--base) var(--ease);
 }
 .hs-btn:hover { background-color: rgb(255 255 255 / 0.6); border: 0; }
-.hs-btn.on { flex: none; width: 44px; background-color: rgb(255 255 255 / 0.28);  border: 0; }
+.hs-btn.on { flex: none; width: 44px; background-color: rgb(255 255 255 / 0.28); border: 0; }
 /* home.css paints a tinted gradient on these states: the pill is a flat fill here. */
 .hs-btn, .hs-btn:hover, .hs-btn.on { background-image: none; }
 /* No running bar (reduced motion): fill the current dot so it still stands out. */

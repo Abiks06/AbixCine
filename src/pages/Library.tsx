@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { DownloadsVault } from "../components/DownloadsVault";
 import { DriveSection } from "../components/Drive";
@@ -6,11 +6,14 @@ import { Icon } from "../components/Icon";
 import { folderLabel } from "../components/TitleBar";
 import { useAuth } from "../lib/account";
 import { computeActivityStats } from "../lib/activityStats";
+import { useDownloadedItems } from "../lib/downloads";
+import { groupDrive } from "../lib/library";
 import { useOnlineStatus } from "../lib/online";
 import { useProgressStore } from "../lib/progress";
 import { useSettings } from "../lib/settings";
 import { useSlidingIndicator } from "../lib/useSlidingIndicator";
 import { useWatchlist } from "../lib/watchlist";
+import { scanLibrary } from "../sources/local";
 import { MyListPanel } from "./MyList";
 
 export type LibraryTab = "list" | "history" | "offline";
@@ -25,6 +28,38 @@ const TABS: { id: LibraryTab; label: string; icon: "bookmark" | "clock" | "drive
 export function libraryTabFrom(param: string | null, online: boolean): LibraryTab {
   if (param === "list" || param === "history" || param === "offline") return param;
   return online ? "list" : "offline";
+}
+
+/**
+ * Titles that play from this PC: downloaded titles plus titles in the library folders (from the
+ * shared, cached folder scan; no catalog lookups), so the tab counts titles like the other two.
+ * Files inside the downloads folder are already counted as downloads. Null until the scan answers.
+ */
+function useOnThisPcCount(rescan: number): number | null {
+  const s = useSettings();
+  const downloads = useDownloadedItems();
+  const [folderTitles, setFolderTitles] = useState<number | null>(null);
+  const paths = s.libraryPaths.join("|");
+  useEffect(() => {
+    let live = true;
+    if (!s.libraryPaths.length) {
+      setFolderTitles(0);
+      return;
+    }
+    const dl = s.downloadsPath?.toLowerCase();
+    scanLibrary(s.libraryPaths)
+      .then((files) => {
+        if (!live) return;
+        const own = dl ? files.filter((f) => !f.path.toLowerCase().startsWith(dl)) : files;
+        setFolderTitles(groupDrive(own).length);
+      })
+      .catch(() => live && setFolderTitles(null));
+    return () => {
+      live = false;
+    };
+  }, [paths, s.downloadsPath, rescan]); // eslint-disable-line react-hooks/exhaustive-deps
+  const downloadedTitles = useMemo(() => new Set(downloads.map((e) => e.canonicalKey || e.mediaKey)).size, [downloads]);
+  return folderTitles == null ? null : downloadedTitles + folderTitles;
 }
 
 /**
@@ -43,7 +78,8 @@ export function Library() {
   const list = useWatchlist();
   const progress = useProgressStore();
   const historyCount = useMemo(() => computeActivityStats(Object.values(progress), 0).history.length, [progress]);
-  const count: Record<LibraryTab, number | null> = { list: list.length, history: historyCount, offline: null };
+  const offlineCount = useOnThisPcCount(rescan);
+  const count: Record<LibraryTab, number | null> = { list: list.length, history: historyCount, offline: offlineCount };
 
   return (
     <div className="page">

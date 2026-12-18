@@ -117,7 +117,7 @@ fn cleanup_hls_session_dir() {
     set_active_hls_session_dir(None);
 }
 
-fn spawn_prune_local_media_cache(cache_dir: PathBuf, preserve: Option<PathBuf>) {
+fn spawn_prune_local_media_cache(cache_dir: PathBuf, preserve: Vec<PathBuf>) {
     if PRUNE_IN_FLIGHT
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .is_err()
@@ -132,7 +132,7 @@ fn spawn_prune_local_media_cache(cache_dir: PathBuf, preserve: Option<PathBuf>) 
             }
         }
         let _reset = ResetFlag;
-        prune_local_media_cache(&cache_dir, LOCAL_MEDIA_CACHE_CAP_BYTES, preserve.as_deref());
+        prune_local_media_cache(&cache_dir, LOCAL_MEDIA_CACHE_CAP_BYTES, &protected_cache_paths(preserve));
     });
 }
 
@@ -986,7 +986,7 @@ fn sweep_partials(dir: &Path) {
 }
 
 /// Evict oldest completed conversions in `local-media` once total size exceeds `max_bytes`.
-fn prune_local_media_cache(cache_dir: &Path, max_bytes: u64, preserve: Option<&Path>) {
+fn prune_local_media_cache(cache_dir: &Path, max_bytes: u64, preserve: &[PathBuf]) {
     let Ok(entries) = std::fs::read_dir(cache_dir) else { return };
     let mut items: Vec<(PathBuf, bool, u64, std::time::SystemTime)> = Vec::new();
     let mut total: u64 = 0;
@@ -1005,7 +1005,7 @@ fn prune_local_media_cache(cache_dir: &Path, max_bytes: u64, preserve: Option<&P
             continue;
         };
         total = total.saturating_add(len);
-        if preserve.is_some_and(|p| p == path) {
+        if preserve.contains(&path) {
             continue;
         }
         let modified = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
@@ -1387,7 +1387,7 @@ mod local_media_tests {
         std::thread::sleep(std::time::Duration::from_millis(25));
         std::fs::write(&f3, vec![3u8; 60]).unwrap();
 
-        prune_local_media_cache(&dir.0, 120, Some(&f1));
+        prune_local_media_cache(&dir.0, 120, std::slice::from_ref(&f1));
         assert!(f1.is_file(), "preserved file should not be evicted");
         assert!(!f2.is_file(), "oldest non-preserved file should be evicted");
         assert!(f3.is_file(), "newest file should remain under budget");
@@ -1415,37 +1415,65 @@ mod local_media_tests {
         assert_eq!(resolved_from_bundle.as_deref(), Some(bundled_tool.as_path()));
     }
 
+    // One test for all of the pre-warm slot rules: they share process-wide slots.
     #[test]
-    fn prewarm_is_adopted_only_for_its_own_live_folder() {
-        let a = PathBuf::from("cache/hls-aaaa");
-        let b = PathBuf::from("cache/hls-bbbb");
-        let entry = |dir: &PathBuf, done: bool, stopping: bool| LocalPrewarm {
+    fn prewarm_slot_handover_stop_and_cache_protection() {
+        let root = TempDirGuard::new("prewarm-slot");
+        let a = root.0.join("hls-aaaa");
+        let b = root.0.join("hls-bbbb");
+        let entry = |dir: &PathBuf, done: bool| LocalPrewarm {
             dir: dir.clone(),
             pid: 0,
             use_fmp4: true,
             done: Arc::new(AtomicBool::new(done)),
             error: Arc::new(Mutex::new(None)),
-            stopping,
         };
+        let prep = || *local_prepare_pid_slot().lock().unwrap_or_else(|e| e.into_inner());
 
-        *local_prewarm_slot() = Some(entry(&a, false, false));
-        assert!(adopt_local_prewarm(&b).is_none(), "another episode's folder");
-        let taken = adopt_local_prewarm(&a).expect("its own running pre-warm");
+        // Adoption: only its own running folder, registered as the prepare in flight in one step.
+        *local_prepare_pid_slot().lock().unwrap() = None;
+        *local_prewarm_slot() = Some(entry(&a, false));
+        assert!(adopt_local_prewarm(&b, Some(7)).is_none(), "another episode's folder");
+        assert_eq!(prep(), None);
+        let taken = adopt_local_prewarm(&a, Some(7)).expect("its own running pre-warm");
         assert_eq!(taken.dir, a);
+        assert_eq!(prep(), Some((7, 0)), "registered before the slot lock is released");
         assert!(local_prewarm_slot().is_none(), "adoption takes it out of the slot");
+        *local_prepare_pid_slot().lock().unwrap() = None;
 
-        *local_prewarm_slot() = Some(entry(&a, true, false));
-        assert!(adopt_local_prewarm(&a).is_none(), "already exited");
-        *local_prewarm_slot() = Some(entry(&a, false, true));
-        assert!(adopt_local_prewarm(&a).is_none(), "being stopped");
+        *local_prewarm_slot() = Some(entry(&a, true));
+        assert!(adopt_local_prewarm(&a, Some(8)).is_none(), "already exited");
+        assert_eq!(prep(), None);
 
-        *local_prewarm_slot() = Some(entry(&a, false, false));
+        // Pruning keeps the live pre-warm's folder and what playback reads.
+        *local_prewarm_slot() = Some(entry(&a, false));
+        *PLAYBACK_CACHE_PATH.lock().unwrap() = Some(b.clone());
+        let kept = protected_cache_paths(vec![]);
+        assert!(kept.contains(&a) && kept.contains(&b));
+        *PLAYBACK_CACHE_PATH.lock().unwrap() = None;
+
+        // Stop waits for the exit, then drops the unfinished folder, and leaves the slot empty.
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::write(a.join("playlist.m3u8"), "#EXTM3U\n#EXTINF:4.0,\nseg_00000.m4s\n").unwrap();
+        let live = entry(&a, false);
+        let exit = Arc::clone(&live.done);
+        *local_prewarm_slot() = Some(live);
+        let exiting = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            exit.store(true, Ordering::Release);
+        });
         stop_local_prewarm();
-        let slot = local_prewarm_slot();
-        let w = slot.as_ref().expect("stays until its thread sees the exit");
-        assert!(w.stopping);
-        drop(slot);
-        *local_prewarm_slot() = None;
+        exiting.join().unwrap();
+        assert!(local_prewarm_slot().is_none());
+        assert!(!a.exists(), "unfinished folder removed once FFmpeg has exited");
+
+        // A finished folder is kept: it's a cache hit for Next.
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(b.join("playlist.m3u8"), "#EXTM3U\n#EXTINF:4.0,\nseg_00000.m4s\n#EXT-X-ENDLIST\n").unwrap();
+        *local_prewarm_slot() = Some(entry(&b, true));
+        stop_local_prewarm();
+        assert!(b.join("playlist.m3u8").is_file());
+        stop_local_prewarm();
     }
 
     #[test]
@@ -1807,6 +1835,10 @@ fn local_hls_command(
 
 /// A next-episode pre-warm in flight: FFmpeg writing the same HLS folder `prepare_local_media`
 /// would, at below-normal priority, so pressing Next finds it finished or part-way done.
+///
+/// Ownership: while it sits in `LOCAL_PREWARM` the pre-warm owns its folder. Playback adopting
+/// it, or `stop_local_prewarm`, takes it out of the slot first; its thread never deletes anything,
+/// so a folder can't be removed from under a prepare that has started writing it again.
 struct LocalPrewarm {
     dir: PathBuf,
     pid: u32,
@@ -1814,42 +1846,56 @@ struct LocalPrewarm {
     /// Set once FFmpeg has exited (after `error`, when it failed).
     done: Arc<AtomicBool>,
     error: Arc<Mutex<Option<String>>>,
-    /// Told to stop: no longer adoptable, and its folder is dropped when it exits.
-    stopping: bool,
 }
 
 fn local_prewarm_slot() -> std::sync::MutexGuard<'static, Option<LocalPrewarm>> {
     LOCAL_PREWARM.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Hand a still-running pre-warm of `dir` over to playback. It leaves the slot, so its
-/// thread knows the folder is no longer its own to clean up.
-fn adopt_local_prewarm(dir: &Path) -> Option<LocalPrewarm> {
-    let mut slot = local_prewarm_slot();
-    let adoptable = slot
-        .as_ref()
-        .is_some_and(|w| w.dir == dir && !w.stopping && !w.done.load(Ordering::Acquire));
-    if adoptable {
-        slot.take()
-    } else {
-        None
-    }
+/// A foreground prepare's FFmpeg is still running (the playing episode converting, say).
+fn foreground_prepare_running() -> bool {
+    local_prepare_pid_slot().lock().unwrap_or_else(|e| e.into_inner()).is_some()
 }
 
-/// Stop the pre-warm, if one is running. Playback always comes first.
+/// Hand a still-running pre-warm of `dir` over to playback. Its pid is registered as the prepare
+/// in flight while the pre-warm slot is still locked: its thread clears that registration on
+/// exit under the same lock order (pre-warm slot, then prepare slot), so a pid that exits during
+/// the handover is never left registered.
+fn adopt_local_prewarm(dir: &Path, expected_gen: Option<u64>) -> Option<LocalPrewarm> {
+    let mut slot = local_prewarm_slot();
+    if !slot.as_ref().is_some_and(|w| w.dir == dir && !w.done.load(Ordering::Acquire)) {
+        return None;
+    }
+    let warm = slot.take()?;
+    if let Some(g) = expected_gen {
+        *local_prepare_pid_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some((g, warm.pid));
+    }
+    drop(slot);
+    Some(warm)
+}
+
+/// Stop the pre-warm, if any, wait for its FFmpeg to exit, and drop its unfinished folder.
+/// Callers hold `MEDIA_PREPARE_LOCK`, so no prepare can start writing that folder meanwhile.
 fn stop_local_prewarm() {
-    let pid = {
-        let mut slot = local_prewarm_slot();
-        match slot.as_mut() {
-            Some(w) if !w.stopping && !w.done.load(Ordering::Acquire) => {
-                w.stopping = true;
-                Some(w.pid)
-            }
-            _ => None,
-        }
+    let Some(warm) = local_prewarm_slot().take() else {
+        return;
     };
-    if let Some(pid) = pid {
-        terminate_pid(pid);
+    if !warm.done.load(Ordering::Acquire) {
+        terminate_pid(warm.pid);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !warm.done.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+    }
+    // Exit not confirmed: leave the folder (the next writer wipes it, pruning bounds it).
+    if !warm.done.load(Ordering::Acquire) {
+        return;
+    }
+    let complete = std::fs::read_to_string(warm.dir.join("playlist.m3u8"))
+        .map(|t| hls_playlist_complete(&t))
+        .unwrap_or(false);
+    if !complete {
+        let _ = std::fs::remove_dir_all(&warm.dir);
     }
 }
 
@@ -1881,7 +1927,8 @@ enum LocalPrewarmState {
     Ready,
     /// FFmpeg is preparing it in the background (now, or from an earlier call).
     Warming,
-    /// Can't pre-warm here (no FFmpeg, or no loopback gateway to serve HLS from).
+    /// Not now: the playing episode is still converting, or this machine can't (no FFmpeg, or no
+    /// loopback gateway to serve HLS from). The player may ask again later.
     Skipped,
 }
 
@@ -1897,7 +1944,8 @@ fn prewarm_local_media_file(
     use std::io::Read;
     use std::process::Stdio;
 
-    let _prep_lock = MEDIA_PREPARE_LOCK.lock().map_err(|e| e.to_string())?;
+    // The slow parts (ffprobe, the encoder probe) run before the prepare lock is taken, so
+    // pressing Next right at 75% never waits on them.
     let canonical = ensure_in_library_roots(&path)?;
     let extension = canonical.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     if !ext_in(&canonical, VIDEO_EXTS) || extension == "m3u8" {
@@ -1906,6 +1954,10 @@ fn prewarm_local_media_file(
     let (len, modified) = local_file_stamp(&canonical)?;
     if local_cache_ready(&cache_dir, &canonical, len, modified, None, transcode_hevc) {
         return Ok(LocalPrewarmState::Ready);
+    }
+    // Never compete with the playing episode's own conversion for the CPU or the encoder.
+    if foreground_prepare_running() {
+        return Ok(LocalPrewarmState::Skipped);
     }
     // Also warms the ffprobe cache, which saves the probe when the episode starts.
     let probe = probe_local_media_cached(&canonical, &ffprobe)?;
@@ -1924,20 +1976,6 @@ fn prewarm_local_media_file(
         return Ok(LocalPrewarmState::Skipped);
     }
     let dir = cache_dir.join(&hls_name);
-
-    {
-        let slot = local_prewarm_slot();
-        if slot
-            .as_ref()
-            .is_some_and(|w| w.dir == dir && !w.stopping && !w.done.load(Ordering::Acquire))
-        {
-            return Ok(LocalPrewarmState::Warming);
-        }
-    }
-    stop_local_prewarm();
-
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let (copy_audio, target_channels) = local_audio_plan(&probe, None);
     let v_codec = primary_video_codec(&probe);
     let (mut command, use_fmp4) = local_hls_command(
@@ -1960,6 +1998,25 @@ fn prewarm_local_media_file(
         const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
         command.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
     }
+
+    let _prep_lock = MEDIA_PREPARE_LOCK.lock().map_err(|e| e.to_string())?;
+    // Checked again under the lock: playback may have started while this probed.
+    if foreground_prepare_running() {
+        return Ok(LocalPrewarmState::Skipped);
+    }
+    if local_prewarm_slot()
+        .as_ref()
+        .is_some_and(|w| w.dir == dir && !w.done.load(Ordering::Acquire))
+    {
+        return Ok(LocalPrewarmState::Warming);
+    }
+    stop_local_prewarm();
+    // A pre-warm of this file may have just finished.
+    if local_cache_ready(&cache_dir, &canonical, len, modified, None, transcode) {
+        return Ok(LocalPrewarmState::Ready);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(e) => {
@@ -1976,8 +2033,8 @@ fn prewarm_local_media_file(
         use_fmp4,
         done: Arc::clone(&done),
         error: Arc::clone(&error),
-        stopping: false,
     });
+    spawn_prune_local_media_cache(cache_dir, vec![dir]);
 
     std::thread::spawn(move || {
         let _guard = ActivePidGuard::new(pid);
@@ -1986,18 +2043,12 @@ fn prewarm_local_media_file(
             let _ = se.read_to_string(&mut detail);
         }
         let ok = child.wait().is_ok_and(|s| s.success());
-        // Still in the slot: nobody adopted it, so the folder is ours to tidy.
-        let owned = {
+        {
+            // Same lock order as `adopt_local_prewarm`: pre-warm slot, then prepare slot.
             let mut slot = local_prewarm_slot();
             if slot.as_ref().is_some_and(|w| w.pid == pid) {
                 slot.take();
-                true
-            } else {
-                false
             }
-        };
-        {
-            // Adopted by playback: it registered this pid as the prepare in flight.
             let mut prep = local_prepare_pid_slot().lock().unwrap_or_else(|e| e.into_inner());
             if prep.is_some_and(|(_, p)| p == pid) {
                 *prep = None;
@@ -2006,12 +2057,6 @@ fn prewarm_local_media_file(
         if !ok {
             if let Ok(mut slot) = error.lock() {
                 *slot = Some(local_convert_error(&detail));
-            }
-            let complete = std::fs::read_to_string(dir.join("playlist.m3u8"))
-                .map(|t| hls_playlist_complete(&t))
-                .unwrap_or(false);
-            if owned && !complete {
-                let _ = std::fs::remove_dir_all(&dir);
             }
         }
         done.store(true, Ordering::Release);
@@ -2041,8 +2086,40 @@ async fn prewarm_local_media(
 }
 
 #[tauri::command]
-fn cancel_local_prewarm() {
-    stop_local_prewarm();
+async fn cancel_local_prewarm() {
+    let _ = tauri::async_runtime::spawn_blocking(|| {
+        let _prep_lock = MEDIA_PREPARE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        stop_local_prewarm();
+    })
+    .await;
+}
+
+/// Where playback reads from now (a cache folder or converted file): pruning never removes it.
+static PLAYBACK_CACHE_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Playback is about to read `path` from the cache: protect it, and keep the cache under its cap
+/// (cache hits prune too, so a pre-warmed binge can't grow past it).
+fn use_playback_cache(cache_dir: &Path, path: &Path) {
+    *PLAYBACK_CACHE_PATH.lock().unwrap_or_else(|e| e.into_inner()) = Some(path.to_path_buf());
+    spawn_prune_local_media_cache(cache_dir.to_path_buf(), vec![path.to_path_buf()]);
+}
+
+/// Cache entries pruning must keep: the ones named, what playback reads, the live seek session
+/// and the pre-warm still writing.
+fn protected_cache_paths(mut preserve: Vec<PathBuf>) -> Vec<PathBuf> {
+    if let Some(p) = PLAYBACK_CACHE_PATH.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        preserve.push(p);
+    }
+    if let Some(p) = ACTIVE_HLS_SESSION_DIR
+        .get()
+        .and_then(|m| m.lock().unwrap_or_else(|e| e.into_inner()).clone())
+    {
+        preserve.push(p);
+    }
+    if let Some(w) = local_prewarm_slot().as_ref() {
+        preserve.push(w.dir.clone());
+    }
+    preserve
 }
 
 fn is_prepare_superseded(expected_gen: Option<u64>) -> bool {
@@ -2098,6 +2175,7 @@ fn prepare_local_media_file(
         if let Ok(text) = std::fs::read_to_string(&pl) {
             if hls_playlist_complete(&text) && hls_playlist_segment_count(&text) > 0 {
                 let dur = hls_playlist_duration(&text);
+                use_playback_cache(&cache_dir, &cache_dir.join(&fast_hls_name));
                 return Ok(PreparedLocalMedia {
                     url: hls_url,
                     is_hls: true,
@@ -2109,6 +2187,7 @@ fn prepare_local_media_file(
     }
     let fast_output = cache_path_for(audio_index, transcode_hevc);
     if fast_output.metadata().map(|m| m.len() > 0).unwrap_or(false) {
+        use_playback_cache(&cache_dir, &fast_output);
         return Ok(PreparedLocalMedia {
             url: fast_output.to_string_lossy().into_owned(),
             is_hls: false,
@@ -2149,6 +2228,7 @@ fn prepare_local_media_file(
         if let Ok(text) = std::fs::read_to_string(&pl) {
             if hls_playlist_complete(&text) && hls_playlist_segment_count(&text) > 0 {
                 let dur = hls_playlist_duration(&text);
+                use_playback_cache(&cache_dir, &hls_dir);
                 return Ok(PreparedLocalMedia {
                     url: hls_url,
                     is_hls: true,
@@ -2161,6 +2241,7 @@ fn prepare_local_media_file(
 
     let output = cache_path_for(chosen_audio, transcode);
     if output.metadata().map(|m| m.len() > 0).unwrap_or(false) {
+        use_playback_cache(&cache_dir, &output);
         return Ok(PreparedLocalMedia {
             url: output.to_string_lossy().into_owned(),
             is_hls: false,
@@ -2200,9 +2281,25 @@ fn prepare_local_media_file(
     if let Some(hls_url) = gateway::local_hls_url(&active_hls_name, "playlist.m3u8") {
         // The next-episode pre-warm may already be writing this very folder: take its running
         // FFmpeg over instead of deleting the segments it made. Any other pre-warm gives way.
-        let adopted = if is_session_seek { None } else { adopt_local_prewarm(&active_hls_dir) };
+        let adopted = if is_session_seek { None } else { adopt_local_prewarm(&active_hls_dir, expected_gen) };
         if adopted.is_none() {
             stop_local_prewarm();
+            // A pre-warm of this file may have finished since the cache check above.
+            if !is_session_seek {
+                if let Ok(text) = std::fs::read_to_string(active_hls_dir.join("playlist.m3u8")) {
+                    if hls_playlist_complete(&text) && hls_playlist_segment_count(&text) > 0 {
+                        let dur = hls_playlist_duration(&text);
+                        cleanup_hls_session_dir();
+                        use_playback_cache(&cache_dir, &active_hls_dir);
+                        return Ok(PreparedLocalMedia {
+                            url: hls_url,
+                            is_hls: true,
+                            duration_sec: duration_sec.or((dur > 0.0).then_some(dur)),
+                            start_offset_sec: None,
+                        });
+                    }
+                }
+            }
         }
         if is_session_seek {
             set_active_hls_session_dir(Some(active_hls_dir.clone()));
@@ -2227,14 +2324,12 @@ fn prepare_local_media_file(
         let startup_done = Arc::new(AtomicBool::new(false));
 
         let (child_pid, use_fmp4, bg_done, bg_error) = if let Some(warm) = adopted {
-            if let Some(g) = expected_gen {
-                let mut slot = local_prepare_pid_slot().lock().unwrap_or_else(|e| e.into_inner());
-                *slot = Some((g, warm.pid));
-                drop(slot);
-                if is_prepare_superseded(expected_gen) {
-                    terminate_pid(warm.pid);
-                    return Err("cancelled".into());
-                }
+            // Already registered as the prepare in flight by `adopt_local_prewarm`. Superseded,
+            // its unfinished folder is left alone, as a superseded prepare's is: the prepare that
+            // replaced it may be about to write that very folder.
+            if is_prepare_superseded(expected_gen) {
+                terminate_pid(warm.pid);
+                return Err("cancelled".into());
             }
             raise_process_priority(warm.pid);
             (warm.pid, warm.use_fmp4, warm.done, warm.error)
@@ -2350,7 +2445,7 @@ fn prepare_local_media_file(
             (child_pid, use_fmp4, bg_done, bg_error)
         };
         drop(prep_lock.take());
-        spawn_prune_local_media_cache(cache_dir.clone(), Some(active_hls_dir.clone()));
+        use_playback_cache(&cache_dir, &active_hls_dir);
 
         let playlist_path = active_hls_dir.join("playlist.m3u8");
         let init_path = active_hls_dir.join("init.mp4");
@@ -2456,7 +2551,7 @@ fn prepare_local_media_file(
         }
     }
     drop(prep_lock.take());
-    spawn_prune_local_media_cache(cache_dir.clone(), Some(output.clone()));
+    use_playback_cache(&cache_dir, &output);
     let stderr_handle = child.stderr.take().map(|mut se| {
         std::thread::spawn(move || {
             let mut s = String::new();
@@ -3435,7 +3530,7 @@ pub fn run() {
                 register_local_media_cache_root(&dir);
                 std::thread::spawn(move || {
                     sweep_partials(&dir);
-                    prune_local_media_cache(&dir, LOCAL_MEDIA_CACHE_CAP_BYTES, None);
+                    prune_local_media_cache(&dir, LOCAL_MEDIA_CACHE_CAP_BYTES, &[]);
                 });
             }
             // Ad, tracker and pop-up shield on the main window, covering every embedded frame.

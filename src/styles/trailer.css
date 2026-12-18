@@ -18,7 +18,6 @@
 }
 
 .trailer-pane {
-  
   isolation: isolate;
   width: min(1120px, 100%, calc((100vh - 150px) * 16 / 9 + 28px));
   display: flex;
@@ -26,9 +25,6 @@
   gap: 10px;
   padding: 12px 14px 14px;
   border-radius: 20px;
-  
-  -webkit-backdrop-filter: var(--glass-blur-lg);
-  
   transform-origin: 50% 55%;
   animation: trailerIn 300ms var(--ease-out) both;
 }

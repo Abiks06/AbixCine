@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DownloadedEntry } from "./downloads";
-import { pickLocalPrewarm } from "./localPrewarm";
+import { localPrewarmRoute, pickLocalPrewarm, prewarmSettled } from "./localPrewarm";
 
 const entry = (over: Partial<DownloadedEntry>): DownloadedEntry => ({
   id: "x",
@@ -57,5 +57,19 @@ describe("pickLocalPrewarm", () => {
 
   it("returns null with no entries", () => {
     expect(pickLocalPrewarm([], true)).toBeNull();
+  });
+});
+
+describe("pre-warm retry and route", () => {
+  it("stops asking once a copy is ready or warming, retries after skipped or failed", () => {
+    expect(prewarmSettled("ready")).toBe(true);
+    expect(prewarmSettled("warming")).toBe(true);
+    expect(prewarmSettled("skipped")).toBe(false);
+    expect(prewarmSettled(null)).toBe(false);
+  });
+
+  it("names the route Next lands on", () => {
+    expect(localPrewarmRoute("anilist:2", 1)).toBe("anilist:2|1");
+    expect(localPrewarmRoute("tmdb:movie:5", undefined)).toBe("tmdb:movie:5|");
   });
 });
