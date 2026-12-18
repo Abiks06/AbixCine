@@ -5,6 +5,7 @@ mod gateway;
 mod shield;
 mod stream;
 mod torrent;
+mod trickplay;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -170,7 +171,7 @@ fn local_prepare_pid_slot() -> &'static Mutex<Option<(u64, u32)>> {
     LOCAL_PREPARE_PID.get_or_init(|| Mutex::new(None))
 }
 
-fn terminate_pid(pid: u32) {
+pub(crate) fn terminate_pid(pid: u32) {
     #[cfg(windows)]
     {
         use windows::Win32::Foundation::CloseHandle;
@@ -892,12 +893,69 @@ fn h264_encoder(ffmpeg: &Path) -> &'static str {
     })
 }
 
+/// The picture's width when it is HDR (PQ or HLG), or `None` for ordinary video.
+fn hdr_width(probe: &serde_json::Value) -> Option<u64> {
+    let video = probe.get("streams")?.as_array()?.iter().find(|s| {
+        s.get("codec_type").and_then(serde_json::Value::as_str) == Some("video") && !is_attached_pic_stream(s)
+    })?;
+    let transfer = video.get("color_transfer").and_then(serde_json::Value::as_str)?;
+    matches!(transfer, "smpte2084" | "arib-std-b67")
+        .then(|| video.get("width").and_then(serde_json::Value::as_u64).unwrap_or(3840))
+}
+
+const OPENCL_DEVICE_ARGS: [&str; 4] = ["-init_hw_device", "opencl=ocl", "-filter_hw_device", "ocl"];
+const OPENCL_TONEMAP: &str =
+    "format=p010le,hwupload,tonemap_opencl=tonemap=hable:desat=0:t=bt709:m=bt709:p=bt709:r=tv:format=nv12,hwdownload,format=nv12";
+
+/// The graphics card can tone-map (OpenCL). Checked once, on the first HDR conversion.
+fn opencl_tonemap_works(ffmpeg: &Path) -> bool {
+    static WORKS: OnceLock<bool> = OnceLock::new();
+    *WORKS.get_or_init(|| {
+        background_command(ffmpeg)
+            .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
+            .args(OPENCL_DEVICE_ARGS)
+            .args(["-f", "lavfi", "-i", "color=c=gray:s=320x240:d=0.1"])
+            .args(["-vf", &format!("format=p010le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc,{OPENCL_TONEMAP}")])
+            .args(["-f", "null", "-"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|st| st.success())
+    })
+}
+
+/// Filter that turns an HDR picture into ordinary (BT.709) video. Without it, converted HDR looked
+/// grey and washed out. Conversion has to outrun playback, so the picture is brought down first: a
+/// 4K tone-map runs slower than real time even on a good PC.
+fn hdr_to_sdr_filter(width: u64, gpu: bool) -> String {
+    let max = if gpu { 1920 } else { 1280 };
+    let scale = if width > max { format!("scale={max}:-2:flags=fast_bilinear,") } else { String::new() };
+    if gpu {
+        format!("{scale}{OPENCL_TONEMAP}")
+    } else {
+        format!(
+            "{scale}zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv"
+        )
+    }
+}
+
+/// FFmpeg arguments that go before the input when converting an HDR picture.
+fn hdr_device_args(ffmpeg: &Path, transcode: bool, hdr: Option<u64>) -> &'static [&'static str] {
+    if transcode && hdr.is_some() && opencl_tonemap_works(ffmpeg) { &OPENCL_DEVICE_ARGS } else { &[] }
+}
+
 /// FFmpeg arguments that convert the picture to 8-bit H.264 with a key frame every 4 s (one per
-/// HLS segment). 10-bit sources are brought down to 8-bit, which every decoder handles.
-fn h264_encode_args(ffmpeg: &Path) -> Vec<String> {
+/// HLS segment). 10-bit sources are brought down to 8-bit, which every decoder handles, and HDR
+/// (`hdr`: its width) is tone-mapped. Goes with `hdr_device_args` before the input.
+fn h264_encode_args(ffmpeg: &Path, hdr: Option<u64>) -> Vec<String> {
     let enc = h264_encoder(ffmpeg);
     let pix = if enc.starts_with("lib") { "yuv420p" } else { "nv12" };
-    let mut args: Vec<String> = vec!["-vf".into(), format!("format={pix}"), "-c:v".into(), enc.into()];
+    let filter = match hdr {
+        Some(w) => format!("{},format={pix}", hdr_to_sdr_filter(w, opencl_tonemap_works(ffmpeg))),
+        None => format!("format={pix}"),
+    };
+    let mut args: Vec<String> = vec!["-vf".into(), filter, "-c:v".into(), enc.into()];
     args.extend(
         ["-b:v", "8M", "-maxrate", "12M", "-bufsize", "16M", "-force_key_frames", "expr:gte(t,n_forced*4)"]
             .iter()
@@ -981,9 +1039,36 @@ fn media_needs_audio_conversion(path: &Path, probe: &serde_json::Value) -> bool 
     }
 }
 
+#[cfg(test)]
+mod hdr_tests {
+    use super::*;
+
+    #[test]
+    fn only_pq_and_hlg_count_as_hdr() {
+        let probe = |transfer: &str| {
+            serde_json::json!({"streams": [
+                {"codec_type": "video", "width": 600, "color_transfer": "smpte2084", "disposition": {"attached_pic": 1}},
+                {"codec_type": "video", "width": 3840, "color_transfer": transfer},
+            ]})
+        };
+        assert_eq!(hdr_width(&probe("smpte2084")), Some(3840));
+        assert_eq!(hdr_width(&probe("arib-std-b67")), Some(3840));
+        assert_eq!(hdr_width(&probe("bt709")), None);
+        assert_eq!(hdr_width(&serde_json::json!({"streams": [{"codec_type": "video", "width": 1920}]})), None);
+    }
+
+    #[test]
+    fn hdr_is_scaled_down_only_when_too_big_to_convert_live() {
+        assert!(hdr_to_sdr_filter(3840, true).starts_with("scale=1920:-2"));
+        assert!(hdr_to_sdr_filter(1920, true).starts_with("format=p010le"));
+        assert!(hdr_to_sdr_filter(1920, false).starts_with("scale=1280:-2"));
+        assert!(hdr_to_sdr_filter(1280, false).starts_with("zscale"));
+    }
+}
+
 /// FNV-1a over a list of parts. Cache file names must stay the same across Rust releases:
 /// `DefaultHasher` makes no such promise, and a toolchain update would orphan every cached file.
-fn stable_hash(parts: &[&[u8]]) -> u64 {
+pub(crate) fn stable_hash(parts: &[&[u8]]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for part in parts {
         for b in part.iter().chain(std::iter::once(&0xffu8)) {
@@ -1007,7 +1092,7 @@ fn mp4_audio_compatible(probe: &serde_json::Value) -> bool {
     !codecs.is_empty() && codecs.iter().all(|c| ["aac", "mp3", "opus", "flac"].contains(c))
 }
 
-fn dir_size_bytes(dir: &Path) -> u64 {
+pub(crate) fn dir_size_bytes(dir: &Path) -> u64 {
     let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
     entries
         .flatten()
@@ -1624,6 +1709,7 @@ mod local_media_tests {
                 false,
                 Some(6),
                 Some("hevc"),
+                None,
                 progress,
             );
             let list: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
@@ -1813,7 +1899,7 @@ struct PreparedLocalMedia {
 }
 
 /// Size and modified time: with the path, they key every cached copy of a local file.
-fn local_file_stamp(canonical: &Path) -> Result<(u64, u128), String> {
+pub(crate) fn local_file_stamp(canonical: &Path) -> Result<(u64, u128), String> {
     let metadata = std::fs::metadata(canonical).map_err(|e| e.to_string())?;
     let modified = metadata
         .modified()
@@ -1833,7 +1919,7 @@ fn local_hls_dir_name(canonical: &Path, len: u64, modified: u128, chosen: Option
         &modified.to_le_bytes(),
         b"abixcine-local-hls-v1",
         &chosen.map(|i| i.to_le_bytes()).unwrap_or([0xff; 4]),
-        if tx { b"tx-h264" } else { b"" },
+        if tx { b"tx-h264-v2" } else { b"" },
     ]);
     format!("hls-{key:016x}")
 }
@@ -1845,7 +1931,7 @@ fn local_mp4_cache_name(canonical: &Path, len: u64, modified: u128, chosen: Opti
         &modified.to_le_bytes(),
         b"abixcine-local-mp4-aac-v5",
         &chosen.map(|i| i.to_le_bytes()).unwrap_or([0xff; 4]),
-        if tx { b"tx-h264" } else { b"" },
+        if tx { b"tx-h264-v2" } else { b"" },
     ]);
     format!("{key:016x}.mp4")
 }
@@ -1908,6 +1994,7 @@ fn local_hls_command(
     copy_audio: bool,
     target_channels: Option<u64>,
     v_codec: Option<&str>,
+    hdr: Option<u64>,
     progress: bool,
 ) -> (std::process::Command, bool) {
     use std::process::Stdio;
@@ -1917,7 +2004,8 @@ fn local_hls_command(
     command
         .current_dir(dir)
         .stdin(Stdio::null())
-        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]);
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"])
+        .args(hdr_device_args(ffmpeg, transcode, hdr));
     if seek_offset_sec > 0.0 {
         command.args(["-ss", &format!("{seek_offset_sec:.3}")]);
     }
@@ -1931,7 +2019,7 @@ fn local_hls_command(
             None => "0:a?".to_string(),
         });
     if transcode {
-        command.args(h264_encode_args(ffmpeg));
+        command.args(h264_encode_args(ffmpeg, hdr));
     } else {
         command.args(["-c:v", "copy"]);
         if use_fmp4 && is_hevc {
@@ -2132,6 +2220,7 @@ fn prewarm_local_media_file(
         copy_audio,
         target_channels,
         v_codec.as_deref(),
+        hdr_width(&probe),
         false,
     );
     command.stdout(Stdio::null()).stderr(Stdio::piped());
@@ -2549,6 +2638,7 @@ fn prepare_local_media_file(
                 copy_audio,
                 target_channels,
                 v_codec.as_deref(),
+                hdr_width(&probe),
                 true,
             );
             command.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -2712,7 +2802,9 @@ fn prepare_local_media_file(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"])
+        .args(hdr_device_args(&ffmpeg, transcode, hdr_width(&probe)))
+        .arg("-i")
         .arg(&canonical)
         .args(["-map", "0:V:0", "-map"])
         .arg(match chosen_audio {
@@ -2720,7 +2812,7 @@ fn prepare_local_media_file(
             None => "0:a?".to_string(),
         });
     if transcode {
-        command.args(h264_encode_args(&ffmpeg));
+        command.args(h264_encode_args(&ffmpeg, hdr_width(&probe)));
     } else {
         command.args(["-c:v", "copy"]);
     }
@@ -3793,6 +3885,8 @@ pub fn run() {
             // Zero-copy loopback transport for proxied streams (gateway.rs); abxs: stays as fallback.
             gateway::start();
             if let Ok(cache) = app.path().app_cache_dir() {
+                let previews = cache.join("trickplay");
+                std::thread::spawn(move || trickplay::init(previews));
                 let dir = cache.join("local-media");
                 register_local_media_cache_root(&dir);
                 std::thread::spawn(move || {
@@ -3914,6 +4008,9 @@ pub fn run() {
             disk_free_bytes,
             probe_local_audio,
             probe_local_chapters,
+            trickplay::trickplay_start,
+            trickplay::trickplay_sheet,
+            trickplay::trickplay_stop,
             probe_local_subtitles,
             local_media_status,
             extract_local_subtitle,

@@ -551,7 +551,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   } = useSubtitles({ media, flash, cur, mountedRef, isEmbed, title, originalLanguage, video, hlsRef, curRef, playing, episodes, dashSubIdRef, audio, shakaRef, season, initPtsRef, episode, dashCollectorRef, activeKey, mediaOffsetRef });
 
   // Scrub previews (player/useTrickplay.ts).
-  const thumb = useTrickplay({ video, curRef, hoverStore, sourceUrl: cur?.url, retrySeq, isEmbed });
+  const thumb = useTrickplay({ video, curRef, hoverStore, sourceUrl: cur?.url, retrySeq, isEmbed, localPath: cur?.localPath });
 
   // Sound effects and >100% pre-amp boost follow the <video> element, which is replaced per
   // stream: apply them to each new one when needed, and release the old one's nodes when it goes.
