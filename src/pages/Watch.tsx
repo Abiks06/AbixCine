@@ -32,6 +32,8 @@ import {
   resolvePlaybackRequest,
 } from "../lib/catalog";
 import { fmtDate } from "../lib/format";
+import { canDecodeHevc } from "../lib/hevcSupport";
+import { cancelLocalPrewarm, pickLocalPrewarm, prewarmLocal } from "../lib/localPrewarm";
 import type { MediaDetail } from "../lib/types";
 import { getEntry, getResumePosition, isDone, isOngoingMedia, saveProgress } from "../lib/progress";
 import { scrobble, watchedFrom } from "../lib/scrobble";
@@ -302,6 +304,14 @@ export function Watch() {
   const scrobbled = useRef("");
   const prefetchedKeyRef = useRef("");
   const prefetchedSessionRef = useRef<SourceSession | null>(null);
+  const prewarmedLocalRef = useRef("");
+  // The pre-warm outlives episode changes (Next adopts it); only leaving the player stops it.
+  useEffect(
+    () => () => {
+      if (prewarmedLocalRef.current) cancelLocalPrewarm();
+    },
+    [],
+  );
   useEffect(() => {
     return () => {
       prefetchedSessionRef.current?.release();
@@ -318,14 +328,18 @@ export function Watch() {
         next && { season: next.s, episode: next.e },
         { aliasKeys: [key, d.key, ...courKeys], ongoing: isOngoingMedia(d) },
       );
-      if (
-        next &&
-        navigator.onLine !== false &&
-        duration > 0 &&
-        (position / duration >= 0.75 || duration - position <= 120)
-      ) {
+      if (next && duration > 0 && (position / duration >= 0.75 || duration - position <= 120)) {
         const nextReq = resolvePlaybackRequest(d, next.s, next.e, audio);
-        if (nextReq && findDownloadedEntries(nextReq).length === 0) {
+        const downloaded = nextReq ? findDownloadedEntries(nextReq) : [];
+        if (nextReq && downloaded.length > 0) {
+          // Downloaded next episode: have Rust convert it now, so Next starts from a ready copy.
+          const k = reqKey(nextReq);
+          if (prewarmedLocalRef.current !== k) {
+            prewarmedLocalRef.current = k;
+            const pick = pickLocalPrewarm(downloaded, canDecodeHevc());
+            if (pick) void prewarmLocal(pick);
+          }
+        } else if (nextReq && navigator.onLine !== false) {
           const k = reqKey(nextReq);
           if (prefetchedKeyRef.current !== k) {
             prefetchedSessionRef.current?.release();

@@ -19,6 +19,9 @@ static MEDIA_PREPARE_LOCK: Mutex<()> = Mutex::new(());
 static ACTIVE_MEDIA_PIDS: OnceLock<Mutex<HashSet<u32>>> = OnceLock::new();
 static LOCAL_PREPARE_GEN: AtomicU64 = AtomicU64::new(0);
 static LOCAL_PREPARE_PID: OnceLock<Mutex<Option<(u64, u32)>>> = OnceLock::new();
+/// The one background pre-warm (the next episode, prepared near the end of the current one).
+/// It has its own slot so it never takes the playing episode's place in `LOCAL_PREPARE_PID`.
+static LOCAL_PREWARM: Mutex<Option<LocalPrewarm>> = Mutex::new(None);
 static PRUNE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 static ACTIVE_HLS_SESSION_DIR: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
 type FfprobeCacheKey = (PathBuf, u64, u128);
@@ -1413,6 +1416,73 @@ mod local_media_tests {
     }
 
     #[test]
+    fn prewarm_is_adopted_only_for_its_own_live_folder() {
+        let a = PathBuf::from("cache/hls-aaaa");
+        let b = PathBuf::from("cache/hls-bbbb");
+        let entry = |dir: &PathBuf, done: bool, stopping: bool| LocalPrewarm {
+            dir: dir.clone(),
+            pid: 0,
+            use_fmp4: true,
+            done: Arc::new(AtomicBool::new(done)),
+            error: Arc::new(Mutex::new(None)),
+            stopping,
+        };
+
+        *local_prewarm_slot() = Some(entry(&a, false, false));
+        assert!(adopt_local_prewarm(&b).is_none(), "another episode's folder");
+        let taken = adopt_local_prewarm(&a).expect("its own running pre-warm");
+        assert_eq!(taken.dir, a);
+        assert!(local_prewarm_slot().is_none(), "adoption takes it out of the slot");
+
+        *local_prewarm_slot() = Some(entry(&a, true, false));
+        assert!(adopt_local_prewarm(&a).is_none(), "already exited");
+        *local_prewarm_slot() = Some(entry(&a, false, true));
+        assert!(adopt_local_prewarm(&a).is_none(), "being stopped");
+
+        *local_prewarm_slot() = Some(entry(&a, false, false));
+        stop_local_prewarm();
+        let slot = local_prewarm_slot();
+        let w = slot.as_ref().expect("stays until its thread sees the exit");
+        assert!(w.stopping);
+        drop(slot);
+        *local_prewarm_slot() = None;
+    }
+
+    #[test]
+    fn prewarm_and_playback_build_the_same_hls_command() {
+        let args = |progress: bool, seek: f64| {
+            let (cmd, fmp4) = local_hls_command(
+                Path::new("ffmpeg"),
+                Path::new("."),
+                Path::new("ep.mkv"),
+                seek,
+                None,
+                false,
+                false,
+                Some(6),
+                Some("hevc"),
+                progress,
+            );
+            let list: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+            (list, fmp4)
+        };
+        let (playback, fmp4) = args(true, 0.0);
+        let (warm, _) = args(false, 0.0);
+        assert!(fmp4);
+        assert_eq!(playback.last().map(String::as_str), Some("playlist.m3u8"));
+        assert_eq!(warm.last().map(String::as_str), Some("playlist.m3u8"));
+        assert!(playback.windows(2).any(|w| w == ["-progress", "pipe:1"]));
+        assert!(!warm.iter().any(|a| a == "-progress"));
+        let without_progress: Vec<&String> = playback.iter().filter(|a| *a != "-progress" && *a != "pipe:1").collect();
+        assert_eq!(without_progress, warm.iter().collect::<Vec<_>>());
+        assert!(warm.windows(2).any(|w| w == ["-tag:v", "hvc1"]));
+        assert!(warm.windows(2).any(|w| w == ["-c:a", "aac"]));
+        assert!(!warm.iter().any(|a| a == "-ss"));
+        let (seeked, _) = args(true, 61.5);
+        assert!(seeked.windows(2).any(|w| w == ["-ss", "61.500"]));
+    }
+
+    #[test]
     fn invalidates_extracted_subtitle_cache_key_and_enforces_size_cap() {
         let p = Path::new("/media/movie.mkv");
         let k1 = extracted_sub_cache_key(p, 1000, 12345, 2, "ass");
@@ -1579,6 +1649,402 @@ struct PreparedLocalMedia {
     start_offset_sec: Option<f64>,
 }
 
+/// Size and modified time: with the path, they key every cached copy of a local file.
+fn local_file_stamp(canonical: &Path) -> Result<(u64, u128), String> {
+    let metadata = std::fs::metadata(canonical).map_err(|e| e.to_string())?;
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|time| time.as_nanos())
+        .unwrap_or_default();
+    Ok((metadata.len(), modified))
+}
+
+/// A converted (H.264) copy is cached apart from a re-packaged one, so a later launch with
+/// working HEVC decode doesn't keep playing the slower converted copy.
+fn local_hls_dir_name(canonical: &Path, len: u64, modified: u128, chosen: Option<u32>, tx: bool) -> String {
+    let key = stable_hash(&[
+        canonical.to_string_lossy().as_bytes(),
+        &len.to_le_bytes(),
+        &modified.to_le_bytes(),
+        b"abixcine-local-hls-v1",
+        &chosen.map(|i| i.to_le_bytes()).unwrap_or([0xff; 4]),
+        if tx { b"tx-h264" } else { b"" },
+    ]);
+    format!("hls-{key:016x}")
+}
+
+fn local_mp4_cache_name(canonical: &Path, len: u64, modified: u128, chosen: Option<u32>, tx: bool) -> String {
+    let key = stable_hash(&[
+        canonical.to_string_lossy().as_bytes(),
+        &len.to_le_bytes(),
+        &modified.to_le_bytes(),
+        b"abixcine-local-mp4-aac-v5",
+        &chosen.map(|i| i.to_le_bytes()).unwrap_or([0xff; 4]),
+        if tx { b"tx-h264" } else { b"" },
+    ]);
+    format!("{key:016x}.mp4")
+}
+
+/// A finished cached copy (complete HLS folder or converted MP4) exists for this choice.
+fn local_cache_ready(cache_dir: &Path, canonical: &Path, len: u64, modified: u128, chosen: Option<u32>, tx: bool) -> bool {
+    let playlist = cache_dir
+        .join(local_hls_dir_name(canonical, len, modified, chosen, tx))
+        .join("playlist.m3u8");
+    if let Ok(text) = std::fs::read_to_string(&playlist) {
+        if hls_playlist_complete(&text) && hls_playlist_segment_count(&text) > 0 {
+            return true;
+        }
+    }
+    cache_dir
+        .join(local_mp4_cache_name(canonical, len, modified, chosen, tx))
+        .metadata()
+        .map(|m| m.len() > 0)
+        .unwrap_or(false)
+}
+
+/// Whether the chosen audio can be copied as is, and its channel count (for the downmix).
+fn local_audio_plan(probe: &serde_json::Value, chosen_audio: Option<u32>) -> (bool, Option<u64>) {
+    let copy_audio = match chosen_audio {
+        Some(i) => nth_audio_codec(probe, i).is_some_and(|c| matches!(c.as_str(), "aac" | "mp3" | "opus" | "flac")),
+        None => mp4_audio_compatible(probe),
+    };
+    let target_channels = chosen_audio
+        .and_then(|i| nth_audio_channels(probe, i))
+        .or_else(|| nth_audio_channels(probe, 0));
+    (copy_audio, target_channels)
+}
+
+fn local_convert_error(stderr: &str) -> String {
+    let tail = stderr
+        .chars()
+        .rev()
+        .take(900)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect::<String>();
+    if tail.trim().is_empty() {
+        "Could not convert local audio".to_string()
+    } else {
+        format!("Could not convert local audio: {tail}")
+    }
+}
+
+/// The FFmpeg command that writes a local file as a live (event) HLS stream into `dir`.
+/// Returns the command and whether it writes fMP4 segments (which need `init.mp4`).
+#[allow(clippy::too_many_arguments)]
+fn local_hls_command(
+    ffmpeg: &Path,
+    dir: &Path,
+    canonical: &Path,
+    seek_offset_sec: f64,
+    chosen_audio: Option<u32>,
+    transcode: bool,
+    copy_audio: bool,
+    target_channels: Option<u64>,
+    v_codec: Option<&str>,
+    progress: bool,
+) -> (std::process::Command, bool) {
+    use std::process::Stdio;
+    let use_fmp4 = matches!(v_codec, Some("h264" | "avc1" | "hevc" | "h265" | "vp9" | "av1"));
+    let is_hevc = matches!(v_codec, Some("hevc" | "h265"));
+    let mut command = background_command(ffmpeg);
+    command
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]);
+    if seek_offset_sec > 0.0 {
+        command.args(["-ss", &format!("{seek_offset_sec:.3}")]);
+    }
+    command
+        .arg("-i")
+        .arg(canonical)
+        // `V` (capital) skips attached pictures: `v:0` picked an MKV's embedded cover JPEG over the film.
+        .args(["-map", "0:V:0", "-map"])
+        .arg(match chosen_audio {
+            Some(i) => format!("0:a:{i}"),
+            None => "0:a?".to_string(),
+        });
+    if transcode {
+        command.args(h264_encode_args(ffmpeg));
+    } else {
+        command.args(["-c:v", "copy"]);
+        if use_fmp4 && is_hevc {
+            command.args(["-tag:v", "hvc1"]);
+        }
+    }
+    if copy_audio {
+        command.args(["-c:a", "copy", "-map_metadata", "0", "-sn", "-dn"]);
+    } else {
+        if let Some(af) = audio_downmix_filter(target_channels) {
+            command.args(["-af", af]);
+        }
+        command.args(["-c:a", "aac", "-ac", "2", "-b:a", "256k", "-map_metadata", "0", "-sn", "-dn"]);
+    }
+    command.args(["-f", "hls", "-hls_time", "4", "-hls_list_size", "0", "-hls_playlist_type", "event"]);
+    if use_fmp4 {
+        command.args([
+            "-hls_segment_type",
+            "fmp4",
+            "-hls_fmp4_init_filename",
+            "init.mp4",
+            "-hls_flags",
+            "independent_segments+temp_file",
+            "-hls_segment_filename",
+            "seg_%05d.m4s",
+        ]);
+    } else {
+        command.args(["-hls_flags", "temp_file", "-hls_segment_filename", "seg_%05d.ts"]);
+    }
+    if progress {
+        command.args(["-progress", "pipe:1"]);
+    }
+    command.arg("playlist.m3u8");
+    (command, use_fmp4)
+}
+
+/// A next-episode pre-warm in flight: FFmpeg writing the same HLS folder `prepare_local_media`
+/// would, at below-normal priority, so pressing Next finds it finished or part-way done.
+struct LocalPrewarm {
+    dir: PathBuf,
+    pid: u32,
+    use_fmp4: bool,
+    /// Set once FFmpeg has exited (after `error`, when it failed).
+    done: Arc<AtomicBool>,
+    error: Arc<Mutex<Option<String>>>,
+    /// Told to stop: no longer adoptable, and its folder is dropped when it exits.
+    stopping: bool,
+}
+
+fn local_prewarm_slot() -> std::sync::MutexGuard<'static, Option<LocalPrewarm>> {
+    LOCAL_PREWARM.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Hand a still-running pre-warm of `dir` over to playback. It leaves the slot, so its
+/// thread knows the folder is no longer its own to clean up.
+fn adopt_local_prewarm(dir: &Path) -> Option<LocalPrewarm> {
+    let mut slot = local_prewarm_slot();
+    let adoptable = slot
+        .as_ref()
+        .is_some_and(|w| w.dir == dir && !w.stopping && !w.done.load(Ordering::Acquire));
+    if adoptable {
+        slot.take()
+    } else {
+        None
+    }
+}
+
+/// Stop the pre-warm, if one is running. Playback always comes first.
+fn stop_local_prewarm() {
+    let pid = {
+        let mut slot = local_prewarm_slot();
+        match slot.as_mut() {
+            Some(w) if !w.stopping && !w.done.load(Ordering::Acquire) => {
+                w.stopping = true;
+                Some(w.pid)
+            }
+            _ => None,
+        }
+    };
+    if let Some(pid) = pid {
+        terminate_pid(pid);
+    }
+}
+
+/// Playback took a pre-warm over: give its FFmpeg back normal priority.
+fn raise_process_priority(pid: u32) {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::{
+            OpenProcess, SetPriorityClass, NORMAL_PRIORITY_CLASS, PROCESS_SET_INFORMATION,
+        };
+        unsafe {
+            if let Ok(handle) = OpenProcess(PROCESS_SET_INFORMATION, false, pid) {
+                let _ = SetPriorityClass(handle, NORMAL_PRIORITY_CLASS);
+                let _ = CloseHandle(handle);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+    }
+}
+
+#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum LocalPrewarmState {
+    /// Nothing to do: a finished copy is cached, or the file plays as it is.
+    Ready,
+    /// FFmpeg is preparing it in the background (now, or from an earlier call).
+    Warming,
+    /// Can't pre-warm here (no FFmpeg, or no loopback gateway to serve HLS from).
+    Skipped,
+}
+
+/// Prepare a local file the way `prepare_local_media` would with no audio track chosen, but in
+/// the background: own slot, below-normal priority, and no waiting for the first segments.
+fn prewarm_local_media_file(
+    path: PathBuf,
+    cache_dir: PathBuf,
+    ffmpeg: Result<PathBuf, String>,
+    ffprobe: PathBuf,
+    transcode_hevc: bool,
+) -> Result<LocalPrewarmState, String> {
+    use std::io::Read;
+    use std::process::Stdio;
+
+    let _prep_lock = MEDIA_PREPARE_LOCK.lock().map_err(|e| e.to_string())?;
+    let canonical = ensure_in_library_roots(&path)?;
+    let extension = canonical.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if !ext_in(&canonical, VIDEO_EXTS) || extension == "m3u8" {
+        return Err("The requested file is not a supported local video".into());
+    }
+    let (len, modified) = local_file_stamp(&canonical)?;
+    if local_cache_ready(&cache_dir, &canonical, len, modified, None, transcode_hevc) {
+        return Ok(LocalPrewarmState::Ready);
+    }
+    // Also warms the ffprobe cache, which saves the probe when the episode starts.
+    let probe = probe_local_media_cached(&canonical, &ffprobe)?;
+    let transcode = transcode_hevc && matches!(primary_video_codec(&probe).as_deref(), Some("hevc" | "h265"));
+    if !transcode && !media_needs_audio_conversion(&canonical, &probe) {
+        return Ok(LocalPrewarmState::Ready);
+    }
+    if local_cache_ready(&cache_dir, &canonical, len, modified, None, transcode) {
+        return Ok(LocalPrewarmState::Ready);
+    }
+    let Ok(ffmpeg) = ffmpeg else {
+        return Ok(LocalPrewarmState::Skipped);
+    };
+    let hls_name = local_hls_dir_name(&canonical, len, modified, None, transcode);
+    if gateway::local_hls_url(&hls_name, "playlist.m3u8").is_none() {
+        return Ok(LocalPrewarmState::Skipped);
+    }
+    let dir = cache_dir.join(&hls_name);
+
+    {
+        let slot = local_prewarm_slot();
+        if slot
+            .as_ref()
+            .is_some_and(|w| w.dir == dir && !w.stopping && !w.done.load(Ordering::Acquire))
+        {
+            return Ok(LocalPrewarmState::Warming);
+        }
+    }
+    stop_local_prewarm();
+
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let (copy_audio, target_channels) = local_audio_plan(&probe, None);
+    let v_codec = primary_video_codec(&probe);
+    let (mut command, use_fmp4) = local_hls_command(
+        &ffmpeg,
+        &dir,
+        &canonical,
+        0.0,
+        None,
+        transcode,
+        copy_audio,
+        target_channels,
+        v_codec.as_deref(),
+        false,
+    );
+    command.stdout(Stdio::null()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+        command.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+    }
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(format!("Could not start the pre-warm: {e}"));
+        }
+    };
+    let pid = child.id();
+    let done = Arc::new(AtomicBool::new(false));
+    let error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    *local_prewarm_slot() = Some(LocalPrewarm {
+        dir: dir.clone(),
+        pid,
+        use_fmp4,
+        done: Arc::clone(&done),
+        error: Arc::clone(&error),
+        stopping: false,
+    });
+
+    std::thread::spawn(move || {
+        let _guard = ActivePidGuard::new(pid);
+        let mut detail = String::new();
+        if let Some(mut se) = child.stderr.take() {
+            let _ = se.read_to_string(&mut detail);
+        }
+        let ok = child.wait().is_ok_and(|s| s.success());
+        // Still in the slot: nobody adopted it, so the folder is ours to tidy.
+        let owned = {
+            let mut slot = local_prewarm_slot();
+            if slot.as_ref().is_some_and(|w| w.pid == pid) {
+                slot.take();
+                true
+            } else {
+                false
+            }
+        };
+        {
+            // Adopted by playback: it registered this pid as the prepare in flight.
+            let mut prep = local_prepare_pid_slot().lock().unwrap_or_else(|e| e.into_inner());
+            if prep.is_some_and(|(_, p)| p == pid) {
+                *prep = None;
+            }
+        }
+        if !ok {
+            if let Ok(mut slot) = error.lock() {
+                *slot = Some(local_convert_error(&detail));
+            }
+            let complete = std::fs::read_to_string(dir.join("playlist.m3u8"))
+                .map(|t| hls_playlist_complete(&t))
+                .unwrap_or(false);
+            if owned && !complete {
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        }
+        done.store(true, Ordering::Release);
+    });
+    Ok(LocalPrewarmState::Warming)
+}
+
+#[tauri::command]
+async fn prewarm_local_media(
+    app: tauri::AppHandle,
+    path: String,
+    transcode_hevc: Option<bool>,
+) -> Result<LocalPrewarmState, String> {
+    let cache_dir = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("local-media");
+    std::fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
+    register_local_media_cache_root(&cache_dir);
+    app.asset_protocol_scope()
+        .allow_directory(&cache_dir, true)
+        .map_err(|e| e.to_string())?;
+    let ffmpeg = ffmpeg_tool(&app, "ffmpeg");
+    let ffprobe = ffprobe_tool(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        prewarm_local_media_file(PathBuf::from(path), cache_dir, ffmpeg, ffprobe, transcode_hevc.unwrap_or(false))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn cancel_local_prewarm() {
+    stop_local_prewarm();
+}
+
 fn is_prepare_superseded(expected_gen: Option<u64>) -> bool {
     expected_gen.is_some_and(|g| LOCAL_PREPARE_GEN.load(Ordering::SeqCst) != g)
 }
@@ -1621,30 +2087,9 @@ fn prepare_local_media_file(
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|time| time.as_nanos())
         .unwrap_or_default();
-    // A converted (H.264) copy is cached apart from a re-packaged one, so a later launch with
-    // working HEVC decode doesn't keep playing the slower converted copy.
-    let hls_dir_name_for = |chosen: Option<u32>, tx: bool| {
-        let key = stable_hash(&[
-            canonical.to_string_lossy().as_bytes(),
-            &metadata.len().to_le_bytes(),
-            &modified.to_le_bytes(),
-            b"abixcine-local-hls-v1",
-            &chosen.map(|i| i.to_le_bytes()).unwrap_or([0xff; 4]),
-            if tx { b"tx-h264" } else { b"" },
-        ]);
-        format!("hls-{key:016x}")
-    };
-    let cache_path_for = |chosen: Option<u32>, tx: bool| {
-        let key = stable_hash(&[
-            canonical.to_string_lossy().as_bytes(),
-            &metadata.len().to_le_bytes(),
-            &modified.to_le_bytes(),
-            b"abixcine-local-mp4-aac-v5",
-            &chosen.map(|i| i.to_le_bytes()).unwrap_or([0xff; 4]),
-            if tx { b"tx-h264" } else { b"" },
-        ]);
-        cache_dir.join(format!("{key:016x}.mp4"))
-    };
+    let hls_dir_name_for = |chosen: Option<u32>, tx: bool| local_hls_dir_name(&canonical, metadata.len(), modified, chosen, tx);
+    let cache_path_for =
+        |chosen: Option<u32>, tx: bool| cache_dir.join(local_mp4_cache_name(&canonical, metadata.len(), modified, chosen, tx));
 
     // Instant cache hit BEFORE spawning ffprobe.exe on repeat plays of already-prepared files.
     let fast_hls_name = hls_dir_name_for(audio_index, transcode_hevc);
@@ -1727,14 +2172,7 @@ fn prepare_local_media_file(
         return Err("cancelled".into());
     }
 
-    let copy_audio = match chosen_audio {
-        Some(i) => nth_audio_codec(&probe, i)
-            .is_some_and(|c| matches!(c.as_str(), "aac" | "mp3" | "opus" | "flac")),
-        None => mp4_audio_compatible(&probe),
-    };
-    let target_channels = chosen_audio
-        .and_then(|i| nth_audio_channels(&probe, i))
-        .or_else(|| nth_audio_channels(&probe, 0));
+    let (copy_audio, target_channels) = local_audio_plan(&probe, chosen_audio);
     let v_codec = primary_video_codec(&probe);
 
     // Preferred instant-start path: live streaming HLS transmux via the loopback gateway.
@@ -1760,109 +2198,17 @@ fn prepare_local_media_file(
     let active_hls_dir = cache_dir.join(&active_hls_name);
 
     if let Some(hls_url) = gateway::local_hls_url(&active_hls_name, "playlist.m3u8") {
+        // The next-episode pre-warm may already be writing this very folder: take its running
+        // FFmpeg over instead of deleting the segments it made. Any other pre-warm gives way.
+        let adopted = if is_session_seek { None } else { adopt_local_prewarm(&active_hls_dir) };
+        if adopted.is_none() {
+            stop_local_prewarm();
+        }
         if is_session_seek {
             set_active_hls_session_dir(Some(active_hls_dir.clone()));
         } else {
             cleanup_hls_session_dir();
         }
-        let _ = std::fs::remove_dir_all(&active_hls_dir);
-        std::fs::create_dir_all(&active_hls_dir).map_err(|e| e.to_string())?;
-
-        let use_fmp4 = matches!(
-            v_codec.as_deref(),
-            Some("h264" | "avc1" | "hevc" | "h265" | "vp9" | "av1")
-        );
-        let is_hevc = matches!(v_codec.as_deref(), Some("hevc" | "h265"));
-        let mut command = background_command(&ffmpeg);
-        command
-            .current_dir(&active_hls_dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]);
-        if seek_offset_sec > 0.0 {
-            command.args(["-ss", &format!("{seek_offset_sec:.3}")]);
-        }
-        command
-            .arg("-i")
-            .arg(&canonical)
-            // `V` (capital) skips attached pictures: `v:0` picked an MKV's embedded cover JPEG over the film.
-            .args(["-map", "0:V:0", "-map"])
-            .arg(match chosen_audio {
-                Some(i) => format!("0:a:{i}"),
-                None => "0:a?".to_string(),
-            })
-            ;
-        if transcode {
-            command.args(h264_encode_args(&ffmpeg));
-        } else {
-            command.args(["-c:v", "copy"]);
-            if use_fmp4 && is_hevc {
-                command.args(["-tag:v", "hvc1"]);
-            }
-        }
-        if copy_audio {
-            command.args(["-c:a", "copy", "-map_metadata", "0", "-sn", "-dn"]);
-        } else {
-            if let Some(af) = audio_downmix_filter(target_channels) {
-                command.args(["-af", af]);
-            }
-            command.args([
-                "-c:a",
-                "aac",
-                "-ac",
-                "2",
-                "-b:a",
-                "256k",
-                "-map_metadata",
-                "0",
-                "-sn",
-                "-dn",
-            ]);
-        }
-        command.args([
-            "-f",
-            "hls",
-            "-hls_time",
-            "4",
-            "-hls_list_size",
-            "0",
-            "-hls_playlist_type",
-            "event",
-        ]);
-        if use_fmp4 {
-            command.args([
-                "-hls_segment_type",
-                "fmp4",
-                "-hls_fmp4_init_filename",
-                "init.mp4",
-                "-hls_flags",
-                "independent_segments+temp_file",
-                "-hls_segment_filename",
-                "seg_%05d.m4s",
-            ]);
-        } else {
-            command.args(["-hls_flags", "temp_file", "-hls_segment_filename", "seg_%05d.ts"]);
-        }
-        command.args(["-progress", "pipe:1", "playlist.m3u8"]);
-
-        let mut child = command
-            .spawn()
-            .map_err(|e| format!("Could not start local audio transmux: {e}"))?;
-        let child_pid = child.id();
-        if let Some(g) = expected_gen {
-            let mut slot = local_prepare_pid_slot().lock().unwrap_or_else(|e| e.into_inner());
-            *slot = Some((g, child_pid));
-            drop(slot);
-            if is_prepare_superseded(expected_gen) {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = std::fs::remove_dir_all(&active_hls_dir);
-                return Err("cancelled".into());
-            }
-        }
-        drop(prep_lock.take());
-        spawn_prune_local_media_cache(cache_dir.clone(), Some(active_hls_dir.clone()));
 
         let start_target = if seek_offset_sec > 0.0 {
             start_at_sec
@@ -1879,94 +2225,132 @@ fn prepare_local_media_file(
                 .unwrap_or(2.0)
         };
         let startup_done = Arc::new(AtomicBool::new(false));
-        let bg_done = Arc::new(AtomicBool::new(false));
-        let bg_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
 
-        let startup_done_bg = Arc::clone(&startup_done);
-        let bg_done_bg = Arc::clone(&bg_done);
-        let bg_error_bg = Arc::clone(&bg_error);
-        let hls_dir_bg = active_hls_dir.clone();
-        let app_bg = app.clone();
-        let event_path = raw_path.unwrap_or_else(|| canonical.to_string_lossy().into_owned());
+        let (child_pid, use_fmp4, bg_done, bg_error) = if let Some(warm) = adopted {
+            if let Some(g) = expected_gen {
+                let mut slot = local_prepare_pid_slot().lock().unwrap_or_else(|e| e.into_inner());
+                *slot = Some((g, warm.pid));
+                drop(slot);
+                if is_prepare_superseded(expected_gen) {
+                    terminate_pid(warm.pid);
+                    return Err("cancelled".into());
+                }
+            }
+            raise_process_priority(warm.pid);
+            (warm.pid, warm.use_fmp4, warm.done, warm.error)
+        } else {
+            let _ = std::fs::remove_dir_all(&active_hls_dir);
+            std::fs::create_dir_all(&active_hls_dir).map_err(|e| e.to_string())?;
 
-        std::thread::spawn(move || {
-            let _guard = ActivePidGuard::new(child_pid);
-            let stderr_handle = child.stderr.take().map(|mut se| {
-                std::thread::spawn(move || {
-                    let mut s = String::new();
-                    let _ = se.read_to_string(&mut s);
-                    s
-                })
-            });
-            if let Some(stdout) = child.stdout.take() {
-                let reader = BufReader::new(stdout);
-                let mut last_emit = std::time::Instant::now()
-                    .checked_sub(std::time::Duration::from_millis(200))
-                    .unwrap_or_else(std::time::Instant::now);
-                let mut last_pct = -1.0_f64;
-                for line in reader.lines().map_while(Result::ok) {
-                    if startup_done_bg.load(Ordering::Relaxed) {
-                        continue;
-                    }
-                    if let Some(val) = line.strip_prefix("out_time_us=") {
-                        if let Ok(us) = val.trim().parse::<u64>() {
-                            let cur_sec = (us as f64) / 1_000_000.0;
-                            let pct = (cur_sec / start_target.max(1.0) * 100.0).clamp(1.0, 99.0);
-                            if pct - last_pct >= 2.0 || last_emit.elapsed().as_millis() >= 150 {
-                                last_pct = pct;
-                                last_emit = std::time::Instant::now();
-                                if let Some(ref handle) = app_bg {
-                                    let _ = handle.emit(
-                                        "abx://local-prepare-progress",
-                                        LocalPrepareProgress {
-                                            path: event_path.clone(),
-                                            percent: pct,
-                                        },
-                                    );
+            let (mut command, use_fmp4) = local_hls_command(
+                &ffmpeg,
+                &active_hls_dir,
+                &canonical,
+                seek_offset_sec,
+                chosen_audio,
+                transcode,
+                copy_audio,
+                target_channels,
+                v_codec.as_deref(),
+                true,
+            );
+            command.stdout(Stdio::piped()).stderr(Stdio::piped());
+
+            let mut child = command
+                .spawn()
+                .map_err(|e| format!("Could not start local audio transmux: {e}"))?;
+            let child_pid = child.id();
+            if let Some(g) = expected_gen {
+                let mut slot = local_prepare_pid_slot().lock().unwrap_or_else(|e| e.into_inner());
+                *slot = Some((g, child_pid));
+                drop(slot);
+                if is_prepare_superseded(expected_gen) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = std::fs::remove_dir_all(&active_hls_dir);
+                    return Err("cancelled".into());
+                }
+            }
+
+            let bg_done = Arc::new(AtomicBool::new(false));
+            let bg_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+
+            let startup_done_bg = Arc::clone(&startup_done);
+            let bg_done_bg = Arc::clone(&bg_done);
+            let bg_error_bg = Arc::clone(&bg_error);
+            let hls_dir_bg = active_hls_dir.clone();
+            let app_bg = app.clone();
+            let event_path = raw_path.unwrap_or_else(|| canonical.to_string_lossy().into_owned());
+
+            std::thread::spawn(move || {
+                let _guard = ActivePidGuard::new(child_pid);
+                let stderr_handle = child.stderr.take().map(|mut se| {
+                    std::thread::spawn(move || {
+                        let mut s = String::new();
+                        let _ = se.read_to_string(&mut s);
+                        s
+                    })
+                });
+                if let Some(stdout) = child.stdout.take() {
+                    let reader = BufReader::new(stdout);
+                    let mut last_emit = std::time::Instant::now()
+                        .checked_sub(std::time::Duration::from_millis(200))
+                        .unwrap_or_else(std::time::Instant::now);
+                    let mut last_pct = -1.0_f64;
+                    for line in reader.lines().map_while(Result::ok) {
+                        if startup_done_bg.load(Ordering::Relaxed) {
+                            continue;
+                        }
+                        if let Some(val) = line.strip_prefix("out_time_us=") {
+                            if let Ok(us) = val.trim().parse::<u64>() {
+                                let cur_sec = (us as f64) / 1_000_000.0;
+                                let pct = (cur_sec / start_target.max(1.0) * 100.0).clamp(1.0, 99.0);
+                                if pct - last_pct >= 2.0 || last_emit.elapsed().as_millis() >= 150 {
+                                    last_pct = pct;
+                                    last_emit = std::time::Instant::now();
+                                    if let Some(ref handle) = app_bg {
+                                        let _ = handle.emit(
+                                            "abx://local-prepare-progress",
+                                            LocalPrepareProgress {
+                                                path: event_path.clone(),
+                                                percent: pct,
+                                            },
+                                        );
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
-            let status = child.wait();
-            if expected_gen.is_some() {
-                let mut slot = local_prepare_pid_slot().lock().unwrap_or_else(|e| e.into_inner());
-                if slot.is_some_and(|(g, _)| Some(g) == expected_gen) {
-                    *slot = None;
-                }
-            }
-            let detail = stderr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
-            let superseded = is_prepare_superseded(expected_gen);
-            let pl_complete = std::fs::read_to_string(hls_dir_bg.join("playlist.m3u8"))
-                .map(|t| hls_playlist_complete(&t))
-                .unwrap_or(false);
-            let ok = status.as_ref().is_ok_and(|s| s.success()) && !superseded;
-            if !ok {
-                if !superseded {
-                    let tail = detail
-                        .chars()
-                        .rev()
-                        .take(900)
-                        .collect::<String>()
-                        .chars()
-                        .rev()
-                        .collect::<String>();
-                    let msg = if tail.trim().is_empty() {
-                        "Could not convert local audio".to_string()
-                    } else {
-                        format!("Could not convert local audio: {tail}")
-                    };
-                    if let Ok(mut err_slot) = bg_error_bg.lock() {
-                        *err_slot = Some(msg);
+                let status = child.wait();
+                if expected_gen.is_some() {
+                    let mut slot = local_prepare_pid_slot().lock().unwrap_or_else(|e| e.into_inner());
+                    if slot.is_some_and(|(g, _)| Some(g) == expected_gen) {
+                        *slot = None;
                     }
                 }
-                if !superseded && !pl_complete {
-                    let _ = std::fs::remove_dir_all(&hls_dir_bg);
+                let detail = stderr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+                let superseded = is_prepare_superseded(expected_gen);
+                let pl_complete = std::fs::read_to_string(hls_dir_bg.join("playlist.m3u8"))
+                    .map(|t| hls_playlist_complete(&t))
+                    .unwrap_or(false);
+                let ok = status.as_ref().is_ok_and(|s| s.success()) && !superseded;
+                if !ok {
+                    if !superseded {
+                        if let Ok(mut err_slot) = bg_error_bg.lock() {
+                            *err_slot = Some(local_convert_error(&detail));
+                        }
+                    }
+                    if !superseded && !pl_complete {
+                        let _ = std::fs::remove_dir_all(&hls_dir_bg);
+                    }
                 }
-            }
-            bg_done_bg.store(true, Ordering::Release);
-        });
+                bg_done_bg.store(true, Ordering::Release);
+            });
+            (child_pid, use_fmp4, bg_done, bg_error)
+        };
+        drop(prep_lock.take());
+        spawn_prune_local_media_cache(cache_dir.clone(), Some(active_hls_dir.clone()));
 
         let playlist_path = active_hls_dir.join("playlist.m3u8");
         let init_path = active_hls_dir.join("init.mp4");
@@ -3163,6 +3547,8 @@ pub fn run() {
             scan_library,
             prepare_local_media,
             cancel_local_prepare,
+            prewarm_local_media,
+            cancel_local_prewarm,
             probe_local_audio,
             probe_local_subtitles,
             local_media_status,
