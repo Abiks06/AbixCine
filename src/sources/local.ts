@@ -32,6 +32,8 @@ interface IndexCacheEntry {
 
 const indexCache = new Map<string, IndexCacheEntry>();
 const scanningCache = new Map<string, Promise<LibFile[]>>();
+/** In-flight scans that were forced (a Rescan): another forced ask joins rather than re-walking. */
+const forcedScans = new Set<Promise<LibFile[]>>();
 let lastScanErrors: ScanError[] = [];
 
 function normalizeScanKey(paths: string[]): string {
@@ -58,14 +60,15 @@ export async function scanLibrary(
   if (!isTauri() || !paths.length) return [];
   const registerRoots = opts?.registerRoots ?? true;
   const key = normalizeScanKey(paths);
+  const inflight = scanningCache.get(key);
+  // Every source and screen asking for the same roots shares one walk of the disk, and one
+  // already under way is fresher than the cache (a Rescan elsewhere on the screen started it).
+  if (inflight && (!force || forcedScans.has(inflight))) return inflight;
   const cached = indexCache.get(key);
   if (!force && cached && cached.at > 0) {
     lastScanErrors = cached.errors;
     return cached.files;
   }
-  const inflight = scanningCache.get(key);
-  // Every source and screen asking for the same roots shares one walk of the disk.
-  if (inflight && !force) return inflight;
   const p = invoke<{ files: LibFile[]; errors: ScanError[] }>("scan_library", { paths, registerRoots })
     .then((r) => {
       // A scan where every folder failed (drive unplugged) isn't cached: plugging it back in works at once.
@@ -81,9 +84,20 @@ export async function scanLibrary(
     })
     .finally(() => {
       if (scanningCache.get(key) === p) scanningCache.delete(key);
+      forcedScans.delete(p);
     });
   scanningCache.set(key, p);
+  if (force) forcedScans.add(p);
   return p;
+}
+
+/** `path` is `folder` itself or inside it (not merely a name that starts the same, "Media2"). */
+export function isInsideFolder(path: string, folder: string | null | undefined): boolean {
+  if (!folder) return false;
+  const norm = (s: string) => s.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+  const p = norm(path);
+  const f = norm(folder);
+  return !!f && (p === f || p.startsWith(f + "\\"));
 }
 
 /** The part of a path below whichever library folder holds it ("D:\Media\Show\01.mkv" → "Show\01.mkv"). */

@@ -1,12 +1,29 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useSyncExternalStore } from "react";
-import { queueEpisodeDownload, selectMissingEpisodes } from "./batchDownload";
+import { isEpisodeBatchPending, pendingBatchCount, queueEpisodeDownload, selectMissingEpisodes } from "./batchDownload";
 import { getDetail, getSeasonEpisodes } from "./catalog";
-import { getDownloadedEntries, getDownloadJobs, removeDownloadedItem, resumeDownload, downloadsReady, type DownloadedEntry, type DownloadJob } from "./downloads";
+import {
+  downloadsInitialized,
+  downloadsReady,
+  getDownloadedEntries,
+  getDownloadJobs,
+  removeDownloadedItem,
+  resumeDownload,
+  type DownloadedEntry,
+  type DownloadJob,
+} from "./downloads";
 import { resolveNextEpisode } from "./normalizer";
-import { getEntry, getEpisodeProgress, isDone, subscribeProgress, type ProgressEntry } from "./progress";
-import { audioFor, getDownloadQuality, getSettings, normalizeDownloadFormat, normalizeDownloadQualityPolicy, type Audio } from "./settings";
-import { isFilm, type MediaDetail } from "./types";
+import { getRawEntry, isDone, subscribeProgress, type EpisodeProgress, type ProgressEntry } from "./progress";
+import {
+  audioFor,
+  getDownloadQuality,
+  getSettings,
+  normalizeDownloadFormat,
+  normalizeDownloadQualityPolicy,
+  subscribeSettings,
+  type Audio,
+} from "./settings";
+import { isFilm, type Episode, type MediaDetail } from "./types";
 
 /*
  * Smart Offline: "keep the next N unwatched episodes of this show downloaded".
@@ -131,7 +148,7 @@ function patchAuto(canonicalKey: string, fn: (auto: Record<string, number>) => R
 
 export type SmartOfflineStatus =
   | { state: "ok"; queued: number; kept: number; at: number }
-  | { state: "lowDisk"; freeBytes: number; at: number }
+  | { state: "lowDisk"; freeBytes: number; queued: number; at: number }
   | { state: "offline" | "error"; message?: string; at: number };
 
 let statuses: Record<string, SmartOfflineStatus> = {};
@@ -160,61 +177,115 @@ export function useSmartOfflineStatus(canonicalKey: string): SmartOfflineStatus 
 export type EpisodeRef = { s: number; e: number };
 export const episodeId = (season: number | undefined | null, episode: number) => `${season ?? 1}:${episode}`;
 
+type PlaceEntry = Pick<ProgressEntry, "season" | "episode" | "position" | "duration" | "upNext" | "finished" | "caughtUp" | "episodes">;
+
+/** Anime progress keeps seasonless episodes as `s0:eN`; elsewhere season 0 means Specials. */
+export const isSeasonlessKind = (detail: Pick<MediaDetail, "kind" | "key">) => detail.kind === "anime" || detail.key.startsWith("anilist:");
+
+/** This episode's own progress record in the entry. */
+export function episodeRecord(entry: Pick<ProgressEntry, "episodes"> | undefined, s: number, e: number, seasonless: boolean): EpisodeProgress | undefined {
+  const map = entry?.episodes;
+  if (!map) return undefined;
+  return map[`s${s}:e${e}`] ?? (seasonless && s === 1 ? map[`s0:e${e}`] : undefined);
+}
+
+const recordWatched = (p: EpisodeProgress | undefined) => !!p && (p.completed === true || (p.duration > 0 && isDone(p.position, p.duration)));
+
+/** Watched by playing to the end or by marking it watched. */
+export function episodeWatched(entry: Pick<ProgressEntry, "episodes"> | undefined, s: number, e: number, seasonless: boolean): boolean {
+  return recordWatched(episodeRecord(entry, s, e, seasonless));
+}
+
+/** A Special is no place in the main story: the window follows the latest main-season episode. */
+function mainlineCursor(entry: PlaceEntry): PlaceEntry | undefined {
+  let best: EpisodeProgress | undefined;
+  for (const [k, p] of Object.entries(entry.episodes ?? {})) {
+    const m = /^s(\d+):e(\d+)$/.exec(k);
+    if (!m || Number(m[1]) <= 0) continue;
+    if (!best || p.updatedAt > best.updatedAt) best = { ...p, season: Number(m[1]), episode: Number(m[2]) };
+  }
+  if (!best) return undefined;
+  return { season: best.season, episode: best.episode, position: best.position, duration: best.duration, episodes: entry.episodes };
+}
+
+const MAX_WALK = 2000;
+
 /**
  * The first episode the window starts at: the one in progress, the one after a finished one
- * (progress keeps an `upNext` pointer), or the first episode for a show not started yet.
+ * (progress keeps an `upNext` pointer), or the first episode for a show not started yet; past
+ * any episodes already marked watched (marking a whole season leaves the cursor at its first).
  * Null when there's nothing unwatched ahead.
  */
-export function windowStart(
-  detail: MediaDetail,
-  entry: Pick<ProgressEntry, "season" | "episode" | "position" | "duration" | "upNext" | "finished"> | undefined,
-  audio?: Audio,
-  now = new Date(),
-): EpisodeRef | null {
+export function windowStart(detail: MediaDetail, entry: PlaceEntry | undefined, audio?: Audio, now = new Date()): EpisodeRef | null {
   if (isFilm(detail)) return null;
-  if (!entry || entry.episode == null) {
+  const seasonless = isSeasonlessKind(detail);
+  const next = (r: EpisodeRef): EpisodeRef | null => {
+    const n = resolveNextEpisode(detail, r.s, r.e, audio, now);
+    return n ? { s: n.s ?? r.s, e: n.e } : null;
+  };
+  const cur = entry && entry.season === 0 ? mainlineCursor(entry) : entry;
+  let start: EpisodeRef | null;
+  if (!cur || cur.episode == null) {
     const first = [...(detail.seasons ?? [])]
       .filter((s) => s.number > 0 && s.episodeCount > 0 && s.status !== "upcoming")
       .sort((a, b) => a.number - b.number)[0];
-    if (first) return { s: first.number, e: 1 };
-    return detail.episodeCount && detail.episodeCount > 0 ? { s: 1, e: 1 } : null;
+    start = first ? { s: first.number, e: 1 } : detail.episodeCount && detail.episodeCount > 0 ? { s: 1, e: 1 } : null;
+  } else {
+    if (cur.finished) return null;
+    const here = { s: cur.season ?? 1, e: cur.episode };
+    // Finishing the latest aired episode of an ongoing show leaves position 0 with `caughtUp`.
+    const watched =
+      !cur.upNext &&
+      (Boolean(cur.caughtUp) || (cur.duration > 0 && isDone(cur.position, cur.duration)) || episodeWatched(entry, here.s, here.e, seasonless));
+    start = watched ? next(here) : here;
   }
-  if (entry.finished) return null;
-  const s = entry.season ?? 1;
-  const watched = !entry.upNext && entry.duration > 0 && isDone(entry.position, entry.duration);
-  if (!watched) return { s, e: entry.episode };
-  const next = resolveNextEpisode(detail, s, entry.episode, audio, now);
-  return next ? { s: next.s ?? s, e: next.e } : null;
+  for (let i = 0; start && i < MAX_WALK && episodeWatched(entry, start.s, start.e, seasonless); i++) start = next(start);
+  return start;
 }
 
-/** `start` and the episodes after it, up to `n` in all, stopping at the end of what has aired. */
-export function planWindow(detail: MediaDetail, start: EpisodeRef | null, n: number, audio?: Audio, now = new Date()): EpisodeRef[] {
+/**
+ * `start` and the unwatched episodes after it, up to `n` in all, stopping at the end of what has
+ * aired. Episodes marked watched out of order are passed over.
+ */
+export function planWindow(
+  detail: MediaDetail,
+  start: EpisodeRef | null,
+  n: number,
+  audio?: Audio,
+  now = new Date(),
+  watched: (r: EpisodeRef) => boolean = () => false,
+): EpisodeRef[] {
   const out: EpisodeRef[] = [];
   let cur = start;
-  while (cur && out.length < n) {
-    out.push(cur);
+  for (let i = 0; cur && out.length < n && i < MAX_WALK; i++) {
+    if (out.length === 0 || !watched(cur)) out.push(cur);
     const next = resolveNextEpisode(detail, cur.s, cur.e, audio, now);
     cur = next ? { s: next.s ?? cur.s, e: next.e } : null;
   }
   return out;
 }
 
-/** Downloaded files of this show. */
-export function showEntries(rule: Pick<SmartOfflineRule, "canonicalKey" | "mediaKey">, items: DownloadedEntry[]): DownloadedEntry[] {
-  return items.filter(
-    (it) =>
-      !it.isFilm &&
-      it.episode != null &&
-      (it.canonicalKey === rule.canonicalKey || it.mediaKey === rule.canonicalKey || it.mediaKey === rule.mediaKey),
-  );
+/** Which downloads belong to the show: any of its keys, and its audio track when it has one. */
+export type ShowRef = Pick<SmartOfflineRule, "canonicalKey" | "mediaKey"> & { keys?: (string | undefined)[]; audio?: string };
+
+function ownsKey(show: ShowRef, x: { canonicalKey?: string; mediaKey?: string }): boolean {
+  const keys = new Set([show.canonicalKey, show.mediaKey, ...(show.keys ?? [])].filter(Boolean));
+  return (!!x.canonicalKey && keys.has(x.canonicalKey)) || (!!x.mediaKey && keys.has(x.mediaKey));
+}
+const sameAudio = (show: ShowRef, a?: string | null) => !show.audio || !a || a === show.audio;
+
+/** Downloaded files of this show (of its audio track, when it has one). */
+export function showEntries(show: ShowRef, items: DownloadedEntry[]): DownloadedEntry[] {
+  return items.filter((it) => !it.isFilm && it.episode != null && ownsKey(show, it) && sameAudio(show, it.audio));
 }
 
 /**
  * Files the cleanup policy removes: downloaded by this rule, outside the window, and watched
- * (`watchedAt` gives when, or null if not watched) long enough ago for the policy.
+ * (`watchedAt` gives when, or null if not watched) long enough ago for the policy. A copy in the
+ * other audio track was not the rule's to begin with.
  */
 export function planCleanup(
-  rule: Pick<SmartOfflineRule, "canonicalKey" | "mediaKey" | "cleanup" | "auto">,
+  rule: ShowRef & Pick<SmartOfflineRule, "cleanup" | "auto">,
   items: DownloadedEntry[],
   window: EpisodeRef[],
   watchedAt: (season: number | undefined, episode: number) => number | null,
@@ -231,31 +302,51 @@ export function planCleanup(
   });
 }
 
-/** How many more episodes fit on the drive, keeping DISK_RESERVE_BYTES free. */
-export function episodesThatFit(freeBytes: number | null, showItems: DownloadedEntry[], wanted: number): number {
-  if (freeBytes == null) return wanted;
-  const sizes = showItems.map((it) => it.fileSize).filter((n) => n > 0);
-  const per = sizes.length ? sizes.reduce((a, b) => a + b, 0) / sizes.length : DEFAULT_EPISODE_BYTES;
-  return Math.max(0, Math.min(wanted, Math.floor((freeBytes - DISK_RESERVE_BYTES) / per)));
+/** Average size of the show's downloaded episodes (1 GB before there are any). */
+export function averageEpisodeBytes(showItems: DownloadedEntry[]): number {
+  const sizes = showItems.map((it) => it.fileSize).filter((n) => Number.isFinite(n) && n > 0);
+  return sizes.length ? sizes.reduce((a, b) => a + b, 0) / sizes.length : DEFAULT_EPISODE_BYTES;
 }
 
-/** The rule's own episode jobs (by either key), whatever their state. */
-function isShowJob(rule: Pick<SmartOfflineRule, "canonicalKey" | "mediaKey">, j: DownloadJob): boolean {
-  return (
-    !j.isFilm &&
-    j.episode != null &&
-    (j.canonicalKey === rule.canonicalKey || j.mediaKey === rule.canonicalKey || j.mediaKey === rule.mediaKey)
-  );
+/**
+ * How many more episodes fit on the drive, keeping DISK_RESERVE_BYTES free. `committedBytes` is
+ * what downloads already under way (any show) will still write.
+ */
+export function episodesThatFit(freeBytes: number, showItems: DownloadedEntry[], wanted: number, committedBytes = 0): number {
+  if (!Number.isFinite(freeBytes)) return 0;
+  const room = freeBytes - DISK_RESERVE_BYTES - (Number.isFinite(committedBytes) ? Math.max(0, committedBytes) : 0);
+  return Math.max(0, Math.min(wanted, Math.floor(room / averageEpisodeBytes(showItems))));
 }
 
-/** The engine pauses every unfinished job when the app starts; the user's own pauses read just "Paused". */
+const LIVE: ReadonlySet<DownloadJob["status"]> = new Set(["queued", "downloading", "remuxing", "paused", "awaitingQuality"]);
+
+/** What unfinished downloads (all shows) will still write, estimating unknown sizes at `per`. */
+export function committedBytes(jobs: DownloadJob[], per: number, pendingTasks = 0): number {
+  let sum = pendingTasks * per;
+  for (const j of jobs) {
+    if (!LIVE.has(j.status)) continue;
+    const total = j.totalBytes && j.totalBytes > 0 ? j.totalBytes : per;
+    sum += Math.max(0, total - (j.bytesDownloaded || 0));
+  }
+  return sum;
+}
+
+/** The show's own episode jobs, whatever their state. */
+function isShowJob(show: ShowRef, j: DownloadJob): boolean {
+  return !j.isFilm && j.episode != null && ownsKey(show, j) && sameAudio(show, j.audio);
+}
+
+/**
+ * Closing the app (or a crash) pauses every unfinished job with this stage; the viewer's own
+ * pauses read just "Paused".
+ */
 export const RESTART_PAUSE_STAGE = "Paused (app restarted)";
 
 /**
- * Jobs this rule queued, still inside the window, that are paused only because the app restarted.
+ * Jobs this rule queued, still inside the window, that are paused only because the app closed.
  * Nobody else resumes them, and while paused they count as live, so they would sit there forever.
  */
-export function jobsToResume(rule: Pick<SmartOfflineRule, "canonicalKey" | "mediaKey" | "auto">, jobs: DownloadJob[], window: EpisodeRef[]): DownloadJob[] {
+export function jobsToResume(rule: ShowRef & Pick<SmartOfflineRule, "auto">, jobs: DownloadJob[], window: EpisodeRef[]): DownloadJob[] {
   const inWindow = new Set(window.map((w) => episodeId(w.s, w.e)));
   return jobs.filter((j) => {
     if (!isShowJob(rule, j) || j.status !== "paused" || !j.stage?.startsWith(RESTART_PAUSE_STAGE)) return false;
@@ -265,36 +356,47 @@ export function jobsToResume(rule: Pick<SmartOfflineRule, "canonicalKey" | "medi
 }
 
 /**
- * An episode this rule queued less than AUTO_KEY_STALE_MS ago is still being looked for, or its
- * attempt failed or was cancelled: don't queue it again until the mark goes stale (one retry per
- * 6h instead of a new attempt, and a "no server found" toast, on every run).
+ * An episode this rule queued less than AUTO_KEY_STALE_MS ago, and since the viewer last changed
+ * the rule, is still being looked for, or its attempt failed or was cancelled: don't queue it again
+ * until the mark goes stale (one retry per 6h instead of a new attempt, and a toast, on every run).
  */
-export function queuedRecently(rule: Pick<SmartOfflineRule, "auto">, id: string, now = Date.now()): boolean {
+export function queuedRecently(rule: Pick<SmartOfflineRule, "auto" | "updatedAt">, id: string, now = Date.now()): boolean {
   const at = rule.auto[id];
-  return at != null && now - at < AUTO_KEY_STALE_MS;
+  return at != null && at >= (rule.updatedAt ?? 0) && now - at < AUTO_KEY_STALE_MS;
+}
+
+/** Where the viewer is in a show: when it changes, the window moves. */
+export function placeSignature(entry: PlaceEntry | undefined, audio?: string): string {
+  if (!entry) return `-:${audio ?? ""}`;
+  const done = entry.duration > 0 && isDone(entry.position, entry.duration);
+  const watchedCount = Object.values(entry.episodes ?? {}).filter(recordWatched).length;
+  return [
+    entry.season ?? "",
+    entry.episode ?? "",
+    entry.upNext ? 1 : 0,
+    done ? 1 : 0,
+    entry.finished ? 1 : 0,
+    entry.caughtUp ? 1 : 0,
+    watchedCount,
+    audio ?? "",
+  ].join(":");
 }
 
 // ---------- running ----------
 
-function watchedAtFor(rule: SmartOfflineRule) {
-  return (season: number | undefined, episode: number): number | null => {
-    const p = getEpisodeProgress(rule.canonicalKey, season ?? 1, episode, [rule.mediaKey]);
-    if (!p) return null;
-    return p.completed || isDone(p.position, p.duration) ? p.updatedAt : null;
-  };
-}
-
-function hasLiveJob(rule: SmartOfflineRule, id: string, jobs: DownloadJob[]): boolean {
-  return jobs.some(
-    (j) => isShowJob(rule, j) && episodeId(j.season, j.episode!) === id && j.status !== "cancelled" && j.status !== "failed",
-  );
+function hasLiveJob(show: ShowRef, id: string, jobs: DownloadJob[]): boolean {
+  return jobs.some((j) => isShowJob(show, j) && episodeId(j.season, j.episode!) === id && j.status !== "cancelled" && j.status !== "failed");
 }
 
 async function freeBytes(): Promise<number | null> {
   const root = getSettings().downloadsPath;
   if (!root) return null;
-  return invoke<number>("disk_free_bytes", { path: root }).catch(() => null);
+  const n = await invoke<number>("disk_free_bytes", { path: root }).catch(() => null);
+  return typeof n === "number" && Number.isFinite(n) ? n : null;
 }
+
+const audioOf = (detail: MediaDetail, rule: SmartOfflineRule) =>
+  isSeasonlessKind(detail) ? audioFor(rule.canonicalKey, [rule.mediaKey, detail.key]) : undefined;
 
 /** Bring one show's downloads in line with its rule. */
 export async function runSmartOffline(canonicalKey: string): Promise<void> {
@@ -304,18 +406,41 @@ export async function runSmartOffline(canonicalKey: string): Promise<void> {
     statusFor(canonicalKey, { state: "offline", at: Date.now() });
     return;
   }
+  // Without a downloads folder, queueing would open the folder dialog from the background: the
+  // pill asks instead. And until the folder's files and jobs are loaded, every episode looks
+  // missing and every mark looks orphaned, so nothing is decided before then.
+  if (!getSettings().downloadsPath) {
+    statusFor(canonicalKey, { state: "error", message: "noFolder", at: Date.now() });
+    return;
+  }
+  await downloadsReady(20_000);
+  if (!downloadsInitialized()) {
+    statusFor(canonicalKey, { state: "error", message: "notReady", at: Date.now() });
+    return;
+  }
+  const live = () => rules[canonicalKey];
   try {
     const detail = await getDetail(rule.mediaKey);
-    if (!rules[canonicalKey]) return;
-    const audio = detail.kind === "anime" || detail.key.startsWith("anilist:") ? audioFor(canonicalKey, [rule.mediaKey, detail.key]) : undefined;
-    const entry = getEntry(canonicalKey, [rule.mediaKey, detail.key]);
-    const window = planWindow(detail, windowStart(detail, entry, audio), rule.keepNext, audio);
+    if (!live()) return;
+    const audio = audioOf(detail, rule);
+    const seasonless = isSeasonlessKind(detail);
+    // Multi-cour anime: downloads may carry a cour's own key.
+    const courKeys = [...(detail.seasons ?? []), ...(detail.specials ?? [])].flatMap((x) => [x.key, ...(x.cours?.map((c) => c.key) ?? [])]);
+    const show: ShowRef = { ...rule, keys: [detail.canonicalKey, detail.key, ...courKeys], audio };
+    const entry = getRawEntry(canonicalKey, [rule.mediaKey, detail.key, detail.canonicalKey, ...courKeys]);
+    const window = planWindow(detail, windowStart(detail, entry, audio), rule.keepNext, audio, new Date(), (r) =>
+      episodeWatched(entry, r.s, r.e, seasonless),
+    );
+    const watchedAt = (season: number | undefined, episode: number) => {
+      const p = episodeRecord(entry, season ?? 1, episode, seasonless);
+      return recordWatched(p) ? p!.updatedAt : null;
+    };
 
-    // Cleanup first: it frees room for what's next.
-    const removals = planCleanup(rule, getDownloadedEntries(), window, watchedAtFor(rule));
-    for (const it of removals) {
-      await removeDownloadedItem(it.id, true);
-      // A failed delete (file in use) keeps its auto mark, so the next run tries again.
+    // Cleanup first: it frees room for what's next. A failed delete (the file is open somewhere)
+    // keeps the entry and its auto mark, so the next run tries again.
+    for (const it of planCleanup({ ...show, cleanup: rule.cleanup, auto: rule.auto }, getDownloadedEntries(), window, watchedAt)) {
+      if (!live()) return;
+      if (!(await removeDownloadedItem(it.id, true, { silent: true }))) continue;
       if (getDownloadedEntries().some((x) => x.id === it.id)) continue;
       patchAuto(canonicalKey, (auto) => {
         delete auto[episodeId(it.season, it.episode!)];
@@ -326,47 +451,80 @@ export async function runSmartOffline(canonicalKey: string): Promise<void> {
     // Forget auto keys whose file and job are both gone (removed by hand, or the job failed).
     const items = getDownloadedEntries();
     const jobs = getDownloadJobs();
-    const have = new Set(showEntries(rule, items).map((it) => episodeId(it.season, it.episode!)));
+    const have = new Set(showEntries(show, items).map((it) => episodeId(it.season, it.episode!)));
     patchAuto(canonicalKey, (auto) => {
       for (const [id, at] of Object.entries(auto)) {
-        if (!have.has(id) && !hasLiveJob(rule, id, jobs) && Date.now() - at > AUTO_KEY_STALE_MS) delete auto[id];
+        if (!have.has(id) && !hasLiveJob(show, id, jobs) && Date.now() - at > AUTO_KEY_STALE_MS) delete auto[id];
       }
       return auto;
     });
 
-    // Pick up its own downloads the last app restart paused.
-    for (const j of jobsToResume(rules[canonicalKey] ?? rule, jobs, window)) await resumeDownload(j.id);
+    // Pick up its own downloads that closing the app paused.
+    for (const j of jobsToResume({ ...show, auto: live()?.auto ?? {} }, jobs, window)) await resumeDownload(j.id, { silent: true });
 
-    // Queue what's missing from the window, as far as the disk allows. Without a downloads
-    // folder, queueing would open the folder dialog from the background: the pill asks instead.
+    // Queue what's missing from the window, as far as the disk allows.
     const s = getSettings();
-    if (!s.downloadsPath) {
-      statusFor(canonicalKey, { state: "error", message: "noFolder", at: Date.now() });
-      return;
-    }
     const quality = getDownloadQuality(s);
     const format = normalizeDownloadFormat(s.downloadFormat);
     // Nobody is there to answer a quality question for a background download: take the best.
     const policy = normalizeDownloadQualityPolicy(s.downloadQualityPolicy);
     const unattended = policy === "ask" ? "best" : policy;
+    const cKey = detail.canonicalKey ?? detail.key;
     const bySeason = new Map<number, number[]>();
     for (const w of window) bySeason.set(w.s, [...(bySeason.get(w.s) ?? []), w.e]);
-    const missing: { season: number; ep: Awaited<ReturnType<typeof getSeasonEpisodes>>[number] }[] = [];
+    const missing: { season: number; ep: Episode }[] = [];
+    let listFailed = false;
     for (const [season, numbers] of bySeason) {
-      const eps = (await getSeasonEpisodes(detail, season)).filter((ep) => numbers.includes(ep.number));
-      for (const ep of selectMissingEpisodes(eps, { canonicalKey, season, audio, items, jobs })) {
-        if (!queuedRecently(rules[canonicalKey] ?? rule, episodeId(season, ep.number))) missing.push({ season, ep });
+      const all = await getSeasonEpisodes(detail, season);
+      if (!live()) return;
+      const eps = all.filter((ep) => numbers.includes(ep.number));
+      if (eps.length === 0) listFailed = true;
+      const seasonObj = detail.seasons?.find((x) => x.number === season);
+      const verified = Boolean(seasonObj?.airedCountVerified || detail.key.startsWith("anilist:"));
+      const notHere = selectMissingEpisodes(eps, {
+        canonicalKey: cKey,
+        season,
+        audio,
+        items,
+        jobs,
+        ...(verified && seasonObj ? { airedCount: seasonObj.episodeCount, airedCountAuthoritative: true } : {}),
+        seriesStatus: detail.status,
+      });
+      for (const ep of notHere) {
+        const id = episodeId(season, ep.number);
+        if (have.has(id) || hasLiveJob(show, id, jobs)) continue;
+        // Already waiting in the batch queue (a season download the viewer started, say).
+        if (isEpisodeBatchPending(cKey, season, ep.number, audio)) continue;
+        if (queuedRecently(live() ?? rule, id)) continue;
+        missing.push({ season, ep });
       }
     }
-    const fit = episodesThatFit(missing.length ? await freeBytes() : null, showEntries(rule, items), missing.length);
+
+    let fit = missing.length;
+    let free: number | null = null;
+    if (missing.length) {
+      free = await freeBytes();
+      if (free == null) {
+        statusFor(canonicalKey, { state: "error", message: "noSpaceInfo", at: Date.now() });
+        return;
+      }
+      const ownItems = showEntries(show, items);
+      fit = episodesThatFit(free, ownItems, missing.length, committedBytes(jobs, averageEpisodeBytes(ownItems), pendingBatchCount()));
+    }
+    let queued = 0;
     for (const { season, ep } of missing.slice(0, fit)) {
-      patchAuto(canonicalKey, (auto) => ({ ...auto, [episodeId(season, ep.number)]: Date.now() }));
-      await queueEpisodeDownload(detail, season, ep, audio, quality, format, unattended);
+      if (!live()) return;
+      if (await queueEpisodeDownload(detail, season, ep, audio, quality, format, unattended, { silent: true })) {
+        queued++;
+        patchAuto(canonicalKey, (auto) => ({ ...auto, [episodeId(season, ep.number)]: Date.now() }));
+      }
     }
     if (fit < missing.length) {
-      statusFor(canonicalKey, { state: "lowDisk", freeBytes: (await freeBytes()) ?? 0, at: Date.now() });
+      statusFor(canonicalKey, { state: "lowDisk", freeBytes: free ?? 0, queued, at: Date.now() });
+    } else if (listFailed && window.length > 0 && queued === 0 && have.size === 0) {
+      statusFor(canonicalKey, { state: "error", message: "noEpisodes", at: Date.now() });
     } else {
-      statusFor(canonicalKey, { state: "ok", queued: fit, kept: window.length, at: Date.now() });
+      statusFor(canonicalKey, { state: "ok", queued, kept: window.length, at: Date.now() });
     }
   } catch (e) {
     statusFor(canonicalKey, { state: "error", message: e instanceof Error ? e.message : String(e), at: Date.now() });
@@ -385,12 +543,8 @@ export function scheduleSmartOffline(canonicalKey: string): void {
   });
 }
 
-/** Where the viewer is in a show: when it changes, the window moves. */
-function placeSignature(rule: SmartOfflineRule): string {
-  const e = getEntry(rule.canonicalKey, [rule.mediaKey]);
-  if (!e) return "-";
-  const done = e.duration > 0 && isDone(e.position, e.duration);
-  return `${e.season ?? ""}:${e.episode ?? ""}:${e.upNext ? 1 : 0}:${done ? 1 : 0}:${e.finished ? 1 : 0}`;
+function rulePlace(rule: SmartOfflineRule): string {
+  return placeSignature(getRawEntry(rule.canonicalKey, [rule.mediaKey]), audioFor(rule.canonicalKey, [rule.mediaKey]));
 }
 
 /** Keep every show's rule applied: on progress changes, rule changes, reconnecting, and hourly. */
@@ -400,11 +554,12 @@ export function installSmartOffline(): () => void {
   const versions = new Map<string, number>();
   const runAll = () => getSmartOfflineRules().forEach((r) => scheduleSmartOffline(r.canonicalKey));
   let debounce: ReturnType<typeof setTimeout> | undefined;
-  const onProgress = () => {
+  // Progress and the sub/dub choice both move the window.
+  const onPlace = () => {
     clearTimeout(debounce);
     debounce = setTimeout(() => {
       for (const r of getSmartOfflineRules()) {
-        const sig = placeSignature(r);
+        const sig = rulePlace(r);
         if (places.get(r.canonicalKey) !== sig) {
           places.set(r.canonicalKey, sig);
           scheduleSmartOffline(r.canonicalKey);
@@ -420,23 +575,25 @@ export function installSmartOffline(): () => void {
       const v = r.keepNext * 10 + ["watched", "day", "never"].indexOf(r.cleanup);
       if (versions.get(r.canonicalKey) !== v) {
         versions.set(r.canonicalKey, v);
-        places.set(r.canonicalKey, placeSignature(r));
+        places.set(r.canonicalKey, rulePlace(r));
         scheduleSmartOffline(r.canonicalKey);
       }
     }
   };
   for (const r of getSmartOfflineRules()) {
-    places.set(r.canonicalKey, placeSignature(r));
+    places.set(r.canonicalKey, rulePlace(r));
     versions.set(r.canonicalKey, r.keepNext * 10 + ["watched", "day", "never"].indexOf(r.cleanup));
   }
-  const unsubProgress = subscribeProgress(onProgress);
+  const unsubProgress = subscribeProgress(onPlace);
+  const unsubSettings = subscribeSettings(onPlace);
   const unsubRules = subscribeRules(onRules);
   window.addEventListener("online", runAll);
   // After startup settles, then hourly: new episodes air, and "a day after" cleanups come due.
+  // (Each run also waits for the downloads folder to load before deciding anything.)
   let started = false;
   const startTimer = setTimeout(() => {
     started = true;
-    void downloadsReady().then(runAll, runAll);
+    runAll();
   }, 20_000);
   const hourly = setInterval(() => started && runAll(), 3600_000);
   return () => {
@@ -444,6 +601,7 @@ export function installSmartOffline(): () => void {
     clearTimeout(startTimer);
     clearInterval(hourly);
     unsubProgress();
+    unsubSettings();
     unsubRules();
     window.removeEventListener("online", runAll);
   };

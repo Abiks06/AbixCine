@@ -10,6 +10,7 @@ import {
   type SmartOfflineStatus,
 } from "../lib/smartOffline";
 import { ensureDownloadFolder } from "../lib/downloads";
+import { usePopoverAlign } from "../lib/popoverAlign";
 import { Icon } from "./Icon";
 
 const CLEANUP_OPTIONS: { id: CleanupPolicy; label: string; hint: string }[] = [
@@ -25,12 +26,19 @@ function statusLine(s: SmartOfflineStatus | undefined, on: boolean): string {
     case "ok":
       if (s.kept === 0) return "You're caught up. New episodes download when they air.";
       return s.queued > 0 ? `Queued ${s.queued} episode${s.queued === 1 ? "" : "s"}.` : "The next episodes are downloaded or on their way.";
-    case "lowDisk":
-      return `Paused: less than 5 GB would be left on the drive (${(s.freeBytes / 1024 ** 3).toFixed(1)} GB free).`;
+    case "lowDisk": {
+      const free = `${(s.freeBytes / 1024 ** 3).toFixed(1)} GB free`;
+      return s.queued > 0
+        ? `Queued ${s.queued}; the rest wait so 5 GB stays free on the drive (${free}).`
+        : `Paused: less than 5 GB would be left on the drive (${free}).`;
+    }
     case "offline":
       return "Waiting for a connection.";
     case "error":
       if (s.message === "noFolder") return "Choose a downloads folder to start.";
+      if (s.message === "notReady") return "Waiting for the downloads folder to load.";
+      if (s.message === "noSpaceInfo") return "Couldn't read the free space on the downloads drive. It will try again within the hour.";
+      if (s.message === "noEpisodes") return "Couldn't load this season's episodes. It will try again within the hour.";
       return "Couldn't check this show. It will try again within the hour.";
   }
 }
@@ -51,16 +59,41 @@ export function SmartOfflinePill({
   const status = useSmartOfflineStatus(canonicalKey);
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const pillRef = useRef<HTMLButtonElement>(null);
+  const switchRef = useRef<HTMLInputElement>(null);
+  const side = usePopoverAlign(open, wrapRef, align);
   const switchId = useId();
   const on = Boolean(rule);
   const keepNext = rule?.keepNext ?? SMART_OFFLINE_DEFAULTS.keepNext;
   const cleanup = rule?.cleanup ?? SMART_OFFLINE_DEFAULTS.cleanup;
   const show = { canonicalKey, mediaKey, title };
-  // Turning it on is the moment to ask for a downloads folder, never from the background.
+  // Turning it on is the moment to ask for a downloads folder, never from the background. Each
+  // arm or disarm bumps `intent`: a choice made while the folder dialog was open (turning it off,
+  // another chip) or leaving the page wins over the arm still waiting on it.
+  const intent = useRef(0);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      intent.current++;
+    };
+  }, []);
   const arm = async (patch?: Parameters<typeof setSmartOfflineRule>[1]) => {
+    const mine = ++intent.current;
     if (!rule && !(await ensureDownloadFolder())) return;
+    if (!alive.current || intent.current !== mine) return;
     setSmartOfflineRule(show, patch);
   };
+  const disarm = () => {
+    intent.current++;
+    clearSmartOfflineRule(canonicalKey);
+  };
+
+  // Keyboard: focus moves into the popover on open and back to the pill on Escape.
+  useEffect(() => {
+    if (open) switchRef.current?.focus();
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -68,7 +101,9 @@ export function SmartOfflinePill({
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key !== "Escape") return;
+      setOpen(false);
+      pillRef.current?.focus();
     };
     window.addEventListener("mousedown", onDown);
     window.addEventListener("keydown", onKey);
@@ -82,6 +117,7 @@ export function SmartOfflinePill({
     <div className={`dl-prefs-wrap smart-off ${open ? "open" : ""}`} ref={wrapRef}>
       <button
         type="button"
+        ref={pillRef}
         className={`dl-prefs-pill ${open ? "on" : ""} ${on ? "armed" : ""}`}
         aria-haspopup="dialog"
         aria-expanded={open}
@@ -93,7 +129,7 @@ export function SmartOfflinePill({
       </button>
 
       {open && (
-        <div className={`dl-prefs-pop align-${align}`} role="dialog" aria-label="Smart Offline">
+        <div className={`dl-prefs-pop align-${side}`} role="dialog" aria-label="Smart Offline">
           <div className="smart-off-head">
             <label htmlFor={switchId}>
               <strong>Smart Offline</strong>
@@ -101,10 +137,11 @@ export function SmartOfflinePill({
             </label>
             <input
               id={switchId}
+              ref={switchRef}
               type="checkbox"
               className="switch sm"
               checked={on}
-              onChange={(e) => (e.target.checked ? void arm() : clearSmartOfflineRule(canonicalKey))}
+              onChange={(e) => (e.target.checked ? void arm() : disarm())}
             />
           </div>
 

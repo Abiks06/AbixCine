@@ -69,7 +69,9 @@ describe("pre-warm retry and route", () => {
   });
 
   it("names the route Next lands on", () => {
-    expect(localPrewarmRoute("anilist:2", 1)).toBe("anilist:2|1");
-    expect(localPrewarmRoute("tmdb:movie:5", undefined)).toBe("tmdb:movie:5|");
+    expect(localPrewarmRoute("anilist:2", 1)).toBe("anilist:2||1|");
+    expect(localPrewarmRoute("tmdb:movie:5", undefined)).toBe("tmdb:movie:5|||");
+    expect(localPrewarmRoute("tmdb:tv:7", 3, 2)).not.toBe(localPrewarmRoute("tmdb:tv:7", 3, 1));
+    expect(localPrewarmRoute("anilist:2", 1, undefined, "dub")).not.toBe(localPrewarmRoute("anilist:2", 1, undefined, "sub"));
   });
 });

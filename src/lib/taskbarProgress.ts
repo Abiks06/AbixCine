@@ -19,12 +19,19 @@ export function taskbarStateFor(jobs: readonly DownloadJob[], now = Date.now()):
   const running = jobs.filter((j) => RUNNING.has(j.status));
   const pool = running.length ? running : jobs.filter((j) => HELD.has(j.status));
   if (!pool.length) {
-    const failedLately = jobs.some((j) => j.status === "failed" && now - (j.updatedAt ?? 0) < TASKBAR_ERROR_MS);
+    // A clock change can leave `updatedAt` in the future: that isn't "lately".
+    const failedLately = jobs.some((j) => {
+      const age = now - (j.updatedAt ?? 0);
+      return j.status === "failed" && age >= 0 && age < TASKBAR_ERROR_MS;
+    });
     return failedLately ? { status: "error", progress: 100 } : { status: "none" };
   }
   if (running.length && running.every((j) => j.status === "queued" && !(j.percent > 0))) return { status: "indeterminate" };
   const pct = pool.reduce((sum, j) => sum + (Number.isFinite(j.percent) ? Math.min(100, Math.max(0, j.percent)) : 0), 0) / pool.length;
-  return { status: running.length ? "normal" : "paused", progress: Math.round(pct) };
+  const progress = Math.round(pct);
+  if (running.length) return { status: "normal", progress };
+  // Windows draws a 0% paused bar as nothing at all: show a full yellow bar instead.
+  return { status: "paused", progress: progress > 0 ? progress : 100 };
 }
 
 /** When a red (error) bar should go away by itself, or null if the state has no expiry. */
@@ -60,7 +67,8 @@ export function installTaskbarProgress(
     const next = taskbarStateFor(jobs);
     clearTimeout(expiry);
     const until = taskbarErrorExpiry(jobs, next);
-    if (until != null) expiry = setTimeout(push, Math.max(0, until - Date.now()) + 50);
+    // Clamped: a future timestamp must not overflow setTimeout into a tight loop.
+    if (until != null) expiry = setTimeout(push, Math.min(TASKBAR_ERROR_MS, Math.max(0, until - Date.now())) + 50);
     if (same(last, next)) return;
     last = next;
     void apply(next).catch(() => {});

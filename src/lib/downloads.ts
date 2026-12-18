@@ -669,6 +669,12 @@ export function downloadsReady(timeoutMs = 4000): Promise<void> {
   ]).finally(() => clearTimeout(t));
 }
 
+/** The saved downloads folder is registered with the backend and its files and jobs are loaded. */
+export function downloadsInitialized(): boolean {
+  const saved = getSettings().downloadsPath;
+  return Boolean(saved && initializedRoot && normalizePathKey(saved) === normalizePathKey(initializedRoot));
+}
+
 export function initDownloads(): Promise<void> {
   initPromise ??= initDownloadsOnce().catch(() => undefined);
   return initPromise;
@@ -1495,7 +1501,7 @@ export async function pauseDownload(id: string): Promise<void> {
   }
 }
 
-export async function resumeDownload(id: string): Promise<void> {
+export async function resumeDownload(id: string, opts?: { silent?: boolean }): Promise<void> {
   if (!isTauri()) return;
   try {
     const job = await invoke<DownloadJob | null>("download_resume", { id });
@@ -1504,7 +1510,7 @@ export async function resumeDownload(id: string): Promise<void> {
       emit();
     }
   } catch (e: unknown) {
-    toast(`Couldn't resume download: ${e instanceof Error ? e.message : String(e)}`, { icon: "info" });
+    if (!opts?.silent) toast(`Couldn't resume download: ${e instanceof Error ? e.message : String(e)}`, { icon: "info" });
   }
 }
 
@@ -1599,14 +1605,17 @@ export async function resolveQualityMismatch(
   }
 }
 
-export async function removeDownloadedItem(id: string, deleteFile = true): Promise<void> {
-  if (!isTauri()) return;
+/** False when it couldn't be removed (the file is open somewhere, say): the entry stays. */
+export async function removeDownloadedItem(id: string, deleteFile = true, opts?: { silent?: boolean }): Promise<boolean> {
+  if (!isTauri()) return false;
   try {
     const snap = await invoke<DownloadSnapshot>("download_remove", { id, deleteFile });
     applySnapshot(snap);
     notifyDownloadsChanged();
+    return true;
   } catch (e: unknown) {
-    toast(`Couldn't remove download: ${e instanceof Error ? e.message : String(e)}`, { icon: "info" });
+    if (!opts?.silent) toast(`Couldn't remove download: ${e instanceof Error ? e.message : String(e)}`, { icon: "info" });
+    return false;
   }
 }
 
@@ -1668,7 +1677,7 @@ export function hasDownloadedMatchForWatch(
   return items.some((e) => {
     if (!detailMatchesKey(e, key) && !detailMatchesKey(e, canonicalKey)) return false;
     if (!e.isFilm && episode != null) {
-      if (season != null && e.season != null && e.season !== season) return false;
+      if (season != null && (e.season != null ? e.season !== season : season === 0)) return false; // seasonless is never a Special
       if (e.episode != null && e.episode !== episode) return false;
     }
     if (audio && e.audio && e.audio !== "dual" && e.audio !== audio) return false;
@@ -1935,7 +1944,7 @@ export function findDownloadedEpisode(
   return items.find((e) => {
     if (e.isFilm) return false;
     if (e.canonicalKey !== canonicalKey && e.mediaKey !== canonicalKey) return false;
-    if (season != null && e.season != null && e.season !== season) return false;
+    if (season != null && (e.season != null ? e.season !== season : season === 0)) return false; // seasonless is never a Special
     if (e.episode !== episode) return false;
     if (audio && e.audio && e.audio !== "dual" && e.audio !== audio) return false;
     return true;

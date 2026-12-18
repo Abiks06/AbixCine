@@ -45,6 +45,8 @@ export interface BatchSeasonSummary {
   total: number;
   queued: number;
   failed: number;
+  /** Every episode in it was queued in the background (Smart Offline): no summary toast. */
+  silent?: boolean;
 }
 
 export interface BatchDownloadState {
@@ -115,6 +117,16 @@ const emit = () => listeners.forEach((fn) => fn());
 
 export function batchEpisodeKey(canonicalKey: string, season: number | undefined, episode: number, audio?: string): string {
   return `${canonicalKey}|${season ?? 1}|${episode}|${audio ?? ""}`;
+}
+
+/** An episode already waiting in the batch queue (servers still being looked for). */
+export function isEpisodeBatchPending(canonicalKey: string, season: number | undefined, episode: number, audio?: string): boolean {
+  return batchState.pendingKeys.has(batchEpisodeKey(canonicalKey, season, episode, audio));
+}
+
+/** Episodes waiting in the batch queue, the one being resolved included. */
+export function pendingBatchCount(): number {
+  return batchQueue.length + (currentTask ? 1 : 0);
 }
 
 export function batchSeasonKey(canonicalKey: string, season?: number): string {
@@ -213,7 +225,7 @@ export function selectMissingEpisodes(
     const inJobs = opts.jobs.some((j) => {
       if (j.isFilm || j.status === "cancelled" || j.status === "completed" || j.status === "failed") return false;
       if (j.canonicalKey !== opts.canonicalKey && j.mediaKey !== opts.canonicalKey) return false;
-      if (j.season != null && j.season !== opts.season) return false;
+      if (j.season != null ? j.season !== opts.season : opts.season === 0) return false;
       if (j.episode !== ep.number) return false;
       if (opts.audio && j.audio && j.audio !== "dual" && j.audio !== opts.audio) return false;
       return true;
@@ -437,6 +449,7 @@ function finalizeSeasonBatch(seasonKey: string) {
   seasonFirstChecked.delete(seasonKey);
   seasonPolicyOverrides.delete(seasonKey);
   seasonStickyProviders.delete(seasonKey);
+  if (cur.silent) return;
 
   if (cur.total > 1) {
     if (cur.queued > 0 && cur.failed === 0) {
@@ -643,19 +656,20 @@ export async function queueEpisodeDownload(
   preferredQuality?: number,
   preferredFormat?: DownloadFormat,
   qualityPolicy?: DownloadQualityPolicy,
-): Promise<void> {
+  opts?: { silent?: boolean },
+): Promise<boolean> {
   if (!isTauri()) {
-    toast("Offline downloads work in the AbixCine desktop app.", { icon: "info" });
-    return;
+    if (!opts?.silent) toast("Offline downloads work in the AbixCine desktop app.", { icon: "info" });
+    return false;
   }
   const root = await ensureDownloadFolder();
-  if (!root) return;
+  if (!root) return false;
 
   const cKey = detail.canonicalKey ?? detail.key;
   const sNum = season ?? 1;
   const sKey = batchSeasonKey(cKey, sNum);
   const taskKey = batchEpisodeKey(cKey, sNum, episode.number, audio);
-  if (batchState.pendingKeys.has(taskKey)) return;
+  if (batchState.pendingKeys.has(taskKey)) return false;
 
   const nextPending = new Set(batchState.pendingKeys);
   nextPending.add(taskKey);
@@ -682,11 +696,13 @@ export async function queueEpisodeDownload(
     total: (prevS?.total ?? 0) + 1,
     queued: prevS?.queued ?? 0,
     failed: prevS?.failed ?? 0,
+    silent: Boolean(opts?.silent) && (prevS?.silent ?? true),
   });
 
   batchState = buildStateFromSeasons(currentTask, nextPending);
   emit();
   void drainBatchQueue();
+  return true;
 }
 
 export async function queueSeasonDownloads(

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SubtitleTrack } from "../sources/types";
 import { getDetail, getSeasonEpisodes } from "./catalog";
 import { setDownloadFormatOverride, setDownloadQualityOverride } from "./downloadOverrides";
-import { __setDownloadsStateForTest, prioritizeDownloadSubtitles } from "./downloads";
+import { __setDownloadsStateForTest, findDownloadedEpisode, prioritizeDownloadSubtitles, type DownloadedEntry } from "./downloads";
 import { getDownloadQuality, getSettings, updateSettings } from "./settings";
 
 describe("download subtitle prioritization and offline catalog fallback", () => {
@@ -137,5 +137,14 @@ describe("download subtitle prioritization and offline catalog fallback", () => 
     setDownloadFormatOverride("tmdb:movie:1", null);
     expect(getDownloadQuality(getSettings())).toBe(1080);
     expect(getSettings().downloadFormat).toBe("mp4");
+  });
+});
+
+describe("findDownloadedEpisode", () => {
+  const seasonless = { id: "a1", canonicalKey: "anilist:1", mediaKey: "anilist:1", isFilm: false, episode: 1 } as DownloadedEntry;
+  it("a seasonless anime copy is episode 1 of the show, never Special 1", () => {
+    expect(findDownloadedEpisode("anilist:1", 1, 1, undefined, [seasonless])?.id).toBe("a1");
+    expect(findDownloadedEpisode("anilist:1", undefined, 1, undefined, [seasonless])?.id).toBe("a1");
+    expect(findDownloadedEpisode("anilist:1", 0, 1, undefined, [seasonless])).toBeUndefined();
   });
 });

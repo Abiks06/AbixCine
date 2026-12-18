@@ -1240,6 +1240,8 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
 
   // A local file's own chapter markers: seek-bar ticks, tooltip names, and exact skip ranges.
   const [chapters, setChapters] = useState<Chapter[]>([]);
+  /** The local file whose chapter probe has answered (with chapters, none, or an error). */
+  const [chaptersFor, setChaptersFor] = useState<string | null>(null);
   useEffect(() => {
     setChapters([]);
     const path = cur?.localPath;
@@ -1249,13 +1251,18 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
       .then((list) => {
         if (live && mountedRef.current) setChapters(list);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (live && mountedRef.current) setChaptersFor(path);
+      });
     return () => {
       live = false;
     };
   }, [cur?.localPath]);
   const fileSkip = useMemo(() => skipFromChapters(chapters, dur > 0 ? dur : undefined), [chapters, Math.round(dur)]); // eslint-disable-line react-hooks/exhaustive-deps
   const ticks = useMemo(() => chapterTicks(chapters, dur), [chapters, Math.round(dur)]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A local file asks online only after its own chapters had their say.
+  const chaptersReady = !cur?.localPath || !isTauri() || chaptersFor === cur.localPath;
 
   // Universal intro/outro skip segments: merge candidate-provided ranges with TheIntroDB v4 / AniSkip v2.
   const [fetchedSkip, setFetchedSkip] = useState<SkipSegments | null>(null);
@@ -1265,7 +1272,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     setFetchedSkip(null);
     if (!cur || isEmbed) return;
     if (cur.skip?.intro && cur.skip?.outro) return;
-    if (fileSkip.intro && fileSkip.outro) return;
+    if (!chaptersReady || (fileSkip.intro && fileSkip.outro)) return;
     if (!media?.tmdbId && !media?.imdbId && !media?.malId) return;
     const ctl = new AbortController();
     fetchSkipSegments(
@@ -1287,7 +1294,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     return () => ctl.abort();
     // Asked again once the duration is known (rounded, so live duration jitter doesn't refetch):
     // AniSkip matches on episode length, and the first ask happens before metadata arrives.
-  }, [cur?.url, isEmbed, cur?.skip?.intro, cur?.skip?.outro, !!(fileSkip.intro && fileSkip.outro), media?.kind, media?.tmdbId, media?.imdbId, media?.malId, epSeason, epNumber, Math.round(dur / 10)]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [cur?.url, isEmbed, cur?.skip?.intro, cur?.skip?.outro, chaptersReady, !!(fileSkip.intro && fileSkip.outro), media?.kind, media?.tmdbId, media?.imdbId, media?.malId, epSeason, epNumber, Math.round(dur / 10)]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The source's own ranges, then the file's chapters, then the online lookup.
   const sk = useMemo(() => mergeSkipRanges(cur?.skip, preferFileSkip(fileSkip, fetchedSkip)), [cur?.skip, fileSkip, fetchedSkip]);

@@ -302,6 +302,14 @@ registerSync({
   },
 });
 
+/** Notified on every settings change (for engines outside React, such as Smart Offline). */
+export function subscribeSettings(cb: () => void): () => void {
+  listeners.add(cb);
+  return () => {
+    listeners.delete(cb);
+  };
+}
+
 export function useSettings(): Settings {
   return useSyncExternalStore(
     (cb) => {

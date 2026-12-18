@@ -13,7 +13,7 @@ import { useProgressStore } from "../lib/progress";
 import { useSettings } from "../lib/settings";
 import { useSlidingIndicator } from "../lib/useSlidingIndicator";
 import { useWatchlist } from "../lib/watchlist";
-import { scanLibrary } from "../sources/local";
+import { isInsideFolder, scanLibrary } from "../sources/local";
 import { MyListPanel } from "./MyList";
 
 export type LibraryTab = "list" | "history" | "offline";
@@ -46,11 +46,11 @@ function useOnThisPcCount(rescan: number): number | null {
       setFolderTitles(0);
       return;
     }
-    const dl = s.downloadsPath?.toLowerCase();
-    scanLibrary(s.libraryPaths)
+    const dl = s.downloadsPath;
+    scanLibrary(s.libraryPaths, rescan > 0)
       .then((files) => {
         if (!live) return;
-        const own = dl ? files.filter((f) => !f.path.toLowerCase().startsWith(dl)) : files;
+        const own = files.filter((f) => !isInsideFolder(f.path, dl));
         setFolderTitles(groupDrive(own).length);
       })
       .catch(() => live && setFolderTitles(null));

@@ -83,3 +83,13 @@ describe("installTaskbarProgress", () => {
     expect(apply).toHaveBeenCalledTimes(calls);
   });
 });
+
+describe("taskbar edge cases", () => {
+  it("a paused queue at 0% still shows a (full) yellow bar", () => {
+    expect(taskbarStateFor([job("awaitingQuality", 0)], NOW)).toEqual({ status: "paused", progress: 100 });
+  });
+
+  it("a failure stamped in the future (clock change) isn't fresh", () => {
+    expect(taskbarStateFor([job("failed", 0, NOW + 60_000)], NOW)).toEqual({ status: "none" });
+  });
+});

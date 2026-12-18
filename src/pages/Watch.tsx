@@ -322,12 +322,14 @@ export function Watch() {
   // Moving onto the pre-warmed episode keeps it; any other route (another show, another
   // episode) stops it, and so does leaving the player.
   useEffect(() => {
-    if (prewarmRouteRef.current && prewarmRouteRef.current !== localPrewarmRoute(key, episode)) {
+    // A retry wait belongs to the episode that asked: a new one asks straight away.
+    prewarmRetryAtRef.current = 0;
+    if (prewarmRouteRef.current && prewarmRouteRef.current !== localPrewarmRoute(key, episode, season, audio)) {
       cancelLocalPrewarm();
       prewarmRouteRef.current = "";
       prewarmedLocalRef.current = "";
     }
-  }, [key, episode]);
+  }, [key, season, episode, audio]);
   useEffect(
     () => () => {
       if (prewarmRouteRef.current) cancelLocalPrewarm();
@@ -360,9 +362,18 @@ export function Watch() {
             prewarmedLocalRef.current = k;
             const pick = pickLocalPrewarm(downloaded, canDecodeHevc());
             if (pick) {
-              prewarmRouteRef.current = localPrewarmRoute(nextReq.media.key, nextReq.episode);
+              const route = localPrewarmRoute(nextReq.media.key, nextReq.episode, nextReq.season, audio);
+              prewarmRouteRef.current = route;
               void prewarmLocal(pick).then((state) => {
-                if (prewarmSettled(state) || prewarmedLocalRef.current !== k) return;
+                const stale = prewarmedLocalRef.current !== k || prewarmRouteRef.current !== route;
+                // The viewer moved on while it was starting: stop it instead of leaving it to run.
+                if (stale) {
+                  if (state === "warming") cancelLocalPrewarm();
+                  return;
+                }
+                // Nothing running to stop later (a ready copy, skipped, or failed).
+                if (state !== "warming") prewarmRouteRef.current = "";
+                if (prewarmSettled(state)) return;
                 // Skipped (this episode is still converting) or failed: ask again shortly.
                 prewarmedLocalRef.current = "";
                 prewarmRetryAtRef.current = Date.now() + PREWARM_RETRY_MS;
@@ -387,7 +398,7 @@ export function Watch() {
         scrobble(watchedFrom(d, key, season, episode));
       }
     },
-    [d, key, canonicalKey, season, episode, audio, next],
+    [d, key, canonicalKey, season, episode, audio, next, courKeys],
   );
 
   // Back returns to wherever Play was pressed. Opened from outside the app (or a reload), go to the

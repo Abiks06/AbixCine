@@ -35,9 +35,14 @@ export function prewarmSettled(state: LocalPrewarmState | null): boolean {
   return state === "ready" || state === "warming";
 }
 
-/** The watch route a pre-warm serves, as `/watch/:key` with `e` reach it (Next lands there). */
-export function localPrewarmRoute(mediaKey: string, episode: number | null | undefined): string {
-  return `${mediaKey}|${episode ?? ""}`;
+/** The watch route a pre-warm serves (Next lands there): title, season, episode and audio track. */
+export function localPrewarmRoute(
+  mediaKey: string,
+  episode: number | null | undefined,
+  season?: number | null,
+  audio?: string | null,
+): string {
+  return `${mediaKey}|${season ?? ""}|${episode ?? ""}|${audio ?? ""}`;
 }
 
 /** Start preparing the next episode's file in the background (own FFmpeg, below-normal priority). */

@@ -39,6 +39,19 @@ fn default_one_u32() -> u32 {
 }
 
 static MANAGER: OnceLock<Arc<DownloadManager>> = OnceLock::new();
+/// Set once the app starts closing: jobs it pauses read as paused by the exit, not by the viewer,
+/// so Smart Offline can tell its own interrupted downloads from ones the viewer paused.
+static EXITING: AtomicBool = AtomicBool::new(false);
+pub(crate) const RESTART_PAUSE_STAGE: &str = "Paused (app restarted)";
+
+/// The stage a job that stops on a pause signal gets.
+fn pause_stage() -> String {
+    if EXITING.load(Ordering::Acquire) {
+        RESTART_PAUSE_STAGE.into()
+    } else {
+        "Paused".into()
+    }
+}
 static DL_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 
 fn now_ms() -> u64 {
@@ -2678,7 +2691,7 @@ impl DownloadManager {
                 DownloadStatus::Queued | DownloadStatus::Downloading | DownloadStatus::Remuxing
             ) {
                 j.status = DownloadStatus::Paused;
-                j.stage = Some("Paused (app restarted)".into());
+                j.stage = Some(RESTART_PAUSE_STAGE.into());
                 j.speed_bps = 0;
                 j.eta_sec = None;
             }
@@ -3527,7 +3540,7 @@ impl DownloadManager {
                     DownloadStatus::Queued | DownloadStatus::Downloading | DownloadStatus::Remuxing
                 ) {
                     j.status = DownloadStatus::Paused;
-                    j.stage = Some("Paused (app restarted)".into());
+                    j.stage = Some(RESTART_PAUSE_STAGE.into());
                     j.speed_bps = 0;
                     j.eta_sec = None;
                 }
@@ -3561,49 +3574,11 @@ impl DownloadManager {
         })
     }
 
+    /// Removes a download (and, with `delete_file`, its file). The file goes first: when it can't
+    /// be deleted (open in a player, say), the entry stays and the error comes back, so the index
+    /// never forgets a file that is still on disk.
     fn remove_entry(&self, id: &str, delete_file: bool) -> Result<DownloadSnapshot, String> {
-        let removed_entry: Option<DownloadedEntry>;
-        let remaining_items: Vec<DownloadedEntry>;
-        let root_opt: Option<PathBuf>;
-        {
-            let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            root_opt = g.root.clone();
-            removed_entry = g
-                .items
-                .iter()
-                .position(|it| it.id == id || it.file_path == id)
-                .map(|idx| g.items.remove(idx));
-            g.jobs.retain(|j| j.id != id);
-            remaining_items = g.items.clone();
-            Self::persist_locked(&g);
-        }
-
-        if delete_file {
-            if let (Some(entry), Some(root)) = (removed_entry, root_opt) {
-                let p = Path::new(&entry.file_path);
-                if let Ok(canon) = ensure_path_inside_root(p, &root) {
-                    let _ = std::fs::remove_file(&canon);
-                    for sub in &entry.subtitle_paths {
-                        if let Ok(sub_c) = ensure_path_inside_root(Path::new(sub), &root) {
-                            let _ = std::fs::remove_file(sub_c);
-                        }
-                    }
-                    // Prune empty season / title folders upward without ever removing `root`.
-                    let mut cur = canon.parent().map(Path::to_path_buf);
-                    while let Some(dir) = cur {
-                        if dir == root {
-                            break;
-                        }
-                        if std::fs::remove_dir(&dir).is_err() {
-                            break;
-                        }
-                        cur = dir.parent().map(Path::to_path_buf);
-                    }
-                }
-                remove_orphaned_artwork(&root, &remaining_items, &entry);
-            }
-        }
-
+        remove_entry_in(&self.state, id, delete_file)?;
         Ok(self.snapshot())
     }
 
@@ -4021,7 +3996,7 @@ impl DownloadManager {
                                 if !sig.resume_requested.load(Ordering::Relaxed) => {
                                     self.update_job(&job.id, true, |j| {
                                         j.status = DownloadStatus::Paused;
-                                        j.stage = Some("Paused".into());
+                                        j.stage = Some(pause_stage());
                                         j.speed_bps = 0;
                                         j.eta_sec = None;
                                     });
@@ -4108,7 +4083,7 @@ impl DownloadManager {
                     if !sig.resume_requested.load(Ordering::Relaxed) {
                         self.update_job(&job.id, true, |j| {
                             j.status = DownloadStatus::Paused;
-                            j.stage = Some("Paused".into());
+                            j.stage = Some(pause_stage());
                             j.speed_bps = 0;
                             j.eta_sec = None;
                         });
@@ -7229,11 +7204,77 @@ fn stable_id_hash(parts: &[&[u8]]) -> u64 {
     h
 }
 
+/// See `DownloadManager::remove_entry`: works on the state alone, so it can be tested without an app.
+fn remove_entry_in(state: &Mutex<ManagerState>, id: &str, delete_file: bool) -> Result<(), String> {
+    let (target, root_opt) = {
+        let g = state.lock().unwrap_or_else(|e| e.into_inner());
+        let target = g.items.iter().find(|it| it.id == id || it.file_path == id).cloned();
+        (target, g.root.clone())
+    };
+
+    let mut deleted_video: Option<PathBuf> = None;
+    if delete_file {
+        if let (Some(entry), Some(root)) = (&target, &root_opt) {
+            let p = Path::new(&entry.file_path);
+            // Already gone counts as deleted.
+            if p.exists() {
+                let canon = ensure_path_inside_root(p, root)?;
+                match std::fs::remove_file(&canon) {
+                    Ok(()) => deleted_video = Some(canon),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(format!("The file couldn't be deleted (is it open somewhere?): {e}")),
+                }
+            }
+            for sub in &entry.subtitle_paths {
+                if let Ok(sub_c) = ensure_path_inside_root(Path::new(sub), root) {
+                    let _ = std::fs::remove_file(sub_c);
+                }
+            }
+        }
+    }
+
+    let remaining_items: Vec<DownloadedEntry>;
+    let removed_entry: Option<DownloadedEntry>;
+    {
+        let mut g = state.lock().unwrap_or_else(|e| e.into_inner());
+        removed_entry = g
+            .items
+            .iter()
+            .position(|it| it.id == id || it.file_path == id)
+            .map(|idx| g.items.remove(idx));
+        g.jobs.retain(|j| j.id != id);
+        remaining_items = g.items.clone();
+        DownloadManager::persist_locked(&g);
+    }
+
+    if delete_file {
+        if let (Some(entry), Some(root)) = (removed_entry, root_opt) {
+            if let Some(canon) = deleted_video {
+                // Prune empty season / title folders upward without ever removing `root`.
+                let mut cur = canon.parent().map(Path::to_path_buf);
+                while let Some(dir) = cur {
+                    if dir == root {
+                        break;
+                    }
+                    if std::fs::remove_dir(&dir).is_err() {
+                        break;
+                    }
+                    cur = dir.parent().map(Path::to_path_buf);
+                }
+            }
+            remove_orphaned_artwork(&root, &remaining_items, &entry);
+        }
+    }
+
+    Ok(())
+}
+
 fn manager() -> &'static Arc<DownloadManager> {
     MANAGER.get_or_init(|| Arc::new(DownloadManager::new()))
 }
 
 pub(crate) fn pause_all_on_exit() {
+    EXITING.store(true, Ordering::Release);
     let Some(mgr) = MANAGER.get() else { return };
     let mut g = mgr.state.lock().unwrap_or_else(|e| e.into_inner());
     for sig in g.active.values() {
@@ -7246,7 +7287,7 @@ pub(crate) fn pause_all_on_exit() {
             DownloadStatus::Queued | DownloadStatus::Downloading | DownloadStatus::Remuxing
         ) {
             j.status = DownloadStatus::Paused;
-            j.stage = Some("Paused".into());
+            j.stage = Some(RESTART_PAUSE_STAGE.into());
             j.speed_bps = 0;
             j.eta_sec = None;
         }
@@ -8337,6 +8378,72 @@ seg2.m4s
         }
         let ids_final: Vec<_> = g.jobs.iter().map(|j| j.id.as_str()).collect();
         assert_eq!(ids_final, vec!["j_done"]);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn remove_keeps_the_entry_when_the_file_is_in_use() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let base = std::env::temp_dir().join(format!("abixcine_remove_locked_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join("Series").join("Show").join("Season 01");
+        std::fs::create_dir_all(&dir).unwrap();
+        let ep = dir.join("Show - S01E01.mp4");
+        std::fs::write(&ep, b"ep1").unwrap();
+        let entry = DownloadedEntry {
+            id: "dl_1".into(),
+            media_key: "anilist:1".into(),
+            canonical_key: "anilist:1".into(),
+            title: "Show".into(),
+            media_kind: "anime".into(),
+            is_film: false,
+            year: None,
+            season: Some(1),
+            episode: Some(1),
+            episode_title: None,
+            audio: Some("sub".into()),
+            quality: None,
+            quality_verified: false,
+            requested_quality: None,
+            video_codec: None,
+            container: None,
+            web_ready: true,
+            audio_codec: None,
+            audio_channels: None,
+            provider_id: "p".into(),
+            provider_name: "P".into(),
+            file_path: ep.to_string_lossy().into_owned(),
+            file_size: 3,
+            subtitle_paths: Vec::new(),
+            poster_path: None,
+            backdrop_path: None,
+            downloaded_at: 1,
+            media_snapshot: serde_json::json!({}),
+        };
+        let state = Mutex::new(ManagerState {
+            root: Some(base.clone()),
+            items: vec![entry.clone()],
+            ..Default::default()
+        });
+        let items = || state.lock().unwrap().items.len();
+
+        // Open with no sharing, as a player holding the file would: the delete fails.
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&ep).unwrap();
+        assert!(remove_entry_in(&state, "dl_1", true).is_err());
+        assert_eq!(items(), 1, "the entry stays while its file is on disk");
+        assert!(ep.exists());
+        drop(lock);
+
+        assert!(remove_entry_in(&state, "dl_1", true).is_ok());
+        assert_eq!(items(), 0);
+        assert!(!ep.exists());
+        assert!(!dir.exists(), "emptied season folder pruned");
+
+        // A file already gone counts as deleted.
+        state.lock().unwrap().items = vec![entry];
+        assert!(remove_entry_in(&state, "dl_1", true).is_ok());
+        assert_eq!(items(), 0);
         let _ = std::fs::remove_dir_all(&base);
     }
 

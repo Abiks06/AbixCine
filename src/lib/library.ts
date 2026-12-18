@@ -5,7 +5,7 @@ import { searchAll } from "./search";
 import type { Media } from "./types";
 import { isFilm } from "./types";
 import { useEffect, useState } from "react";
-import { parseEpisode, scanErrors, scanLibrary, stripExt, type LibFile } from "../sources/local";
+import { isInsideFolder, parseEpisode, scanErrors, scanLibrary, stripExt, type LibFile } from "../sources/local";
 import { useSettings } from "./settings";
 
 /** One title on disk: a movie file, or every episode file of a show grouped together. */
@@ -139,9 +139,12 @@ export function useDrive(force = 0) {
       return;
     }
     setState((x) => ({ ...x, loading: true }));
+    const dl = s.downloadsPath;
     scanLibrary(s.libraryPaths, force > 0)
-      .then((files) => {
+      .then((all) => {
         if (!live) return;
+        // A downloads folder inside a library folder: its files show as downloads, not twice.
+        const files = all.filter((f) => !isInsideFolder(f.path, dl));
         const titles = groupDrive(files);
         const errs = scanErrors();
         const warning = errs.length ? `Couldn't read ${errs.map((e) => e.path).join(", ")} (${errs[0].message})` : undefined;
@@ -188,6 +191,6 @@ export function useDrive(force = 0) {
     return () => {
       live = false;
     };
-  }, [paths, force]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [paths, force, s.downloadsPath]); // eslint-disable-line react-hooks/exhaustive-deps
   return state;
 }
