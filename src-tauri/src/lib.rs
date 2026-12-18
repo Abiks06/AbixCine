@@ -2,6 +2,7 @@ use serde::Serialize;
 mod diagnostics;
 mod downloads;
 mod gateway;
+mod pace;
 mod shield;
 mod stream;
 mod torrent;
@@ -4030,6 +4031,7 @@ pub fn run() {
             downloads::download_init_root,
             downloads::download_migrate_root,
             downloads::download_start,
+            pace::download_pace,
             downloads::download_pause,
             downloads::download_pause_all,
             downloads::download_resume,

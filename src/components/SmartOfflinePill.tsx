@@ -1,9 +1,9 @@
 import { useEffect, useId, useRef, useState } from "react";
 import {
   KEEP_NEXT_OPTIONS,
-  SMART_OFFLINE_DEFAULTS,
   clearSmartOfflineRule,
   setSmartOfflineRule,
+  smartOfflineDefaults,
   useSmartOfflineRule,
   useSmartOfflineStatus,
   type CleanupPolicy,
@@ -13,13 +13,13 @@ import { ensureDownloadFolder } from "../lib/downloads";
 import { usePopoverAlign } from "../lib/popoverAlign";
 import { Icon } from "./Icon";
 
-const CLEANUP_OPTIONS: { id: CleanupPolicy; label: string; hint: string }[] = [
+export const CLEANUP_OPTIONS: { id: CleanupPolicy; label: string; hint: string }[] = [
   { id: "watched", label: "After watching", hint: "Delete an episode it downloaded a couple of hours after you finish it" },
   { id: "day", label: "A day later", hint: "Delete watched episodes it downloaded after 24 hours" },
   { id: "never", label: "Never", hint: "Keep everything it downloads" },
 ];
 
-function statusLine(s: SmartOfflineStatus | undefined, on: boolean): string {
+export function smartOfflineStatusLine(s: SmartOfflineStatus | undefined, on: boolean): string {
   if (!on) return "Downloads the next episodes as you watch, using your download quality and format.";
   if (!s) return "Checking what's next…";
   switch (s.state) {
@@ -32,6 +32,10 @@ function statusLine(s: SmartOfflineStatus | undefined, on: boolean): string {
         ? `Queued ${s.queued}; the rest wait so 5 GB stays free on the drive (${free}).`
         : `Paused: less than 5 GB would be left on the drive (${free}).`;
     }
+    case "overCap":
+      return s.queued > 0
+        ? `Queued ${s.queued}; the rest wait for room under your ${s.maxGb} GB limit.`
+        : `Waiting for room under your ${s.maxGb} GB limit. Watched episodes free it up.`;
     case "offline":
       return "Waiting for a connection.";
     case "error":
@@ -64,8 +68,9 @@ export function SmartOfflinePill({
   const side = usePopoverAlign(open, wrapRef, align);
   const switchId = useId();
   const on = Boolean(rule);
-  const keepNext = rule?.keepNext ?? SMART_OFFLINE_DEFAULTS.keepNext;
-  const cleanup = rule?.cleanup ?? SMART_OFFLINE_DEFAULTS.cleanup;
+  const defaults = smartOfflineDefaults();
+  const keepNext = rule?.keepNext ?? defaults.keepNext;
+  const cleanup = rule?.cleanup ?? defaults.cleanup;
   const show = { canonicalKey, mediaKey, title };
   // Turning it on is the moment to ask for a downloads folder, never from the background. Each
   // arm or disarm bumps `intent`: a choice made while the folder dialog was open (turning it off,
@@ -181,7 +186,7 @@ export function SmartOfflinePill({
           </div>
 
           <p className="smart-off-note" role="status">
-            {statusLine(status, on)}
+            {smartOfflineStatusLine(status, on)}
             {on && cleanup !== "never" ? " Only episodes it downloaded are ever deleted." : ""}
           </p>
         </div>

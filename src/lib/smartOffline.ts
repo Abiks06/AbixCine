@@ -1,5 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { useSyncExternalStore } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import { isEpisodeBatchPending, pendingBatchCount, queueEpisodeDownload, selectMissingEpisodes } from "./batchDownload";
 import { getDetail, getSeasonEpisodes } from "./catalog";
 import {
@@ -59,6 +59,13 @@ export interface SmartOfflineRule {
 
 export const KEEP_NEXT_OPTIONS = [2, 3, 5, 10] as const;
 export const SMART_OFFLINE_DEFAULTS = { keepNext: 3, cleanup: "day" as CleanupPolicy };
+/** What a show starts with: the choices in Settings, or the defaults above. */
+export function smartOfflineDefaults(s = getSettings()): { keepNext: number; cleanup: CleanupPolicy } {
+  return {
+    keepNext: s.smartOfflineKeepNext ?? SMART_OFFLINE_DEFAULTS.keepNext,
+    cleanup: s.smartOfflineCleanup ?? SMART_OFFLINE_DEFAULTS.cleanup,
+  };
+}
 /** Never queue past this much free space on the downloads drive. */
 export const DISK_RESERVE_BYTES = 5 * 1024 ** 3;
 /** Size assumed per episode before any of the show is downloaded. */
@@ -107,6 +114,12 @@ export function getSmartOfflineRules(): SmartOfflineRule[] {
   return Object.values(rules);
 }
 
+/** Every show's rule, newest first (the Settings list). */
+export function useSmartOfflineRules(): SmartOfflineRule[] {
+  const all = useSyncExternalStore(subscribeRules, () => rules);
+  return useMemo(() => Object.values(all).sort((a, b) => b.updatedAt - a.updatedAt), [all]);
+}
+
 export function getSmartOfflineRule(canonicalKey: string): SmartOfflineRule | undefined {
   return rules[canonicalKey];
 }
@@ -121,7 +134,7 @@ export function setSmartOfflineRule(
   patch: Partial<Pick<SmartOfflineRule, "keepNext" | "cleanup">> = {},
 ): void {
   const prev = rules[show.canonicalKey];
-  const keepNext = Math.min(10, Math.max(1, Math.round(patch.keepNext ?? prev?.keepNext ?? SMART_OFFLINE_DEFAULTS.keepNext)));
+  const keepNext = Math.min(10, Math.max(1, Math.round(patch.keepNext ?? prev?.keepNext ?? smartOfflineDefaults().keepNext)));
   save({
     ...rules,
     [show.canonicalKey]: {
@@ -129,7 +142,7 @@ export function setSmartOfflineRule(
       mediaKey: show.mediaKey,
       title: show.title,
       keepNext,
-      cleanup: patch.cleanup ?? prev?.cleanup ?? SMART_OFFLINE_DEFAULTS.cleanup,
+      cleanup: patch.cleanup ?? prev?.cleanup ?? smartOfflineDefaults().cleanup,
       auto: prev?.auto ?? {},
       own: prev?.own ?? {},
       updatedAt: Date.now(),
@@ -190,6 +203,7 @@ function patchOwn(canonicalKey: string, fn: (own: Record<string, number>) => voi
 export type SmartOfflineStatus =
   | { state: "ok"; queued: number; kept: number; at: number }
   | { state: "lowDisk"; freeBytes: number; queued: number; at: number }
+  | { state: "overCap"; maxGb: number; queued: number; at: number }
   | { state: "offline" | "error"; message?: string; at: number };
 
 let statuses: Record<string, SmartOfflineStatus> = {};
@@ -380,6 +394,31 @@ export function committedBytes(jobs: DownloadJob[], per: number, pendingTasks = 
   return sum;
 }
 
+/**
+ * Space Smart Offline's downloads take up, all shows together: its files, and what its unfinished
+ * jobs will come to. Copies the viewer downloaded don't count against its limit.
+ */
+export function smartOfflineBytes(all: Pick<SmartOfflineRule, "own">[], items: DownloadedEntry[], jobs: DownloadJob[], per = DEFAULT_EPISODE_BYTES): number {
+  const own = new Set(all.flatMap((r) => Object.keys(r.own ?? {})));
+  let sum = 0;
+  const filed = new Set<string>();
+  for (const it of items) {
+    if (!own.has(it.id)) continue;
+    filed.add(it.id);
+    sum += it.fileSize > 0 ? it.fileSize : 0;
+  }
+  for (const j of jobs) {
+    if (own.has(j.id) && !filed.has(j.id) && LIVE.has(j.status)) sum += j.totalBytes && j.totalBytes > 0 ? j.totalBytes : per;
+  }
+  return sum;
+}
+
+/** How many more episodes the storage limit leaves room for. */
+export function episodesUnderCap(maxGb: number | undefined, usedBytes: number, per: number, wanted: number): number {
+  if (!maxGb || maxGb <= 0) return wanted;
+  return Math.max(0, Math.min(wanted, Math.floor((maxGb * 1024 ** 3 - usedBytes) / per)));
+}
+
 /** The show's own episode jobs, whatever their state. */
 function isShowJob(show: ShowRef, j: DownloadJob): boolean {
   return !j.isFilm && j.episode != null && ownsKey(show, j) && sameAudio(show, j.audio);
@@ -557,6 +596,7 @@ export async function runSmartOffline(canonicalKey: string): Promise<void> {
     }
 
     let fit = missing.length;
+    let capped = false;
     let free: number | null = null;
     if (missing.length) {
       free = await freeBytes();
@@ -565,7 +605,11 @@ export async function runSmartOffline(canonicalKey: string): Promise<void> {
         return;
       }
       const ownItems = showEntries(show, items);
-      fit = episodesThatFit(free, ownItems, missing.length, committedBytes(jobs, averageEpisodeBytes(ownItems), pendingBatchCount()));
+      const per = averageEpisodeBytes(ownItems);
+      fit = episodesThatFit(free, ownItems, missing.length, committedBytes(jobs, per, pendingBatchCount()));
+      const underCap = episodesUnderCap(s.smartOfflineMaxGb, smartOfflineBytes(getSmartOfflineRules(), items, jobs, per), per, missing.length);
+      capped = underCap < fit;
+      fit = Math.min(fit, underCap);
     }
     let queued = 0;
     for (const { season, ep } of missing.slice(0, fit)) {
@@ -575,7 +619,9 @@ export async function runSmartOffline(canonicalKey: string): Promise<void> {
         patchAuto(canonicalKey, (auto) => ({ ...auto, [episodeId(season, ep.number)]: Date.now() }));
       }
     }
-    if (fit < missing.length) {
+    if (capped) {
+      statusFor(canonicalKey, { state: "overCap", maxGb: s.smartOfflineMaxGb ?? 0, queued, at: Date.now() });
+    } else if (fit < missing.length) {
       statusFor(canonicalKey, { state: "lowDisk", freeBytes: free ?? 0, queued, at: Date.now() });
     } else if (listFailed && window.length > 0 && queued === 0 && have.size === 0) {
       statusFor(canonicalKey, { state: "error", message: "noEpisodes", at: Date.now() });
@@ -641,7 +687,15 @@ export function installSmartOffline(): () => void {
     versions.set(r.canonicalKey, r.keepNext * 10 + ["watched", "day", "never"].indexOf(r.cleanup));
   }
   const unsubProgress = subscribeProgress(onPlace);
-  const unsubSettings = subscribeSettings(onPlace);
+  let cap = getSettings().smartOfflineMaxGb ?? 0;
+  const unsubSettings = subscribeSettings(() => {
+    const next = getSettings().smartOfflineMaxGb ?? 0;
+    if (next !== cap) {
+      cap = next;
+      runAll();
+    }
+    onPlace();
+  });
   const unsubRules = subscribeRules(onRules);
   window.addEventListener("online", runAll);
   // After startup settles, then hourly: new episodes air, and "a day after" cleanups come due.

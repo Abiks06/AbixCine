@@ -50,6 +50,7 @@ import { SubtitleSheet } from "./SubtitleSheet";
 import { MAX_VOL, SLOW_MS, SPEEDS, TIME_LEFT_KEY, bufferedAhead, candKey, revealIn, readEmbedMessage, volMeter, withStart, type Sheet, type EpisodeNav, type PlayerMedia, type SleepTimer, type VideoFit } from "./player/shared";
 import { EpisodeSheet, ServerSheet, UpNext, CaughtUpCard, StillWatchingCard, FinaleCard } from "./player/sheets";
 import { QuickMenu, type QuickKind } from "./player/QuickMenu";
+import { useDownloadPace } from "../lib/downloadPace";
 import { useNextTitle } from "../lib/franchise";
 import { autoStreak, autoplayHeld, noteAutoAdvance, noteUserInput } from "../lib/stillWatching";
 import { AudioPanel, CastPanel, FailureCard, OfflineCard, PicturePanel, ShortcutsDialog } from "./player/panels";
@@ -550,6 +551,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     cycleSub,
   } = useSubtitles({ media, flash, cur, mountedRef, isEmbed, title, originalLanguage, video, hlsRef, curRef, playing, episodes, dashSubIdRef, audio, shakaRef, season, initPtsRef, episode, dashCollectorRef, activeKey, mediaOffsetRef });
 
+  useDownloadPace({ video, embed: isEmbed, local: !!cur?.localPath, bufferEnd: bufferedAhead });
   // Scrub previews (player/useTrickplay.ts).
   const thumb = useTrickplay({ video, curRef, hoverStore, sourceUrl: cur?.url, retrySeq, isEmbed, localPath: cur?.localPath });
 

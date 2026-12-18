@@ -4543,6 +4543,13 @@ impl DownloadManager {
             let mut finished_eof = false;
 
             loop {
+                // Something is streaming: hold off reading. A pause or cancel ends the wait at once
+                // and is handled just below.
+                if let Some(wait) = crate::pace::wait() {
+                    let _ = sleep_interruptible(sig, wait).await;
+                    stall_anchor = Instant::now();
+                    stall_bytes = 0;
+                }
                 let next_chunk = tokio::select! {
                     stop = wait_interrupt(sig) => {
                         match stop {
@@ -4568,6 +4575,7 @@ impl DownloadManager {
                             .map_err(|e| JobStop::Failed(format!("Disk write error: {e}")))?;
 
                         let n = chunk.len() as u64;
+                        crate::pace::charge(n);
                         downloaded += n;
                         win_bytes += n;
                         stall_bytes += n;
@@ -5966,6 +5974,14 @@ async fn download_single_segment(
     stream::validate_http_url(url).map_err(JobStop::Failed)?;
     let part = dest.with_extension("part");
     let mut last_err = String::new();
+    // Something is streaming: one segment at a time, with a rest after each (pace.rs).
+    let _lane = tokio::select! {
+        stop = wait_interrupt(sig) => return Err(stop),
+        lane = crate::pace::lane() => lane,
+    };
+    while let Some(wait) = crate::pace::wait() {
+        sleep_interruptible(sig, wait).await?;
+    }
 
     for attempt in 0..SEGMENT_MAX_ATTEMPTS {
         check_sig(sig)?;
@@ -6024,6 +6040,7 @@ async fn download_single_segment(
                                     ));
                                 }
                             }
+                            crate::pace::charge(chunk.len() as u64);
                             buf.extend_from_slice(&chunk);
                         }
                         Ok(Ok(None)) => break,

@@ -6,12 +6,14 @@ import {
   committedBytes,
   episodeId,
   episodesThatFit,
+  episodesUnderCap,
   episodeWatched,
   jobsToResume,
   placeSignature,
   planCleanup,
   planWindow,
   queuedRecently,
+  smartOfflineBytes,
   windowStart,
   DISK_RESERVE_BYTES,
   RESTART_PAUSE_STAGE,
@@ -297,5 +299,23 @@ describe("episodeWatched", () => {
     const entry = { episodes: { "s0:e1": { season: 0, episode: 1, position: 0, duration: 1, updatedAt: 1, completed: true } } };
     expect(episodeWatched(entry, 1, 1, true)).toBe(false);
     expect(episodeWatched(entry, 0, 1, true)).toBe(true);
+  });
+});
+
+describe("storage limit", () => {
+  const job = (id: string, extra: Partial<DownloadJob> = {}) => ({ id, status: "downloading", totalBytes: null, bytesDownloaded: 0, ...extra }) as unknown as DownloadJob;
+
+  it("counts only what its rules downloaded, each once", () => {
+    const rules: { own: Record<string, number> }[] = [{ own: { "f1-1": 1, j1: 1, j2: 1 } }, { own: { "f1-3": 1 } }];
+    const items = [file(1, 1), file(1, 2), file(1, 3)];
+    const jobs = [job("j1", { totalBytes: 3 * GB }), job("j2"), job("mine", { totalBytes: 9 * GB }), job("f1-1", { totalBytes: 2 * GB })];
+    expect(smartOfflineBytes(rules, items, jobs, GB)).toBe(8 * GB);
+  });
+
+  it("leaves room for whole episodes only, and no limit means no limit", () => {
+    expect(episodesUnderCap(10, 5 * GB, 2 * GB, 4)).toBe(2);
+    expect(episodesUnderCap(10, 12 * GB, 2 * GB, 4)).toBe(0);
+    expect(episodesUnderCap(0, 999 * GB, GB, 4)).toBe(4);
+    expect(episodesUnderCap(undefined, 999 * GB, GB, 4)).toBe(4);
   });
 });
