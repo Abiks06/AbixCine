@@ -182,11 +182,19 @@ type PlaceEntry = Pick<ProgressEntry, "season" | "episode" | "position" | "durat
 /** Anime progress keeps seasonless episodes as `s0:eN`; elsewhere season 0 means Specials. */
 export const isSeasonlessKind = (detail: Pick<MediaDetail, "kind" | "key">) => detail.kind === "anime" || detail.key.startsWith("anilist:");
 
-/** This episode's own progress record in the entry. */
+/**
+ * This episode's own progress record in the entry. Anime saved without a season and real Specials
+ * share the `s0:eN` keys; only a Special's record carries `season: 0`.
+ */
 export function episodeRecord(entry: Pick<ProgressEntry, "episodes"> | undefined, s: number, e: number, seasonless: boolean): EpisodeProgress | undefined {
   const map = entry?.episodes;
   if (!map) return undefined;
-  return map[`s${s}:e${e}`] ?? (seasonless && s === 1 ? map[`s0:e${e}`] : undefined);
+  const own = map[`s${s}:e${e}`];
+  if (!seasonless) return own;
+  if (s === 0) return own?.season === 0 ? own : undefined;
+  if (own || s !== 1) return own;
+  const zero = map[`s0:e${e}`];
+  return zero && zero.season == null ? zero : undefined;
 }
 
 const recordWatched = (p: EpisodeProgress | undefined) => !!p && (p.completed === true || (p.duration > 0 && isDone(p.position, p.duration)));
@@ -272,7 +280,8 @@ function ownsKey(show: ShowRef, x: { canonicalKey?: string; mediaKey?: string })
   const keys = new Set([show.canonicalKey, show.mediaKey, ...(show.keys ?? [])].filter(Boolean));
   return (!!x.canonicalKey && keys.has(x.canonicalKey)) || (!!x.mediaKey && keys.has(x.mediaKey));
 }
-const sameAudio = (show: ShowRef, a?: string | null) => !show.audio || !a || a === show.audio;
+/** A dual-audio file serves either track, as everywhere else downloads are matched. */
+const sameAudio = (show: ShowRef, a?: string | null) => !show.audio || !a || a === "dual" || a === show.audio;
 
 /** Downloaded files of this show (of its audio track, when it has one). */
 export function showEntries(show: ShowRef, items: DownloadedEntry[]): DownloadedEntry[] {
@@ -282,7 +291,8 @@ export function showEntries(show: ShowRef, items: DownloadedEntry[]): Downloaded
 /**
  * Files the cleanup policy removes: downloaded by this rule, outside the window, and watched
  * (`watchedAt` gives when, or null if not watched) long enough ago for the policy. A copy in the
- * other audio track was not the rule's to begin with.
+ * other audio track was not the rule's to begin with, and beside a copy in the rule's own track a
+ * dual-audio one is the viewer's too (the rule never queues what a dual copy already covers).
  */
 export function planCleanup(
   rule: ShowRef & Pick<SmartOfflineRule, "cleanup" | "auto">,
@@ -293,9 +303,12 @@ export function planCleanup(
 ): DownloadedEntry[] {
   if (rule.cleanup === "never") return [];
   const keep = new Set(window.map((w) => episodeId(w.s, w.e)));
-  return showEntries(rule, items).filter((it) => {
+  const own = showEntries(rule, items);
+  const exact = new Set(own.filter((it) => rule.audio && it.audio === rule.audio).map((it) => episodeId(it.season, it.episode!)));
+  return own.filter((it) => {
     const id = episodeId(it.season, it.episode!);
     if (!(id in rule.auto) || keep.has(id)) return false;
+    if ((it.audio as string | undefined) === "dual" && exact.has(id)) return false;
     const at = watchedAt(it.season, it.episode!);
     if (at == null) return false;
     return now - at >= (rule.cleanup === "watched" ? WATCHED_GRACE_MS : DAY_MS);

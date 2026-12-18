@@ -1559,6 +1559,19 @@ mod local_media_tests {
         assert!(kept.contains(&a) && kept.contains(&b));
         *PLAYBACK_CACHE_PATH.lock().unwrap() = None;
 
+        // A conversion that fails takes its protection back; one that worked keeps it; and a late
+        // failure never clears what a newer prepare claimed, even for the same folder.
+        let reads = || PLAYBACK_CACHE_PATH.lock().unwrap().clone();
+        drop(PlaybackCacheClaim(Some(set_playback_cache_path(Some(a.clone())))));
+        assert_eq!(reads(), None);
+        PlaybackCacheClaim(Some(set_playback_cache_path(Some(a.clone())))).keep();
+        assert_eq!(reads(), Some(a.clone()));
+        let old = PlaybackCacheClaim(Some(set_playback_cache_path(Some(a.clone()))));
+        set_playback_cache_path(Some(a.clone()));
+        drop(old);
+        assert_eq!(reads(), Some(a.clone()));
+        set_playback_cache_path(None);
+
         // Stop waits for the exit, then drops the unfinished folder, and leaves the slot empty.
         std::fs::create_dir_all(&a).unwrap();
         std::fs::write(a.join("playlist.m3u8"), "#EXTM3U\n#EXTINF:4.0,\nseg_00000.m4s\n").unwrap();
@@ -2070,11 +2083,11 @@ fn prewarm_local_media_file(
     ffmpeg: Result<PathBuf, String>,
     ffprobe: PathBuf,
     transcode_hevc: bool,
+    my_gen: u64,
 ) -> Result<LocalPrewarmState, String> {
     use std::io::Read;
     use std::process::Stdio;
 
-    let my_gen = LOCAL_PREWARM_GEN.load(Ordering::SeqCst);
     // The slow parts (ffprobe, the encoder probe) run before the prepare lock is taken, so
     // pressing Next right at 75% never waits on them.
     let canonical = ensure_in_library_roots(&path)?;
@@ -2206,6 +2219,8 @@ async fn prewarm_local_media(
     path: String,
     transcode_hevc: Option<bool>,
 ) -> Result<LocalPrewarmState, String> {
+    // Taken here, not on the worker thread: a cancel while this waits for a worker counts too.
+    let my_gen = LOCAL_PREWARM_GEN.load(Ordering::SeqCst);
     let cache_dir = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("local-media");
     std::fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
     register_local_media_cache_root(&cache_dir);
@@ -2215,7 +2230,7 @@ async fn prewarm_local_media(
     let ffmpeg = ffmpeg_tool(&app, "ffmpeg");
     let ffprobe = ffprobe_tool(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
-        prewarm_local_media_file(PathBuf::from(path), cache_dir, ffmpeg, ffprobe, transcode_hevc.unwrap_or(false))
+        prewarm_local_media_file(PathBuf::from(path), cache_dir, ffmpeg, ffprobe, transcode_hevc.unwrap_or(false), my_gen)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -2234,18 +2249,44 @@ async fn cancel_local_prewarm() {
 
 /// Where playback reads from now (a cache folder or converted file): pruning never removes it.
 static PLAYBACK_CACHE_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// Counts changes to `PLAYBACK_CACHE_PATH` (made under its lock), so a prepare that fails late
+/// only takes back its own claim, never the one a newer prepare has made since.
+static PLAYBACK_CACHE_CLAIM: AtomicU64 = AtomicU64::new(0);
 
 /// Playback is about to read `path` from the cache: protect it, and keep the cache under its cap
 /// (cache hits prune too, so a pre-warmed binge can't grow past it).
-fn use_playback_cache(cache_dir: &Path, path: &Path) {
-    set_playback_cache_path(Some(path.to_path_buf()));
+fn use_playback_cache(cache_dir: &Path, path: &Path) -> u64 {
+    let claim = set_playback_cache_path(Some(path.to_path_buf()));
     spawn_prune_local_media_cache(cache_dir.to_path_buf(), vec![path.to_path_buf()]);
+    claim
 }
 
-/// Playback no longer reads a cache entry of its own (it plays the file directly, a seek session
-/// that `ACTIVE_HLS_SESSION_DIR` protects, or nothing after a failure).
-fn set_playback_cache_path(path: Option<PathBuf>) {
-    *PLAYBACK_CACHE_PATH.lock().unwrap_or_else(|e| e.into_inner()) = path;
+/// `None` when playback reads no cache entry of its own: it plays the file directly, or a seek
+/// session that `ACTIVE_HLS_SESSION_DIR` protects. Returns the claim to take back on failure.
+fn set_playback_cache_path(path: Option<PathBuf>) -> u64 {
+    let mut slot = PLAYBACK_CACHE_PATH.lock().unwrap_or_else(|e| e.into_inner());
+    *slot = path;
+    PLAYBACK_CACHE_CLAIM.fetch_add(1, Ordering::SeqCst).wrapping_add(1)
+}
+
+/// Held while a conversion may still fail or be cancelled: dropped without `keep`, it unprotects
+/// the entry that conversion was going to fill.
+struct PlaybackCacheClaim(Option<u64>);
+
+impl PlaybackCacheClaim {
+    fn keep(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for PlaybackCacheClaim {
+    fn drop(&mut self) {
+        let Some(mine) = self.0 else { return };
+        let mut slot = PLAYBACK_CACHE_PATH.lock().unwrap_or_else(|e| e.into_inner());
+        if PLAYBACK_CACHE_CLAIM.load(Ordering::SeqCst) == mine {
+            *slot = None;
+        }
+    }
 }
 
 /// Cache entries pruning must keep: the ones named, what playback reads, the live seek session
@@ -2608,13 +2649,14 @@ fn prepare_local_media_file(
             (child_pid, use_fmp4, bg_done, bg_error)
         };
         drop(prep_lock.take());
-        if is_session_seek {
+        let claim = PlaybackCacheClaim(if is_session_seek {
             // `ACTIVE_HLS_SESSION_DIR` protects it; the earlier cache entry is no longer read.
             set_playback_cache_path(None);
             spawn_prune_local_media_cache(cache_dir.clone(), vec![active_hls_dir.clone()]);
+            None
         } else {
-            use_playback_cache(&cache_dir, &active_hls_dir);
-        }
+            Some(use_playback_cache(&cache_dir, &active_hls_dir))
+        });
 
         let playlist_path = active_hls_dir.join("playlist.m3u8");
         let init_path = active_hls_dir.join("init.mp4");
@@ -2634,6 +2676,7 @@ fn prepare_local_media_file(
                     let complete = hls_playlist_complete(&text);
                     if segs > 0 && (covered >= start_target || complete || bg_done.load(Ordering::Acquire)) {
                         startup_done.store(true, Ordering::Release);
+                        claim.keep();
                         return Ok(PreparedLocalMedia {
                             url: hls_url,
                             is_hls: true,
@@ -2721,7 +2764,7 @@ fn prepare_local_media_file(
         }
     }
     drop(prep_lock.take());
-    use_playback_cache(&cache_dir, &output);
+    let claim = PlaybackCacheClaim(Some(use_playback_cache(&cache_dir, &output)));
     let stderr_handle = child.stderr.take().map(|mut se| {
         std::thread::spawn(move || {
             let mut s = String::new();
@@ -2792,6 +2835,7 @@ fn prepare_local_media_file(
         let _ = std::fs::remove_file(&partial);
         e.to_string()
     })?;
+    claim.keep();
     Ok(PreparedLocalMedia {
         url: output.to_string_lossy().into_owned(),
         is_hls: false,

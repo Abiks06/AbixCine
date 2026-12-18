@@ -333,6 +333,9 @@ export function Watch() {
   useEffect(
     () => () => {
       if (prewarmRouteRef.current) cancelLocalPrewarm();
+      // An answer still on its way then reads as stale, and stops what it started.
+      prewarmRouteRef.current = "";
+      prewarmedLocalRef.current = "";
     },
     [],
   );

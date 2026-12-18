@@ -229,6 +229,11 @@ describe("review fixes: ownership and space", () => {
     expect(planCleanup(anime, items, [], () => 0, 10 * DAY).map((x) => x.id)).toEqual(["sub"]);
   });
 
+  it("cleans up a dual-audio copy it downloaded, but not one beside its own track's copy", () => {
+    expect(planCleanup(anime, [copy("dual", "dual")], [], () => 0, 10 * DAY).map((x) => x.id)).toEqual(["dual"]);
+    expect(planCleanup(anime, [copy("sub", "sub"), copy("dual", "dual")], [], () => 0, 10 * DAY).map((x) => x.id)).toEqual(["sub"]);
+  });
+
   it("a download under a cour's own key still belongs to the show", () => {
     const items = [copy("cour", "sub", { canonicalKey: "anilist:2", mediaKey: "anilist:2" })];
     expect(planCleanup({ ...anime, keys: ["anilist:2"] }, items, [], () => 0, 10 * DAY).map((x) => x.id)).toEqual(["cour"]);
@@ -263,5 +268,12 @@ describe("episodeWatched", () => {
     const entry = { episodes: { "s0:e1": { episode: 1, position: 0, duration: 1, updatedAt: 1, completed: true } } };
     expect(episodeWatched(entry, 1, 1, true)).toBe(true);
     expect(episodeWatched(entry, 1, 1, false)).toBe(false);
+    expect(episodeWatched(entry, 0, 1, true)).toBe(false);
+  });
+
+  it("a watched anime Special isn't episode 1 of the show", () => {
+    const entry = { episodes: { "s0:e1": { season: 0, episode: 1, position: 0, duration: 1, updatedAt: 1, completed: true } } };
+    expect(episodeWatched(entry, 1, 1, true)).toBe(false);
+    expect(episodeWatched(entry, 0, 1, true)).toBe(true);
   });
 });
