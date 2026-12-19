@@ -1,11 +1,13 @@
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { encodeKey } from "../lib/catalog";
 import { openDossier, registerMedia } from "../lib/dossier";
 import { fmtSize, qualityBadge, sortDriveGroups, useDrive, type DriveSort, type DriveTitle } from "../lib/library";
 import { previewLight } from "../lib/light";
 import { useSettings } from "../lib/settings";
+import { useGrowingList } from "../lib/useGrowingList";
 import { Art } from "./Art";
+import { DriveMatchDialog } from "./DriveMatchDialog";
 import { Icon } from "./Icon";
 import { SectionHead } from "./SectionHead";
 import { folderLabel } from "./TitleBar";
@@ -16,7 +18,7 @@ const ago = (t?: number) => {
   return m < 1 ? "just now" : m < 60 ? `${m}m ago` : `${Math.round(m / 60)}h ago`;
 };
 
-export function DriveTile({ t, i = 0 }: { t: DriveTitle; i?: number }) {
+export function DriveTile({ t, i = 0, onMatch }: { t: DriveTitle; i?: number; onMatch: (t: DriveTitle) => void }) {
   const name = t.isShow
     ? `${t.title}${t.season ? ` S${t.season}` : ""} (${t.files.length} file${t.files.length > 1 ? "s" : ""})`
     : `${t.title}${t.year ? ` (${t.year})` : ""}`;
@@ -35,7 +37,6 @@ export function DriveTile({ t, i = 0 }: { t: DriveTitle; i?: number }) {
         <div className="file-tags">
           <span className={`q ${qualityBadge(t.quality) === "4K" ? "" : "hd"}`}>{qualityBadge(t.quality)}</span>
           <span className="badge">LOCAL</span>
-          {!t.media && <span className="badge dim">UNMATCHED</span>}
         </div>
       </div>
     </>
@@ -66,11 +67,15 @@ export function DriveTile({ t, i = 0 }: { t: DriveTitle; i?: number }) {
       >
         <Icon name="layers" size={13} />
       </button>
+      <button type="button" className="file-pass file-fix" title="Wrong title? Choose another" aria-label={`Choose another title for ${matchedMedia.title}`} onClick={() => onMatch(t)}>
+        <Icon name="search" size={13} />
+      </button>
     </div>
   ) : (
-    <div className="file" style={{ ["--i" as any]: Math.min(i, 10) }} title="AbixCine couldn't match this file to a title yet. Renaming it to “Title (Year)” helps.">
+    <button type="button" className="file file-ask" style={{ ["--i" as any]: Math.min(i, 10) }} onClick={() => onMatch(t)} aria-label={`Choose the title for ${t.title}`}>
       {body}
-    </div>
+      <span className="file-ask-cta">Choose title</span>
+    </button>
   );
 }
 
@@ -97,6 +102,9 @@ export function DriveSection({ limit, rescan = 0, bare = false }: { limit?: numb
   }, [drive.titles, limit, query, kindFilter, sortBy]);
 
   const shown = limit ? filtered.slice(0, limit) : filtered;
+  const grid = useGrowingList(shown, `${query}|${kindFilter}|${sortBy}|${where}`);
+  const [asking, setAsking] = useState<DriveTitle | null>(null);
+  const closeAsking = useCallback(() => setAsking(null), []);
   const showToolbar = !limit && drive.titles.length > 0;
 
   return (
@@ -182,10 +190,11 @@ export function DriveSection({ limit, rescan = 0, bare = false }: { limit?: numb
           {shown.length === 0 ? (
             <p className="muted drive-note">No local titles match “{query}”.</p>
           ) : (
-            <div className="drive">{shown.map((t, i) => <DriveTile key={t.id} t={t} i={i} />)}</div>
+            <div className="drive">{grid.shown.map((t, i) => <DriveTile key={t.id} t={t} i={i} onMatch={setAsking} />)}{grid.more}</div>
           )}
         </>
       )}
+      {asking && <DriveMatchDialog title={asking} onClose={closeAsking} />}
     </section>
   );
 }

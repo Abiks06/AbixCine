@@ -12,6 +12,7 @@ import { useProgressStore, type ProgressEntry } from "../lib/progress";
 import { toast } from "../lib/toast";
 import { isFilm, type MediaKind } from "../lib/types";
 import { useAsync } from "../lib/useAsync";
+import { useGrowingList } from "../lib/useGrowingList";
 import { useSlidingIndicator } from "../lib/useSlidingIndicator";
 import { toggleList, useWatchlist } from "../lib/watchlist";
 
@@ -213,6 +214,9 @@ export function MyListPanel({ tab: mainTab }: { tab: ListTab }) {
     [enrichedHistory, historyFilter],
   );
 
+  const listGrid = useGrowingList(shown, `${activeCollectionId}|${active}|${activeStatus}|${sort}`);
+  const historyGrid = useGrowingList(shownHistory, historyFilter);
+
   const handleCreateCollection = (e: React.FormEvent) => {
     e.preventDefault();
     const created = createCollection(newColName);
@@ -358,7 +362,7 @@ export function MyListPanel({ tab: mainTab }: { tab: ListTab }) {
                 </div>
               </div>
               <div className="grid">
-                {shown.map((e, i) => (
+                {listGrid.shown.map((e, i) => (
                   <Card
                     key={e.media.key}
                     media={e.media}
@@ -377,6 +381,7 @@ export function MyListPanel({ tab: mainTab }: { tab: ListTab }) {
                     }
                   />
                 ))}
+                {listGrid.more}
               </div>
             </>
           )}
@@ -410,7 +415,7 @@ export function MyListPanel({ tab: mainTab }: { tab: ListTab }) {
             </div>
           </div>
           <div className="grid">
-            {shownHistory.map(({ entry, tracking, pct }, i) => {
+            {historyGrid.shown.map(({ entry, tracking, pct }, i) => {
               const epText = !isFilm(entry.media) && entry.episode != null ? fmtEpCode(entry.season, entry.episode) : null;
               return (
                 <Card
@@ -429,6 +434,7 @@ export function MyListPanel({ tab: mainTab }: { tab: ListTab }) {
                 />
               );
             })}
+            {historyGrid.more}
           </div>
         </>
       )}

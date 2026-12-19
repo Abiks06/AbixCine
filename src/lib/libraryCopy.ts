@@ -13,7 +13,7 @@ const MARK = "abx.libraryCopy.v1";
 /** Belongs to whoever was signed in. An account gets these back from the server by signing in. */
 const ACCOUNT = ["abx.progress.v1", "abx.watchlist.v1"];
 /** Belongs to this PC. */
-const DEVICE = ["abx.collections.v1", "abx.smartOffline.v1", "abx.dismissed.v1", "abx.tasteSeeds.v1", "abx.showSpeed"];
+const DEVICE = ["abx.collections.v1", "abx.smartOffline.v1", "abx.dismissed.v1", "abx.tasteSeeds.v1", "abx.showSpeed", "abx.driveMatch.v1"];
 const EVERY_MS = 30_000;
 
 export interface StoredCopy {
