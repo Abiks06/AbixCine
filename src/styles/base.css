@@ -489,7 +489,8 @@ kbd { color: var(--fg2); padding: 1px 5px; }
 
 .win { display: flex; height: 100%; align-self: stretch; }
 .win button { display: grid; place-items: center; transition: background var(--fast), color var(--fast); }
-.win button:hover { background: var(--ink-08); color: var(--fg); }
+.win button:hover, .win button.hover { background: var(--ink-08); color: var(--fg); }
+.win button.press { background: var(--ink-04); color: var(--fg2); }
 .win .close:hover { background: #c42b1c; color: #fff; }
 
 .menu-wrap { position: relative; display: grid; }

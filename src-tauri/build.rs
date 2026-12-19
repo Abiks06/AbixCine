@@ -7,5 +7,7 @@ fn main() {
     println!("cargo:rerun-if-changed=icons/128x128.png");
     println!("cargo:rerun-if-changed=icons/128x128@2x.png");
     println!("cargo:rerun-if-changed=windows/hooks.nsh");
-    tauri_build::build()
+    println!("cargo:rerun-if-changed=windows/app.manifest");
+    let windows = tauri_build::WindowsAttributes::new().app_manifest(include_str!("windows/app.manifest"));
+    tauri_build::try_build(tauri_build::Attributes::new().windows_attributes(windows)).expect("tauri-build failed");
 }

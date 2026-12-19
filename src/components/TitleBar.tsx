@@ -6,6 +6,7 @@ import { leaveGuest, signOut, useAuth } from "../lib/account";
 import { useDownloadBadgeState } from "../lib/downloads";
 import { useOnlineStatus } from "../lib/online";
 import { updateSettings, useSettings, type Settings } from "../lib/settings";
+import { useSnapLayouts } from "../lib/snapLayouts";
 import { useSafeGraphicsMode } from "../lib/startup";
 import { THEMES, resolveTheme } from "../lib/themes";
 import { availableSources } from "../sources/embeds";
@@ -96,6 +97,8 @@ const showWindowButtons = () => isTauri() || (import.meta.env.DEV && location.se
 export function WindowButtons() {
   const w = useMemo(appWindow, []);
   const [maximized, setMaximized] = useState(false);
+  const maxRef = useRef<HTMLButtonElement>(null);
+  const snap = useSnapLayouts(maxRef);
 
   useEffect(() => {
     if (!w) return;
@@ -136,6 +139,8 @@ export function WindowButtons() {
     <div className="win">
       <button aria-label="Minimize" onClick={() => w?.minimize()}><Icon name="min" size={14} /></button>
       <button
+        ref={maxRef}
+        className={snap}
         aria-label={maximized ? "Restore" : "Maximize"}
         title={maximized ? "Restore" : "Maximize"}
         aria-pressed={maximized}

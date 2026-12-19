@@ -41,6 +41,7 @@ adblock = { version = "0.13", default-features = false, features = ["embedded-do
 librqbit = { version = "9.1", optional = true, default-features = false }
 librqbit-core = { version = "9.1", optional = true, default-features = false, features = ["sha1-crypto-hash"] }
 librqbit-sha1-wrapper = { version = "9.1", optional = true, default-features = false, features = ["sha1-crypto-hash"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 
 [profile.release]
 codegen-units = 1
@@ -51,4 +52,4 @@ strip = false
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

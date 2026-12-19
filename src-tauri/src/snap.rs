@@ -92,6 +92,7 @@ mod win {
         unsafe {
             let module = GetModuleHandleW(None).ok()?;
             let class = w!("AbixCineMaxButton");
+            // A repeat (after a failed creation) is refused harmlessly.
             RegisterClassW(&WNDCLASSW {
                 lpfnWndProc: Some(proc),
                 hInstance: module.into(),
@@ -114,6 +115,7 @@ mod win {
                 Some(module.into()),
                 None,
             )
+            .map_err(|e| crate::diagnostics::log(format!("snap layouts target unavailable: {e}")))
             .ok()?;
             let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
             OVERLAY.store(hwnd.0 as isize, Ordering::Relaxed);

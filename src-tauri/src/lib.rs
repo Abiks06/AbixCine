@@ -3,6 +3,7 @@ mod diagnostics;
 mod downloads;
 mod gateway;
 mod pace;
+mod snap;
 mod shield;
 mod stream;
 mod torrent;
@@ -4064,6 +4065,7 @@ pub fn run() {
             downloads::download_migrate_root,
             downloads::download_start,
             pace::download_pace,
+            snap::place_max_button,
             downloads::download_pause,
             downloads::download_pause_all,
             downloads::download_resume,
