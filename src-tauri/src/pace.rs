@@ -60,9 +60,7 @@ pub fn wait() -> Option<Duration> {
 
 /// The single lane for segments while a limit applies; `None` (go ahead) when none does.
 pub async fn lane() -> Option<tokio::sync::MutexGuard<'static, ()>> {
-    if pace().limit(Instant::now()).is_none() {
-        return None;
-    }
+    pace().limit(Instant::now())?;
     Some(LANE.lock().await)
 }
 

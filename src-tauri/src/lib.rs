@@ -61,6 +61,10 @@ fn ffprobe_cache_insert_into(
     }
 }
 
+/// Everything the local-media code reads from ffprobe. A field missing here is simply absent from
+/// the answer, so anything new that is read must be added.
+const PROBE_ENTRIES: &str = "format=duration:stream=index,codec_type,codec_name,channels,width,color_transfer:stream_tags=language,title:stream_disposition=attached_pic,default,forced,hearing_impaired:chapter=start_time,end_time:chapter_tags=title";
+
 fn probe_local_media_cached(canonical: &Path, ffprobe: &Path) -> Result<serde_json::Value, String> {
     let meta = std::fs::metadata(canonical).map_err(|e| e.to_string())?;
     let modified = meta
@@ -82,7 +86,7 @@ fn probe_local_media_cached(canonical: &Path, ffprobe: &Path) -> Result<serde_js
             "-v",
             "error",
             "-show_entries",
-            "format=duration:stream=index,codec_type,codec_name,channels:stream_tags=language,title:stream_disposition=attached_pic,default,forced,hearing_impaired:chapter=start_time,end_time:chapter_tags=title",
+            PROBE_ENTRIES,
             "-of",
             "json",
         ])
@@ -1078,6 +1082,10 @@ mod hdr_tests {
 
     #[test]
     fn only_pq_and_hlg_count_as_hdr() {
+        let asked = PROBE_ENTRIES.split(':').find_map(|p| p.strip_prefix("stream=")).unwrap();
+        for field in ["codec_type", "width", "color_transfer"] {
+            assert!(asked.split(',').any(|f| f == field), "ffprobe isn't asked for {field}");
+        }
         let probe = |transfer: &str| {
             serde_json::json!({"streams": [
                 {"codec_type": "video", "width": 600, "color_transfer": "smpte2084", "disposition": {"attached_pic": 1}},
