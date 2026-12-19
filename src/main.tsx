@@ -12,6 +12,7 @@ import "./styles/sources.css";
 import "./styles/lumen.css";
 import { installPointerLight } from "./lib/pointerLight";
 import { installGamepad } from "./lib/gamepad";
+import { startLibraryCopy } from "./lib/libraryCopy";
 import { kick as retryScrobbles } from "./lib/scrobble";
 import { getSettings } from "./lib/settings";
 import { applyThemeToDom, resolveTheme } from "./lib/themes";
@@ -23,6 +24,7 @@ installPointerLight();
 installGamepad();
 // Finishes that couldn't reach a tracker last time (offline) go up now.
 setTimeout(retryScrobbles, 8000);
+void startLibraryCopy();
 
 // Dev-only hooks for the native test harness (src-tauri/src/lib.rs, ABX_JS_TEST).
 if (import.meta.env.DEV) {

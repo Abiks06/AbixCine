@@ -2,6 +2,7 @@ use serde::Serialize;
 mod diagnostics;
 mod downloads;
 mod gateway;
+mod library_db;
 mod pace;
 mod snap;
 mod shield;
@@ -4065,6 +4066,8 @@ pub fn run() {
             downloads::download_migrate_root,
             downloads::download_start,
             pace::download_pace,
+            library_db::library_copy_put,
+            library_db::library_copy_load,
             snap::place_max_button,
             downloads::download_pause,
             downloads::download_pause_all,
