@@ -97,6 +97,7 @@ export const Scrubber = memo(function Scrubber({
   hoverStore,
   intro,
   outro,
+  ticks,
   scrubRef,
   partAt,
   onPointerDown,
@@ -114,6 +115,8 @@ export const Scrubber = memo(function Scrubber({
   hoverStore: HoverStore;
   intro?: [number, number];
   outro?: [number, number];
+  /** Chapter starts (seconds) from the file, marked as small gaps in the bar. */
+  ticks?: number[];
   scrubRef: RefObject<HTMLDivElement>;
   partAt: (t: number) => string | null;
   onPointerDown: (e: ReactPointerEvent) => void;
@@ -178,6 +181,7 @@ export const Scrubber = memo(function Scrubber({
         {dur > 0 && outro && outro[0] < dur && (
           <span className="part" style={{ left: `${(outro[0] / dur) * 100}%`, width: `${((Math.min(dur, outro[1]) - outro[0]) / dur) * 100}%` }} />
         )}
+        {dur > 0 && ticks?.map((t) => <span key={t} className="chap" style={{ left: `${(t / dur) * 100}%` }} />)}
       </div>
       <span className="knob" style={{ left: `${pct}%` }} />
       {hover && dur > 0 && (

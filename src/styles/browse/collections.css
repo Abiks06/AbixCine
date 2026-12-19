@@ -19,7 +19,6 @@
 .tp-col-head h2 {
   margin: 2px 0 0;
   font: 750 clamp(19px, 2vw, 24px)/1.1 var(--f-disp);
-  font-stretch: 84%;
   letter-spacing: -0.02em;
   color: var(--fg);
 }
@@ -124,12 +123,10 @@
 }
 :root[data-mode="light"] .person-scrim { background: rgb(24 22 20 / 0.42); }
 .person-modal {
-  position: relative;
   width: min(960px, 100%);
   max-height: min(86vh, 820px);
   display: flex;
   flex-direction: column;
-  border-radius: 20px;
   overflow: hidden;
   animation: pop 260ms var(--spring-ios) both;
 }
@@ -170,7 +167,6 @@
 }
 .pm-identity h2 {
   font: 800 clamp(22px, 2.4vw, 30px)/1.04 var(--f-disp);
-  font-stretch: 82%;
   letter-spacing: -0.02em;
   color: var(--fg);
 }
@@ -271,16 +267,13 @@
   color: var(--tone-ink);
 }
 .col-pick-pop {
-  position: absolute;
   top: calc(100% + 8px);
   z-index: 70;
   width: min(276px, calc(100vw - var(--rail-w) - 36px));
   padding: 12px;
-  border-radius: var(--r-lg);
   display: flex;
   flex-direction: column;
   gap: 10px;
-  animation: pop 200ms var(--spring-ios) both;
 }
 .col-pick-pop.align-left { left: 0; }
 .col-pick-pop.align-right { right: 0; }
@@ -292,8 +285,7 @@
   align-items: center;
   justify-content: space-between;
   font: 600 11px var(--f-mono);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  letter-spacing: 0.01em;
   color: var(--fg2);
 }
 .col-pick-head small { color: var(--tone-ink); text-transform: none; letter-spacing: 0; }
@@ -391,13 +383,11 @@
 }
 .ml-stat span {
   font: 600 10px/1.1 var(--f-mono);
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
+  letter-spacing: 0.01em;
   color: var(--fg3);
 }
 .ml-stat strong {
   font: 750 19px/1.15 var(--f-disp);
-  font-stretch: 84%;
   letter-spacing: -0.02em;
   color: var(--fg);
   font-variant-numeric: tabular-nums;

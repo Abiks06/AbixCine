@@ -32,6 +32,15 @@ import {
   resolvePlaybackRequest,
 } from "../lib/catalog";
 import { fmtDate } from "../lib/format";
+import { canDecodeHevc } from "../lib/hevcSupport";
+import {
+  cancelLocalPrewarm,
+  localPrewarmRoute,
+  pickLocalPrewarm,
+  PREWARM_RETRY_MS,
+  prewarmLocal,
+  prewarmSettled,
+} from "../lib/localPrewarm";
 import type { MediaDetail } from "../lib/types";
 import { getEntry, getResumePosition, isDone, isOngoingMedia, saveProgress } from "../lib/progress";
 import { scrobble, watchedFrom } from "../lib/scrobble";
@@ -45,6 +54,25 @@ import { candKey } from "../sources/registry";
 import { acquireSession, type SourceSession } from "../sources/session";
 import { useSourceSession } from "../sources/useSourceSession";
 import type { StreamCandidate } from "../sources/types";
+
+/** How long Play may take before AbixCine says anything about finding a stream. */
+export const ENTRY_HUSH_MS = 600;
+
+/**
+ * Show the full server board instead of the calm pill? Only when the viewer asked for it or
+ * something needs them: nothing found, a server they picked is being checked or failed, the
+ * show's own server is being waited on, or every server is switched off.
+ */
+export function needsServerBoard(s: {
+  boardOpen: boolean;
+  empty: boolean;
+  note: boolean;
+  busy: boolean;
+  awaiting: boolean;
+  noServers: boolean;
+}): boolean {
+  return s.boardOpen || s.empty || s.note || s.busy || s.awaiting || s.noServers;
+}
 
 export function Watch() {
   const key = decodeKey(useParams().key ?? "");
@@ -223,13 +251,29 @@ export function Watch() {
     if (c) void playFrom(c);
   }, [session, snap, preferred, playFrom]);
 
-  // Hold the result on screen for a beat so you see which server won, then play.
-  // Local/downloaded files play straight away with zero artificial showcase delay.
+  /*
+   * Seamless entry (3.0): no server telemetry unless it's needed. For the first ENTRY_HUSH_MS
+   * only the backdrop shows; a fast pick goes straight to the player. Slower lookups get one calm
+   * pill; the full server board appears when asked for, or when something needs a decision.
+   */
+  const [hushOver, setHushOver] = useState(false);
+  const [boardOpen, setBoardOpen] = useState(false);
+  // Once per watched episode, not per session: the session only appears once the title's details
+  // load, and restarting the hush then would leave a cold load silent for twice as long.
+  useEffect(() => {
+    setHushOver(false);
+    setBoardOpen(false);
+    const t = setTimeout(() => setHushOver(true), ENTRY_HUSH_MS);
+    return () => clearTimeout(t);
+  }, [key, season, episode, audio]);
+
+  // Play as soon as there's a winner. Someone who opened the board to compare servers gets a
+  // beat to see which one won first.
   useEffect(() => {
     if (!pickKey || start || busyKey || prefPending) return;
-    const t = setTimeout(() => setStart(pickKey), settings.reduceMotion || quick || pickIsLocal ? 0 : 280);
+    const t = setTimeout(() => setStart(pickKey), boardOpen && !settings.reduceMotion && !quick && !pickIsLocal ? 280 : 0);
     return () => clearTimeout(t);
-  }, [pickKey, start, busyKey, prefPending, pickIsLocal]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [pickKey, start, busyKey, prefPending, pickIsLocal, boardOpen]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const next = useMemo(() => resolveNextEpisode(d, season, episode, audio), [d, season, episode, audio]);
 
@@ -269,6 +313,32 @@ export function Watch() {
   const scrobbled = useRef("");
   const prefetchedKeyRef = useRef("");
   const prefetchedSessionRef = useRef<SourceSession | null>(null);
+  /** reqKey of the next episode already pre-warmed (or being asked for). */
+  const prewarmedLocalRef = useRef("");
+  /** The route the pre-warm serves; Next lands on it and playback adopts the pre-warm. */
+  const prewarmRouteRef = useRef("");
+  /** After a "skipped" or failed pre-warm, when to ask again. */
+  const prewarmRetryAtRef = useRef(0);
+  // Moving onto the pre-warmed episode keeps it; any other route (another show, another
+  // episode) stops it, and so does leaving the player.
+  useEffect(() => {
+    // A retry wait belongs to the episode that asked: a new one asks straight away.
+    prewarmRetryAtRef.current = 0;
+    if (prewarmRouteRef.current && prewarmRouteRef.current !== localPrewarmRoute(key, episode, season, audio)) {
+      cancelLocalPrewarm();
+      prewarmRouteRef.current = "";
+      prewarmedLocalRef.current = "";
+    }
+  }, [key, season, episode, audio]);
+  useEffect(
+    () => () => {
+      if (prewarmRouteRef.current) cancelLocalPrewarm();
+      // An answer still on its way then reads as stale, and stops what it started.
+      prewarmRouteRef.current = "";
+      prewarmedLocalRef.current = "";
+    },
+    [],
+  );
   useEffect(() => {
     return () => {
       prefetchedSessionRef.current?.release();
@@ -285,14 +355,35 @@ export function Watch() {
         next && { season: next.s, episode: next.e },
         { aliasKeys: [key, d.key, ...courKeys], ongoing: isOngoingMedia(d) },
       );
-      if (
-        next &&
-        navigator.onLine !== false &&
-        duration > 0 &&
-        (position / duration >= 0.75 || duration - position <= 120)
-      ) {
+      if (next && duration > 0 && (position / duration >= 0.75 || duration - position <= 120)) {
         const nextReq = resolvePlaybackRequest(d, next.s, next.e, audio);
-        if (nextReq && findDownloadedEntries(nextReq).length === 0) {
+        const downloaded = nextReq ? findDownloadedEntries(nextReq) : [];
+        if (nextReq && downloaded.length > 0) {
+          // Downloaded next episode: have Rust convert it now, so Next starts from a ready copy.
+          const k = reqKey(nextReq);
+          if (prewarmedLocalRef.current !== k && Date.now() >= prewarmRetryAtRef.current) {
+            prewarmedLocalRef.current = k;
+            const pick = pickLocalPrewarm(downloaded, canDecodeHevc());
+            if (pick) {
+              const route = localPrewarmRoute(nextReq.media.key, nextReq.episode, nextReq.season, audio);
+              prewarmRouteRef.current = route;
+              void prewarmLocal(pick).then((state) => {
+                const stale = prewarmedLocalRef.current !== k || prewarmRouteRef.current !== route;
+                // The viewer moved on while it was starting: stop it instead of leaving it to run.
+                if (stale) {
+                  if (state === "warming") cancelLocalPrewarm();
+                  return;
+                }
+                // Nothing running to stop later (a ready copy, skipped, or failed).
+                if (state !== "warming") prewarmRouteRef.current = "";
+                if (prewarmSettled(state)) return;
+                // Skipped (this episode is still converting) or failed: ask again shortly.
+                prewarmedLocalRef.current = "";
+                prewarmRetryAtRef.current = Date.now() + PREWARM_RETRY_MS;
+              });
+            }
+          }
+        } else if (nextReq && navigator.onLine !== false) {
           const k = reqKey(nextReq);
           if (prefetchedKeyRef.current !== k) {
             prefetchedSessionRef.current?.release();
@@ -310,7 +401,7 @@ export function Watch() {
         scrobble(watchedFrom(d, key, season, episode));
       }
     },
-    [d, key, canonicalKey, season, episode, audio, next],
+    [d, key, canonicalKey, season, episode, audio, next, courKeys],
   );
 
   // Back returns to wherever Play was pressed. Opened from outside the app (or a reload), go to the
@@ -408,6 +499,8 @@ export function Watch() {
         onRetry={reloadCatalog}
         onBack={back}
         onInfo={openInfo}
+        detail={detail.data}
+        onOpenTitle={(m) => nav(`/title/${encodeKey(m.key)}`, { viewTransition: true, state: seedState(m) })}
       />
     );
   }
@@ -522,6 +615,52 @@ export function Watch() {
   const fmtMs = (ms?: number) => (ms == null || ms <= 0 ? null : ms >= 1000 ? `${(ms / 1000).toFixed(1)} s` : `${ms} ms`);
   const pct = pick ? 1 : total ? 0.08 + (answered / total) * 0.8 : 0.2;
   const hasLocal = snap?.lanes.some((l) => l.providerId === "local" || l.providerId === "downloads");
+
+  const showBoard = needsServerBoard({
+    boardOpen,
+    empty: !!empty,
+    note: !!note,
+    busy: !!busyKey,
+    awaiting: !!awaiting,
+    noServers: !!snap && total === 0,
+  });
+  if (!showBoard) {
+    return (
+      <div className="race-page race-calm" aria-busy={!pick}>
+        <Ambient media={d ?? undefined} />
+        <div className="race-bg" aria-hidden>
+          {d && <Art media={d} variant="backdrop" hd />}
+          <div className="race-shade" />
+        </div>
+        <div className="race-nav">
+          <button className="back" onClick={back}><Icon name="back" size={18} /> Back</button>
+          <button className="back" onClick={openInfo}><Icon name="info" size={16} /> Details</button>
+        </div>
+        {!hushOver && (
+          <p className="sr-only" role="status" aria-live="polite">
+            {`Loading ${[d?.title, chip].filter(Boolean).join(" · ") || thing}`}
+          </p>
+        )}
+        {hushOver && (
+          <div className="race-pill" role="status" aria-live="polite">
+            <span className={`race-pill-dot ${pick ? "ok" : ""}`} aria-hidden />
+            <span className="race-pill-msg">
+              <b>{pick ? `Starting ${pick.providerName}` : "Finding the fastest stream"}</b>
+              {d && <small>{[d.title, chip].filter(Boolean).join(" · ")}</small>}
+            </span>
+            {!pick && best && !bestSuspect && (
+              <button type="button" className="race-pill-btn" onClick={() => session?.pickNow()}>
+                Play {best.providerName}
+              </button>
+            )}
+            <button type="button" className="race-pill-btn quiet" onClick={() => setBoardOpen(true)}>
+              Choose server
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="race-page">
@@ -671,7 +810,7 @@ export function Watch() {
                   <Icon name="refresh" size={13} /> Look again
                 </button>
               )}
-              <span className={`auto ${pick ? "ok" : ""}`}>{pick ? "LOCKED" : snap?.busy ? "LIVE" : "DONE"}</span>
+              <span className={`auto ${pick ? "ok" : ""}`}>{pick ? "Locked" : snap?.busy ? "Live" : "Done"}</span>
             </span>
           </div>
           {snap && (

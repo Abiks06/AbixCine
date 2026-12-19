@@ -70,6 +70,7 @@ export const downloadsProvider: SourceProvider = {
           // instantly here and embedded MKV/MP4 tracks are probed lazily after playback attaches.
           skipSubtitleProbe: true,
           localWebReady: Boolean(entry.webReady),
+          ...(entry.videoCodec ? { localVideoCodec: entry.videoCodec } : {}),
         });
       }),
     );

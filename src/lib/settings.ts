@@ -53,8 +53,17 @@ export interface Settings {
   downloadFormat?: DownloadFormat;
   /** Behavior when no server provides the chosen download quality: "ask" | "strict" | "best". */
   downloadQualityPolicy?: DownloadQualityPolicy;
+  /** Slow downloads while something is streaming (on unless set to false). Device only. */
+  yieldDownloads?: boolean;
+  /** Most space Smart Offline may use, in GB, across all shows; 0 or unset: no limit. Device only. */
+  smartOfflineMaxGb?: number;
+  /** What Smart Offline starts with when it is turned on for a show. Device only. */
+  smartOfflineKeepNext?: number;
+  smartOfflineCleanup?: "watched" | "day" | "never";
   autoplayNext: boolean;
   reduceMotion: boolean;
+  /** Jump past an episode's opening song when its timing is known (a "Watch intro" button undoes it). */
+  autoSkipIntro?: boolean;
   /** Default audio for anime. */
   animeAudio: Audio;
   /** Per-title override, so switching one show to dub doesn't change the rest. */
@@ -84,6 +93,7 @@ const SYNCED: (keyof Settings)[] = [
   "downloadFormat",
   "downloadQualityPolicy",
   "autoplayNext",
+  "autoSkipIntro",
   "reduceMotion",
   "animeAudio",
   "audioByTitle",
@@ -298,6 +308,14 @@ registerSync({
     clearSubTrackMemory();
   },
 });
+
+/** Notified on every settings change (for engines outside React, such as Smart Offline). */
+export function subscribeSettings(cb: () => void): () => void {
+  listeners.add(cb);
+  return () => {
+    listeners.delete(cb);
+  };
+}
 
 export function useSettings(): Settings {
   return useSyncExternalStore(

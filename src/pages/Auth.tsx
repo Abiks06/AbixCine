@@ -109,7 +109,7 @@ export function Auth() {
 
         <div className="auth-pitch">
           <div className="kicker">
-            <b>ABIXCINE // ARCHIVE</b>
+            <b>AbixCine</b>
             <i />
             <em>Private Screening Room</em>
           </div>

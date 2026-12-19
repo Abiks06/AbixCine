@@ -637,6 +637,8 @@ export interface StreamCandidate {
   localPath?: string;
   /** True when a local/downloaded file is already verified browser-playable without FFmpeg remuxing. */
   localWebReady?: boolean;
+  /** Video codec of a local file when the index knows it (e.g. "HEVC"). */
+  localVideoCodec?: string;
   subtitles?: SubtitleTrack[];
   /**
    * What audio this stream carries. "dual" means it has both and the player picks the track;

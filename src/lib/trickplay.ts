@@ -6,11 +6,95 @@
  * files it reads the file itself. One seek runs at a time, always to the newest request, and frames
  * are cached per 5-second bucket as small JPEGs, so moving back over a stretch costs nothing.
  */
+import { invoke } from "@tauri-apps/api/core";
+
 const BUCKET_SEC = 5;
 const THUMB_W = 192;
 const THUMB_H = 108;
 const MAX_CACHE = 300;
 const SEEK_TIMEOUT_MS = 6000;
+
+/** The finished sheets FFmpeg makes for local files (src-tauri/src/trickplay.rs). */
+interface SheetLayout {
+  intervalSec: number;
+  cols: number;
+  rows: number;
+  width: number;
+  height: number;
+}
+
+/** Which sheet, and where on it, holds the picture nearest `t`. */
+export function cellFor(t: number, l: SheetLayout): { sheet: number; x: number; y: number; n: number } {
+  const n = Math.max(0, Math.round(t / l.intervalSec));
+  const per = l.cols * l.rows;
+  const cell = n % per;
+  return { sheet: Math.floor(n / per), x: (cell % l.cols) * l.width, y: Math.floor(cell / l.cols) * l.height, n };
+}
+
+const SHEET_RETRY_MS = 4000;
+
+/**
+ * Previews of a file on this PC, read from sheets made in the background while it plays. A sheet
+ * that isn't finished yet answers null, and TrickplayEngine seeks for that frame instead.
+ */
+export class LocalSheets {
+  private layout: SheetLayout | null = null;
+  private sheets = new Map<number, Promise<ImageBitmap | null>>();
+  private frames = new Map<number, string>();
+  private canvas = document.createElement("canvas");
+  private disposed = false;
+
+  constructor(private path: string) {
+    void invoke<SheetLayout>("trickplay_start", { path }).then(
+      (l) => {
+        this.layout = l;
+        this.canvas.width = l.width;
+        this.canvas.height = l.height;
+        // Left before it was set up: the stop went out first, so send another.
+        if (this.disposed) void invoke("trickplay_stop").catch(() => {});
+      },
+      () => {}, // not a library file, no FFmpeg: the hidden player does it all
+    );
+  }
+
+  private sheet(i: number): Promise<ImageBitmap | null> {
+    let p = this.sheets.get(i);
+    if (!p) {
+      p = invoke<ArrayBuffer>("trickplay_sheet", { path: this.path, index: i }).then(
+        (b) => createImageBitmap(new Blob([b], { type: "image/jpeg" })),
+      ).catch(() => {
+        window.setTimeout(() => this.sheets.delete(i), SHEET_RETRY_MS);
+        return null;
+      });
+      this.sheets.set(i, p);
+    }
+    return p;
+  }
+
+  async frameAt(t: number): Promise<string | null> {
+    const l = this.layout;
+    if (!l || this.disposed || !Number.isFinite(t)) return null;
+    const at = cellFor(t, l);
+    const hit = this.frames.get(at.n);
+    if (hit) return hit;
+    const bmp = await this.sheet(at.sheet);
+    const ctx = bmp && !this.disposed ? this.canvas.getContext("2d") : null;
+    if (!bmp || !ctx) return null;
+    ctx.drawImage(bmp, at.x, at.y, l.width, l.height, 0, 0, l.width, l.height);
+    const url = this.canvas.toDataURL("image/jpeg", 0.8);
+    if (this.frames.size >= MAX_CACHE) this.frames.delete(this.frames.keys().next().value!);
+    this.frames.set(at.n, url);
+    return url;
+  }
+
+  dispose() {
+    this.disposed = true;
+    void invoke("trickplay_stop").catch(() => {});
+    for (const p of this.sheets.values()) void p.then((b) => b?.close());
+    this.sheets.clear();
+    this.frames.clear();
+  }
+}
 
 type HlsCtor = typeof import("hls.js").default;
 

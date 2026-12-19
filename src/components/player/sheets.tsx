@@ -7,7 +7,8 @@ import { isNextAiringInFuture, isUnairedEpisode } from "../../lib/catalog";
 import { fmtAirBadge } from "../../lib/format";
 import { UP_NEXT_AT } from "../../lib/playerControls";
 import { getEpisodeProgress, getResumePosition, isEpisodeWatched, useProgressStore } from "../../lib/progress";
-import type { Episode, Media } from "../../lib/types";
+import { isFilm, type Episode, type Media } from "../../lib/types";
+import type { NextTitle } from "../../lib/franchise";
 import type { SessionSnapshot } from "../../sources/session";
 import type { StreamCandidate } from "../../sources/types";
 import { Icon } from "../Icon";
@@ -247,6 +248,119 @@ export function UpNext({ label, still, seconds, auto, onPlay, onDismiss }: { lab
 }
 
 /* ------------------------------------------------------------------ caught up */
+
+/** Shown instead of the next autoplay after a few episodes ran with nobody touching the app. */
+export function StillWatchingCard({
+  title,
+  count,
+  still,
+  onContinue,
+  onStop,
+}: {
+  title: string;
+  count: number;
+  still?: string;
+  onContinue: () => void;
+  onStop: () => void;
+}) {
+  // While it is up, keys belong to the card: Escape stops, Tab/Enter/Space work its buttons, and
+  // nothing reaches the player's shortcuts behind it (Space would restart the finished episode).
+  const stopRef = useRef(onStop);
+  stopRef.current = onStop;
+  const card = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        stopRef.current();
+      }
+      // Focus stays on the card's two buttons (it is modal): Tab and Shift+Tab cycle them.
+      if (e.key === "Tab") {
+        const btns = [...(card.current?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
+        if (btns.length) {
+          e.preventDefault();
+          const at = btns.indexOf(document.activeElement as HTMLButtonElement);
+          const next = at < 0 ? 0 : (at + (e.shiftKey ? btns.length - 1 : 1)) % btns.length;
+          btns[next].focus();
+        }
+      }
+      // Default actions (Enter/Space on the focused button, Tab) still happen.
+      e.stopPropagation();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
+  return (
+    <div
+      className="sw-scrim"
+      onClick={(e) => {
+        e.stopPropagation();
+        // A click on the dimmed area mustn't leave focus nowhere.
+        if (e.target === e.currentTarget) card.current?.querySelector<HTMLButtonElement>("button")?.focus();
+      }}
+      onDoubleClick={(e) => e.stopPropagation()}
+    >
+    <div className="still-watching" role="dialog" aria-modal="true" aria-labelledby="sw-h" ref={card}>
+      {still && <div className="sw-art" style={{ backgroundImage: `url(${still})` }} aria-hidden />}
+      <div className="sw-body">
+        <h2 id="sw-h">Still watching {title}?</h2>
+        <p>{count} episodes have played in a row. The next one waits until you say so.</p>
+        <div className="sw-acts">
+          <button className="btn play" onClick={onContinue} autoFocus>
+            <Icon name="play" size={15} /> Continue watching
+          </button>
+          <button className="btn glass" onClick={onStop}>Done for now</button>
+        </div>
+      </div>
+    </div>
+    </div>
+  );
+}
+
+/** Closure at the end of the last available episode of a finished show. */
+export function FinaleCard({
+  title,
+  season,
+  still,
+  film,
+  next,
+  onOpenNext,
+  onBackToShow,
+  onDismiss,
+}: {
+  title: string;
+  season?: number;
+  still?: string;
+  /** A film ended (not the last episode of a show). */
+  film?: boolean;
+  /** What to watch after this: the next film of the series, or a recommendation. */
+  next?: NextTitle | null;
+  onOpenNext?: (m: Media) => void;
+  onBackToShow: () => void;
+  onDismiss: () => void;
+}) {
+  const offer = onOpenNext ? next : null;
+  const art = offer?.media.backdrop ?? offer?.media.poster ?? still;
+  const done = film ? "" : season != null && season > 0 ? `Season ${season} complete · ` : "All caught up · ";
+  return (
+    <div className="upnext finale" onClick={(e) => e.stopPropagation()}>
+      <div className="un-th" style={art ? { backgroundImage: `url(${art})` } : undefined}>
+        <span className="un-play" aria-hidden>
+          <Icon name={offer ? "film" : "check"} size={18} />
+        </span>
+      </div>
+      <div className="un-tx">
+        <small>{offer ? `${done}${offer.why === "series" ? "Next in the series" : "You might like"}` : done.replace(/ · $/, "")}</small>
+        <strong title={offer?.media.title}>{offer ? offer.media.title : `That's the last episode of ${title} available`}</strong>
+        <div className="un-acts">
+          {offer && onOpenNext && <button className="btn play sm" onClick={() => onOpenNext(offer.media)}>View {isFilm(offer.media) ? "film" : "show"}</button>}
+          <button className={`btn ${offer ? "glass" : "play"} sm`} onClick={onBackToShow}>{film ? "Details" : "Back to show"}</button>
+          <button className="btn glass sm" onClick={onDismiss}>Close</button>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export function CaughtUpCard({
   nextAiring,

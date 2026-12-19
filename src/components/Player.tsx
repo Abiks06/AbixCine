@@ -16,6 +16,7 @@ import { useSubtitles } from "./player/useSubtitles";
 import { useStreamEngine } from "./player/useStreamEngine";
 import { useFullscreen, useIdleChrome, usePip } from "./player/useChrome";
 import { fetchSkipSegments, mergeSkipRanges, type SkipSegments } from "../lib/skipSegments";
+import { chapterTicks, chapterTitleAt, preferFileSkip, skipFromChapters, type Chapter } from "../lib/chapters";
 import { TranscriptSheet } from "./TranscriptSheet";
 import { hasAudioFx, loadAudioFx, releaseAudioFx, resumeAudioFx, saveAudioFx, setAudioFx, type AudioFx } from "../lib/audioFx";
 import { createHoverStore, createPlayhead, Scrubber, TimeReadout, usePlayhead } from "./Playhead";
@@ -40,14 +41,18 @@ import { isUrlTokenExpired } from "../sources/native";
 import type { StreamCandidate } from "../sources/types";
 import type { SourceSession } from "../sources/session";
 import { getDetail, peekDetail } from "../lib/catalog";
-import type { MediaDetail } from "../lib/types";
+import type { Media, MediaDetail } from "../lib/types";
 import { AudioToggle } from "./AudioToggle";
 import { Icon } from "./Icon";
 import { loadShowSpeed, saveShowSpeed, showKeyFor } from "../lib/showSpeed";
 import { SubtitleOverlay } from "./SubtitleOverlay";
 import { SubtitleSheet } from "./SubtitleSheet";
 import { MAX_VOL, SLOW_MS, SPEEDS, TIME_LEFT_KEY, bufferedAhead, candKey, revealIn, readEmbedMessage, volMeter, withStart, type Sheet, type EpisodeNav, type PlayerMedia, type SleepTimer, type VideoFit } from "./player/shared";
-import { EpisodeSheet, ServerSheet, UpNext, CaughtUpCard } from "./player/sheets";
+import { EpisodeSheet, ServerSheet, UpNext, CaughtUpCard, StillWatchingCard, FinaleCard } from "./player/sheets";
+import { QuickMenu, type QuickKind } from "./player/QuickMenu";
+import { useDownloadPace } from "../lib/downloadPace";
+import { useNextTitle } from "../lib/franchise";
+import { autoStreak, autoplayHeld, noteAutoAdvance, noteUserInput } from "../lib/stillWatching";
 import { AudioPanel, CastPanel, FailureCard, OfflineCard, PicturePanel, ShortcutsDialog } from "./player/panels";
 import { Ambilight } from "./player/Ambilight";
 
@@ -80,18 +85,23 @@ interface Props {
   media?: PlayerMedia;
   nextAiring?: import("../lib/types").Media["nextAiring"];
   ongoing?: boolean;
+  /** Full catalog entry: its film series and recommendations feed the closing card. */
+  detail?: MediaDetail;
+  onOpenTitle?: (m: Media) => void;
 }
 
 
 /** Longest the player waits on "offline" while the OS still reports a network (see holdForConnection). */
 const OFFLINE_HOLD_MAX_MS = 45_000;
 
-export function Player({ session, initialSource, title, subtitle, startAt, onProgress, onEnded, onNext, autoNext, nextLabel, onBack, onInfo, onRetry, audio, onAudio, originalLanguage, episodes, media, season, episode, nextAiring, ongoing }: Props) {
+export function Player({ session, initialSource, title, subtitle, startAt, onProgress, onEnded, onNext, autoNext, nextLabel, onBack, onInfo, onRetry, audio, onAudio, originalLanguage, episodes, media, season, episode, nextAiring, ongoing, detail, onOpenTitle }: Props) {
   const wrap = useRef<HTMLDivElement>(null);
   const video = useRef<HTMLVideoElement>(null);
   // The side sheet's tabs and every segmented picker inside it (subtitle sheet included) glide.
   const sheetInd = useSlidingIndicators<HTMLElement>(".ps-tabs, .seg3");
-  const cinemaGlow = !!useSettings().cinemaGlow;
+  const playerSettings = useSettings();
+  const cinemaGlow = !!playerSettings.cinemaGlow;
+  const autoSkipIntro = !!playerSettings.autoSkipIntro;
   const canvas = useRef<HTMLCanvasElement>(null);
   const hlsRef = useRef<Hls | null>(null);
   /** The HLS stream's first presentation timestamp (s), for aligning side-loaded subtitle segments. */
@@ -180,6 +190,16 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     }
   }, []);
   const [sheet, setSheet] = useState<Sheet | null>(null);
+  /** Small menu above the control bar (player/QuickMenu.tsx). The side panel replaces it. */
+  const [quick, setQuick] = useState<QuickKind | null>(null);
+  const quickBtn = useRef<HTMLElement | null>(null);
+  const closeQuick = useCallback((restoreFocus = false) => {
+    setQuick(null);
+    if (restoreFocus) quickBtn.current?.focus({ preventScroll: true });
+  }, []);
+  useEffect(() => {
+    if (sheet) setQuick(null);
+  }, [sheet]);
   // Shortcuts open a sheet straight onto a tab that may sit past the edge of the tab strip.
   useEffect(() => {
     if (!sheet) return;
@@ -531,8 +551,9 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     cycleSub,
   } = useSubtitles({ media, flash, cur, mountedRef, isEmbed, title, originalLanguage, video, hlsRef, curRef, playing, episodes, dashSubIdRef, audio, shakaRef, season, initPtsRef, episode, dashCollectorRef, activeKey, mediaOffsetRef });
 
+  useDownloadPace({ video, embed: isEmbed, local: !!cur?.localPath, bufferEnd: bufferedAhead });
   // Scrub previews (player/useTrickplay.ts).
-  const thumb = useTrickplay({ video, curRef, hoverStore, sourceUrl: cur?.url, retrySeq, isEmbed });
+  const thumb = useTrickplay({ video, curRef, hoverStore, sourceUrl: cur?.url, retrySeq, isEmbed, localPath: cur?.localPath });
 
   // Sound effects and >100% pre-amp boost follow the <video> element, which is replaced per
   // stream: apply them to each new one when needed, and release the old one's nodes when it goes.
@@ -659,7 +680,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
           return;
         }
         // "Keep watching" means stay, here as for our own video.
-        if (!upNextDismissedRef.current) onEnded?.();
+        finishEpisodeRef.current();
       }
     };
     window.addEventListener("message", onMsg);
@@ -1030,6 +1051,32 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   const [upNextDismissed, setUpNextDismissed] = useState(false);
   const upNextDismissedRef = useRef(false);
   upNextDismissedRef.current = upNextDismissed;
+  // "Still watching?": after a few unattended autoplays the next one waits for a yes (lib/stillWatching).
+  const [askStill, setAskStill] = useState(0);
+  const finishEpisodeRef = useRef(() => {});
+  finishEpisodeRef.current = () => {
+    // "Keep watching" means stay here: don't auto-advance behind the viewer's back.
+    if (upNextDismissedRef.current) return;
+    if (autoNext && onNext) {
+      if (autoplayHeld()) {
+        setAskStill(autoStreak());
+        return;
+      }
+      noteAutoAdvance();
+    }
+    onEnded?.();
+  };
+  useEffect(() => {
+    const here = () => noteUserInput();
+    window.addEventListener("keydown", here, true);
+    window.addEventListener("pointerdown", here, true);
+    window.addEventListener("wheel", here, { capture: true, passive: true });
+    return () => {
+      window.removeEventListener("keydown", here, true);
+      window.removeEventListener("pointerdown", here, true);
+      window.removeEventListener("wheel", here, { capture: true } as EventListenerOptions);
+    };
+  }, []);
   // "Keep watching" holds for this run to the end. Seek back out of the last stretch and the card
   // (and autoplay at the end) come back, instead of being gone for the rest of the episode.
   const inUpNext = inUpNextWindow(remaining, ended);
@@ -1055,12 +1102,21 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   // With autoplay off the card used to vanish exactly at the end (0.5 s left), when it's needed most.
   const showUpNext = upNextVisible({ hasNext: !!onNext, dismissed: upNextDismissed, remaining, duration: clock.duration, ended });
   const showCaughtUp = !onNext && !upNextDismissed && (ongoing || Boolean(nextAiring)) && (ended || (clock.duration > 120 && remaining <= UP_NEXT_AT && remaining > 0.5));
+  // Closure at the true end of a finished show: say so instead of leaving a black frame.
+  const atEnd = ended || (clock.duration > 120 && remaining <= UP_NEXT_AT && remaining > 0.5);
+  const closing = !onNext && !upNextDismissed && !ongoing && !nextAiring && !episodes?.nextAiring && atEnd;
+  const nextTitle = useNextTitle(detail, closing);
+  // A film gets the card only when there is something to offer, and before its end only for the next
+  // part of its own series: nobody wants a recommendation over the last shot.
+  const showFinale = closing && (episode != null || (nextTitle != null && (ended || nextTitle.why === "series")));
 
   // Keyboard shortcuts (player/shortcuts.ts), bound once; this render's actions are read through a ref.
   usePlayerShortcuts({
     video,
     sheet,
     setSheet,
+    quickOpen: quick != null,
+    closeQuick: () => closeQuick(true),
     keysOpen,
     setKeysOpen,
     isEmbed,
@@ -1164,9 +1220,10 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     [],
   );
   /** What the scrubber tooltip calls the stretch you're pointing at. */
-  const partAt = (t: number) => (sk?.intro && t >= sk.intro[0] && t < sk.intro[1] ? "Intro" : sk?.outro && t >= sk.outro[0] && t < sk.outro[1] ? "Credits" : null);
+  const partAt = (t: number) =>
+    sk?.intro && t >= sk.intro[0] && t < sk.intro[1] ? "Intro" : sk?.outro && t >= sk.outro[0] && t < sk.outro[1] ? "Credits" : chapterTitleAt(chapters, t);
 
-  const hide = idle && playing && !sheet && !showUpNext && !dragging && !keysOpen;
+  const hide = idle && playing && !sheet && !quick && !showUpNext && !dragging && !keysOpen;
   const embedHide = isEmbed && idle && !sheet && !keysOpen;
   const q = cur?.probe?.quality ?? cur?.quality;
   const curLevel = level >= 0 ? levels[level]?.height : activeLevel >= 0 ? levels[activeLevel]?.height : undefined;
@@ -1205,6 +1262,32 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     curLatency ? (curLatency >= 1000 ? `${(curLatency / 1000).toFixed(1)} s` : `${curLatency} ms`) : null,
   ].filter(Boolean).join(" · ");
 
+  // A local file's own chapter markers: seek-bar ticks, tooltip names, and exact skip ranges.
+  const [chapters, setChapters] = useState<Chapter[]>([]);
+  /** The local file whose chapter probe has answered (with chapters, none, or an error). */
+  const [chaptersFor, setChaptersFor] = useState<string | null>(null);
+  useEffect(() => {
+    setChapters([]);
+    const path = cur?.localPath;
+    if (!path || !isTauri()) return;
+    let live = true;
+    invoke<Chapter[]>("probe_local_chapters", { path })
+      .then((list) => {
+        if (live && mountedRef.current) setChapters(list);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (live && mountedRef.current) setChaptersFor(path);
+      });
+    return () => {
+      live = false;
+    };
+  }, [cur?.localPath]);
+  const fileSkip = useMemo(() => skipFromChapters(chapters, dur > 0 ? dur : undefined), [chapters, Math.round(dur)]); // eslint-disable-line react-hooks/exhaustive-deps
+  const ticks = useMemo(() => chapterTicks(chapters, dur), [chapters, Math.round(dur)]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A local file asks online only after its own chapters had their say.
+  const chaptersReady = !cur?.localPath || !isTauri() || chaptersFor === cur.localPath;
+
   // Universal intro/outro skip segments: merge candidate-provided ranges with TheIntroDB v4 / AniSkip v2.
   const [fetchedSkip, setFetchedSkip] = useState<SkipSegments | null>(null);
   const durRef = useRef(dur);
@@ -1213,6 +1296,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     setFetchedSkip(null);
     if (!cur || isEmbed) return;
     if (cur.skip?.intro && cur.skip?.outro) return;
+    if (!chaptersReady || (fileSkip.intro && fileSkip.outro)) return;
     if (!media?.tmdbId && !media?.imdbId && !media?.malId) return;
     const ctl = new AbortController();
     fetchSkipSegments(
@@ -1234,9 +1318,10 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     return () => ctl.abort();
     // Asked again once the duration is known (rounded, so live duration jitter doesn't refetch):
     // AniSkip matches on episode length, and the first ask happens before metadata arrives.
-  }, [cur?.url, isEmbed, cur?.skip?.intro, cur?.skip?.outro, media?.kind, media?.tmdbId, media?.imdbId, media?.malId, epSeason, epNumber, Math.round(dur / 10)]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [cur?.url, isEmbed, cur?.skip?.intro, cur?.skip?.outro, chaptersReady, !!(fileSkip.intro && fileSkip.outro), media?.kind, media?.tmdbId, media?.imdbId, media?.malId, epSeason, epNumber, Math.round(dur / 10)]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const sk = useMemo(() => mergeSkipRanges(cur?.skip, fetchedSkip), [cur?.skip, fetchedSkip]);
+  // The source's own ranges, then the file's chapters, then the online lookup.
+  const sk = useMemo(() => mergeSkipRanges(cur?.skip, preferFileSkip(fileSkip, fetchedSkip)), [cur?.skip, fileSkip, fetchedSkip]);
   const outroEnd = sk?.outro ? (Number.isFinite(sk.outro[1]) ? sk.outro[1] : (dur > 0 ? dur : Infinity)) : undefined;
   const inIntro = usePlayhead(playhead, (t) => !!sk?.intro && t >= sk.intro[0] && t < sk.intro[1] - 1.5);
   const inOutro = usePlayhead(playhead, (t) => !!sk?.outro && outroEnd != null && t >= sk.outro[0] && t < outroEnd - 1.5);
@@ -1255,6 +1340,25 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   };
   const skipActiveRef = useRef(skipActive);
   skipActiveRef.current = skipActive;
+  // Auto-skip: once per intro per stream, so going back to watch it doesn't skip it again.
+  const autoSkippedRef = useRef<string | null>(null);
+  const rewatchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [rewatchIntroAt, setRewatchIntroAt] = useState<number | null>(null);
+  useEffect(() => {
+    if (!autoSkipIntro || !inIntro || isEmbed || !sk?.intro) return;
+    // Keyed on the episode: after "Watch intro", switching server must not skip it again.
+    const id = `${title}|${season ?? ""}:${episode ?? ""}|${sk.intro[0]}`;
+    if (autoSkippedRef.current === id) return;
+    autoSkippedRef.current = id;
+    const introStart = sk.intro[0];
+    skipActiveRef.current();
+    setRewatchIntroAt(introStart);
+    if (rewatchTimerRef.current) clearTimeout(rewatchTimerRef.current);
+    rewatchTimerRef.current = setTimeout(() => setRewatchIntroAt(null), 8000);
+  }, [autoSkipIntro, inIntro, isEmbed, sk?.intro, cur?.url]);
+  useEffect(() => () => {
+    if (rewatchTimerRef.current) clearTimeout(rewatchTimerRef.current);
+  }, []);
   const isPrimAss = Boolean(primTrack && (primTrack.format === "ass" || primTrack.format === "ssa") && primTrack.raw);
   // Subtitles toggled off with C: keep handing the overlay the ASS track it was rendering (marked
   // disabled), so it hides the renderer instead of destroying and later reloading its WASM worker.
@@ -1264,6 +1368,12 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   const overlayAss = isPrimAss ? primTrack : parkedAss;
   const enhMode = ENHANCE_MODES.find((m) => m.id === enhance) ?? ENHANCE_MODES[0];
   const openSheet = (s: Sheet) => setSheet((x) => (x === s ? null : s));
+  /** Control-bar buttons: the quick menu first; with the side panel open they switch its tab. */
+  const openQuick = (k: QuickKind, e: { currentTarget: HTMLElement }) => {
+    if (sheet) return openSheet(k);
+    quickBtn.current = e.currentTarget;
+    setQuick((x) => (x === k ? null : k));
+  };
 
   const preparing = preparingLocal || preparingTorrent;
   const spinner = showsSpinner({ waiting, failed: !!fatal || offline, isEmbed, hasStarted, playing, preparing });
@@ -1406,6 +1516,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
                 clearIntentionalPause();
                 setPlaying(true);
                 setEnded(false);
+                setAskStill(0);
                 resumeAudioFx();
               }}
               onPause={() => {
@@ -1454,7 +1565,10 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
                 const off = mediaOffsetRef.current;
                 setDur(Number.isFinite(raw) && raw > 0 ? Math.max(off + raw, knownDurationRef.current) : knownDurationRef.current);
               }}
-              onSeeking={() => setEnded(false)}
+              onSeeking={() => {
+                setEnded(false);
+                setAskStill(0);
+              }}
               onEnded={() => {
                 const v = video.current;
                 if (v) {
@@ -1468,7 +1582,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
                   return;
                 }
                 // "Keep watching" means stay here: don't auto-advance behind the viewer's back.
-                if (!upNextDismissedRef.current) onEnded?.();
+                finishEpisodeRef.current();
               }}
               onError={(e) => {
                 onVideoError(e.currentTarget);
@@ -1568,6 +1682,8 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
       <div className="ptop-hover-zone" aria-hidden />
 
       <div className="chrome">
+        {/* Over the picture but under both bars: the click that closes a quick menu doesn't also pause. */}
+        {quick && <div className="pq-scrim" onClick={(e) => { e.stopPropagation(); closeQuick(); }} onDoubleClick={(e) => e.stopPropagation()} />}
         <header className="ptop">
           <button className="pbtn round" onClick={leave} aria-label="Back" title="Back (Esc)"><Icon name="back" size={20} /></button>
           {onInfo ? (
@@ -1642,6 +1758,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
               hoverStore={hoverStore}
               intro={sk?.intro}
               outro={sk?.outro}
+              ticks={ticks}
               scrubRef={scrubRef}
               partAt={partAt}
               onPointerDown={onScrubDown}
@@ -1651,6 +1768,35 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
               onPointerLeave={onScrubLeave}
               onSeekTo={seekTo}
             />
+            {quick && (
+              <QuickMenu
+                key={quick}
+                kind={quick}
+                onClose={closeQuick}
+                onMore={() => setSheet(quick)}
+                subTracks={subTracks}
+                selectedSub={selectedSub}
+                onSub={chooseSub}
+                offset={offset}
+                timingUnsupported={timingShiftUnsupported}
+                onNudge={nudge}
+                onResetOffset={resetOffset}
+                audio={audio}
+                onAudio={onAudio ? changeAudio : undefined}
+                audioTracks={audioTracks}
+                selectedAudioTrack={selectedAudioTrack}
+                onAudioTrack={chooseAudioTrack}
+                audioFx={audioFx}
+                onAudioFx={toggleAudioFx}
+                enhance={enhance}
+                onEnhance={pickEnhance}
+                speed={speed}
+                onSpeed={setSpeed}
+                levels={levels}
+                level={level}
+                onLevel={chooseLevel}
+              />
+            )}
             <div className="prow">
               <div className="pc">
                 <button className={`pbtn play-toggle ${playing ? "" : "is-play"}`} onClick={toggle} aria-label={playing ? "Pause" : "Play"}><Icon name={playing ? "pause" : "play"} size={20} /></button>
@@ -1676,8 +1822,10 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
               <div className="pc">
                 {audio && onAudio && <AudioToggle compact value={audio} onChange={changeAudio} />}
                 <button
-                  className={`pbtn icon sub-pill-btn ${primTrack || secTrack ? "lit" : ""} ${sheet === "subtitles" ? "on" : ""}`}
-                  onClick={() => openSheet("subtitles")}
+                  className={`pbtn icon sub-pill-btn ${primTrack || secTrack ? "lit" : ""} ${sheet === "subtitles" || quick === "subtitles" ? "on" : ""}`}
+                  onClick={(e) => openQuick("subtitles", e)}
+                  aria-haspopup="dialog"
+                  aria-expanded={quick === "subtitles"}
                   title="Subtitles (C toggles · Shift+C cycles)"
                   aria-label="Subtitles"
                 >
@@ -1685,8 +1833,20 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
                   {subPillText && <span className={`sub-pill-badge ${secTrack ? "dual" : ""}`}>{subPillText}</span>}
                 </button>
                 <button
-                  className={`pbtn chipbtn ${sheet === "picture" ? "on" : ""}`}
-                  onClick={() => openSheet("picture")}
+                  className={`pbtn icon ${sheet === "audio" || quick === "audio" ? "on" : ""}`}
+                  onClick={(e) => openQuick("audio", e)}
+                  aria-haspopup="dialog"
+                  aria-expanded={quick === "audio"}
+                  aria-label="Audio"
+                  title="Audio & sound"
+                >
+                  <Icon name="sliders" size={19} />
+                </button>
+                <button
+                  className={`pbtn chipbtn ${sheet === "picture" || quick === "picture" ? "on" : ""}`}
+                  onClick={(e) => openQuick("picture", e)}
+                  aria-haspopup="dialog"
+                  aria-expanded={quick === "picture"}
                   title={enhancing === "error" && enhError ? `Native fallback: ${enhError}` : "Picture & playback"}
                 >
                   {shownQ != null && shownQ >= 2160 && <span className="q">4K</span>}
@@ -1705,6 +1865,19 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
         )}
       </div>
 
+      {!isEmbed && rewatchIntroAt != null && !inIntro && !inOutro && (
+        <button
+          className="skip-btn"
+          onClick={(e) => {
+            e.stopPropagation();
+            seekTo(rewatchIntroAt);
+            setRewatchIntroAt(null);
+          }}
+        >
+          <Icon name="rew" size={16} /> Watch intro
+        </button>
+      )}
+
       {!isEmbed && (inIntro || inOutro) && (
         <button
           className="skip-btn"
@@ -1718,12 +1891,52 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
         </button>
       )}
 
-      {showUpNext && (
+      {askStill > 0 && (
+        <StillWatchingCard
+          title={title}
+          count={askStill}
+          still={media?.backdrop}
+          onContinue={() => {
+            noteUserInput();
+            setAskStill(0);
+            goNext();
+          }}
+          onStop={() => {
+            setAskStill(0);
+            leave();
+          }}
+        />
+      )}
+
+      {showFinale && (
+        <FinaleCard
+          title={title}
+          season={season}
+          still={media?.backdrop}
+          film={episode == null}
+          next={nextTitle}
+          onOpenNext={
+            onOpenTitle &&
+            ((m) => {
+              saveNowRef.current();
+              onOpenTitle(m);
+            })
+          }
+          onBackToShow={() => {
+            saveNowRef.current();
+            if (onInfo) goInfo();
+            else leave();
+          }}
+          onDismiss={() => setUpNextDismissed(true)}
+        />
+      )}
+
+      {showUpNext && askStill === 0 && (
         <UpNext
           label={episodes?.nextLabel ?? nextLabel ?? "Next episode"}
           still={media?.backdrop}
           seconds={ended || !Number.isFinite(remaining) ? 0 : Math.ceil(remaining)}
-          auto={!!autoNext && sleepTimer?.kind !== "episode"}
+          auto={!!autoNext && sleepTimer?.kind !== "episode" && !autoplayHeld()}
           onPlay={goNext}
           onDismiss={() => setUpNextDismissed(true)}
         />

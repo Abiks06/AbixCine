@@ -1,11 +1,12 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { leaveGuest, signOut, useAuth } from "../lib/account";
 import { useDownloadBadgeState } from "../lib/downloads";
 import { useOnlineStatus } from "../lib/online";
 import { updateSettings, useSettings, type Settings } from "../lib/settings";
+import { useSnapLayouts } from "../lib/snapLayouts";
 import { useSafeGraphicsMode } from "../lib/startup";
 import { THEMES, resolveTheme } from "../lib/themes";
 import { availableSources } from "../sources/embeds";
@@ -21,12 +22,11 @@ export const folderLabel = (p: string) => {
 };
 
 const NAV = [
-  { to: "/", code: "01", label: "Home", full: "Programme", icon: "home" },
+  { to: "/", code: "01", label: "Home", full: "Home", icon: "home" },
   { to: "/movies", code: "02", label: "Films", full: "Films", icon: "film" },
   { to: "/series", code: "03", label: "Series", full: "Series", icon: "tv" },
   { to: "/anime", code: "04", label: "Anime", full: "Anime", icon: "spark" },
-  { to: "/library", code: "05", label: "Vault", full: "Vault", icon: "drive" },
-  { to: "/list", code: "06", label: "List", full: "My List", icon: "bookmark" },
+  { to: "/library", code: "05", label: "Library", full: "Library: My List, History, downloads and files on this PC", icon: "bookmark" },
 ] as const;
 
 const SERVER_COUNT_KEY = "abx.serverCount.v1";
@@ -97,6 +97,8 @@ const showWindowButtons = () => isTauri() || (import.meta.env.DEV && location.se
 export function WindowButtons() {
   const w = useMemo(appWindow, []);
   const [maximized, setMaximized] = useState(false);
+  const maxRef = useRef<HTMLButtonElement>(null);
+  const snap = useSnapLayouts(maxRef);
 
   useEffect(() => {
     if (!w) return;
@@ -137,6 +139,8 @@ export function WindowButtons() {
     <div className="win">
       <button aria-label="Minimize" onClick={() => w?.minimize()}><Icon name="min" size={14} /></button>
       <button
+        ref={maxRef}
+        className={snap}
         aria-label={maximized ? "Restore" : "Maximize"}
         title={maximized ? "Restore" : "Maximize"}
         aria-pressed={maximized}
@@ -150,11 +154,63 @@ export function WindowButtons() {
 }
 
 /**
- * Desktop Projection Shell:
- *   1. Left Architectural Index Rail (68px): aperture mark, numbered section switches (01–06),
- *      server status telemetry, settings, and account console.
- *   2. Top 40px Hairline Utility & Drag Bar: edition stamp, live evening clock, server readiness,
- *      instant Command Indexer trigger, and native Tauri window controls.
+ * The section switcher: a floating glass pill in the middle of the top bar (Apple TV style).
+ * Labels stay visible (recognition over recall); the highlight slides between tabs on the
+ * compositor (transform + width via scaleX would distort the radius, so width transitions too).
+ */
+function TabBar({ vaultCount, vaultWarn, vaultLabel }: { vaultCount: number; vaultWarn: boolean; vaultLabel: string }) {
+  const { pathname } = useLocation();
+  const ref = useRef<HTMLElement>(null);
+  const [ind, setInd] = useState<{ x: number; w: number } | null>(null);
+  // The highlight only slides once it has been placed: on launch it appears where it belongs.
+  const [live, setLive] = useState(false);
+  useEffect(() => {
+    if (!ind || live) return;
+    let b = 0;
+    const a = requestAnimationFrame(() => (b = requestAnimationFrame(() => setLive(true))));
+    return () => {
+      cancelAnimationFrame(a);
+      cancelAnimationFrame(b);
+    };
+  }, [ind, live]);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const place = () => {
+      const on = el.querySelector<HTMLElement>(".navtab.active");
+      setInd(on ? { x: on.offsetLeft, w: on.offsetWidth } : null);
+    };
+    place();
+    const ro = new ResizeObserver(place);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [pathname, vaultCount]);
+  return (
+    <nav className="navtabs" aria-label="Sections" ref={ref}>
+      <span
+        className={`navtab-ind ${ind ? "" : "none"} ${live ? "live" : ""}`}
+        aria-hidden
+        style={ind ? { transform: `translateX(${ind.x}px)`, width: ind.w } : undefined}
+      />
+      {NAV.map((n) => (
+        <NavLink key={n.to} to={n.to} end={n.to === "/"} className="navtab" aria-label={n.full} title={n.full} viewTransition>
+          <Icon name={n.icon} size={15} />
+          <span className="navtab-lbl">{n.label}</span>
+          {n.to === "/library" && vaultCount > 0 && (
+            <span className={`navtab-badge ${vaultWarn ? "warn" : ""}`} aria-label={vaultLabel} title={vaultLabel}>
+              {vaultCount > 99 ? "99+" : vaultCount}
+            </span>
+          )}
+        </NavLink>
+      ))}
+    </nav>
+  );
+}
+
+/**
+ * Lumen shell: one floating glass bar across the top. Brand and status on the left, the section
+ * tab bar in the middle, search, downloads, theme, settings, account and the window buttons on
+ * the right. Content scrolls underneath; the bar turns to glass once the page has scrolled.
  */
 export function TitleBar({ onOpenPalette }: { onOpenPalette: () => void }) {
   const nav = useNavigate();
@@ -198,121 +254,41 @@ export function TitleBar({ onOpenPalette }: { onOpenPalette: () => void }) {
   const ready = isOnline ? online + own > 0 : own > 0;
   const status = !isOnline
     ? own > 0
-      ? "OFFLINE · LOCAL VAULT"
-      : "OFFLINE"
+      ? "Offline · local Vault"
+      : "Offline"
     : ready
-      ? [online ? `${online} SERVER${online > 1 ? "S" : ""}` : null, own ? `${own} LOCAL` : null].filter(Boolean).join(" · ")
-      : "SERVERS OFF";
+      ? [online ? `${online} server${online > 1 ? "s" : ""}` : null, own ? `${own} local` : null].filter(Boolean).join(" · ")
+      : "Servers off";
   const go = (to: string) => {
     setActivePop(null);
     nav(to, { viewTransition: true });
   };
 
+  const vaultCount = activeDownloads > 0 ? activeDownloads : awaitingDownloads;
+  const vaultBadgeLabel =
+    activeDownloads > 0
+      ? `${activeDownloads} active download${activeDownloads === 1 ? "" : "s"}`
+      : `${awaitingDownloads} download${awaitingDownloads === 1 ? "" : "s"} awaiting quality choice`;
   return (
     <>
-      <aside className={`rail ${menu ? "menu-open" : ""}`} aria-label="Primary navigation">
-        <Link to="/" className="rail-brand" viewTransition aria-label="AbixCine home" title="AbixCine">
-          <LogoMark size={28} />
-        </Link>
-
-        <nav className="rail-nav" aria-label="Sections">
-          {NAV.map((n) => (
-            <NavLink
-              key={n.to}
-              to={n.to}
-              end={n.to === "/"}
-              className="rail-link"
-              aria-label={n.full}
-              title={`${n.code} · ${n.full}`}
-              viewTransition
-            >
-              <Icon name={n.icon} size={17} />
-              <span className="rail-lbl">{n.label}</span>
-              {n.to === "/library" && (activeDownloads > 0 || awaitingDownloads > 0) && (
-                <span
-                  className={`rail-badge ${activeDownloads === 0 && awaitingDownloads > 0 ? "warn" : ""}`}
-                  aria-label={
-                    activeDownloads > 0
-                      ? `${activeDownloads} active download${activeDownloads === 1 ? "" : "s"}`
-                      : `${awaitingDownloads} download${awaitingDownloads === 1 ? "" : "s"} awaiting quality choice`
-                  }
-                  title={
-                    activeDownloads > 0
-                      ? `${activeDownloads} active download${activeDownloads === 1 ? "" : "s"}`
-                      : `${awaitingDownloads} download${awaitingDownloads === 1 ? "" : "s"} awaiting quality choice`
-                  }
-                >
-                  {(() => {
-                    const count = activeDownloads > 0 ? activeDownloads : awaitingDownloads;
-                    return count > 99 ? "99+" : count;
-                  })()}
-                </span>
-              )}
-            </NavLink>
-          ))}
-        </nav>
-
-        <div className="rail-foot">
-          <NavLink to="/settings" className="rail-icon" aria-label="Settings" title="Settings" viewTransition>
-            <Icon name="gear" size={17} />
-          </NavLink>
-          {user ? (
-            <div className="menu-wrap">
-              <button
-                className="avatar-btn"
-                onClick={() => {
-                  setMenu((m) => !m);
-                  setThemesOpen(false);
-                }}
-                aria-label="Account"
-                aria-haspopup="menu"
-                aria-expanded={menu}
-              >
-                <Avatar user={user} size={30} />
-              </button>
-              {menu && (
-                <>
-                  <div className="menu-scrim" onClick={() => setMenu(false)} />
-                  <div className="menu" role="menu">
-                    <div className="menu-head">
-                      <Avatar user={user} size={38} />
-                      <div>
-                        <strong>{user.name}</strong>
-                        <span>{user.email}</span>
-                      </div>
-                    </div>
-                    <button role="menuitem" onClick={() => go("/list")}><Icon name="bookmark" size={16} /> My List</button>
-                    <button role="menuitem" onClick={() => go("/settings")}><Icon name="gear" size={16} /> Settings</button>
-                    <button role="menuitem" onClick={() => { setMenu(false); void signOut(); }}><Icon name="logout" size={16} /> Sign out</button>
-                  </div>
-                </>
-              )}
-            </div>
-          ) : (
-            <button className="rail-signin" onClick={leaveGuest} title="Sign in" aria-label="Sign in">
-              <Icon name="user" size={16} />
-            </button>
-          )}
-        </div>
-      </aside>
-
       <header
-        className="topbar"
+        className={`topbar ${menu ? "menu-open" : ""}`}
         data-tauri-drag-region
         onDoubleClick={(e) => (e.target as HTMLElement).hasAttribute("data-tauri-drag-region") && w?.toggleMaximize()}
       >
         <div className="topbar-left" data-tauri-drag-region>
-          <Link to="/" viewTransition aria-label="AbixCine">
+          <Link to="/" className="topbar-brand" viewTransition aria-label="AbixCine home" title="AbixCine">
+            <LogoMark size={24} />
             <Wordmark />
           </Link>
           {!isOnline && (
             <Link
-              to="/library"
+              to="/library?tab=offline"
               className="topbar-offline"
               title="No internet connection — local files and Downloads Vault still play"
               viewTransition
             >
-              <i aria-hidden /> OFFLINE
+              <i aria-hidden /> <span className="tb-lbl">Offline</span>
             </Link>
           )}
           {safeGpu.active && (
@@ -327,17 +303,22 @@ export function TitleBar({ onOpenPalette }: { onOpenPalette: () => void }) {
                   : "GPU compositing is off (safe graphics mode). Click to use GPU again from the next launch."
               }
             >
-              <i aria-hidden /> {safeGpu.resetQueued ? "GPU ON NEXT LAUNCH" : "SAFE GRAPHICS · USE GPU"}
+              <i aria-hidden /> <span className="tb-lbl">{safeGpu.resetQueued ? "GPU on next launch" : "Safe graphics · use GPU"}</span>
             </button>
           )}
           {isOnline && !ready && (
             <Link to="/settings#sources" className="topbar-status off" viewTransition title="Every server is switched off">
               <i className="dot" />
-              <span>{status}</span>
+              <span className="tb-lbl">{status}</span>
             </Link>
           )}
         </div>
 
+        <TabBar
+          vaultCount={vaultCount}
+          vaultWarn={activeDownloads === 0 && awaitingDownloads > 0}
+          vaultLabel={vaultBadgeLabel}
+        />
         <div className="topbar-right" data-tauri-drag-region>
           <DownloadsPopover
             open={downloadsOpen}
@@ -364,7 +345,7 @@ export function TitleBar({ onOpenPalette }: { onOpenPalette: () => void }) {
                 <div className="menu-scrim" onClick={() => setThemesOpen(false)} />
                 <div className="theme-popover" role="dialog" aria-label="Color theme studio">
                   <div className="tp-pop-head">
-                    <span>ARCHIVE THEME</span>
+                    <span>Theme</span>
                     <button type="button" className="link-btn" onClick={() => go("/settings#appearance")}>
                       All options
                     </button>
@@ -411,6 +392,46 @@ export function TitleBar({ onOpenPalette }: { onOpenPalette: () => void }) {
               <Icon name="search" size={14} />
               <span>Search or jump…</span>
               <span className="keys"><kbd>Ctrl</kbd><kbd>K</kbd></span>
+            </button>
+          )}
+          <NavLink to="/settings" className="topbar-icon" aria-label="Settings" title="Settings" viewTransition>
+            <Icon name="gear" size={16} />
+          </NavLink>
+          {user ? (
+            <div className="menu-wrap">
+              <button
+                className="avatar-btn"
+                onClick={() => {
+                  setMenu((m) => !m);
+                  setThemesOpen(false);
+                }}
+                aria-label="Account"
+                aria-haspopup="menu"
+                aria-expanded={menu}
+              >
+                <Avatar user={user} size={28} />
+              </button>
+              {menu && (
+                <>
+                  <div className="menu-scrim" onClick={() => setMenu(false)} />
+                  <div className="menu" role="menu">
+                    <div className="menu-head">
+                      <Avatar user={user} size={38} />
+                      <div>
+                        <strong>{user.name}</strong>
+                        <span>{user.email}</span>
+                      </div>
+                    </div>
+                    <button role="menuitem" onClick={() => go("/library?tab=list")}><Icon name="bookmark" size={16} /> My List</button>
+                    <button role="menuitem" onClick={() => go("/settings")}><Icon name="gear" size={16} /> Settings</button>
+                    <button role="menuitem" onClick={() => { setMenu(false); void signOut(); }}><Icon name="logout" size={16} /> Sign out</button>
+                  </div>
+                </>
+              )}
+            </div>
+          ) : (
+            <button className="topbar-icon topbar-signin" onClick={leaveGuest} title="Sign in" aria-label="Sign in">
+              <Icon name="user" size={16} />
             </button>
           )}
           {showWin ? <WindowButtons /> : <span style={{ width: 14 }} />}

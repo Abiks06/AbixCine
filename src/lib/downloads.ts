@@ -258,6 +258,23 @@ function applySnapshot(snap: DownloadSnapshot) {
   if (itemsChanged) notifyDownloadsChanged();
 }
 
+/** Store access outside React (the taskbar progress mirror). */
+export function subscribeDownloads(cb: () => void): () => void {
+  listeners.add(cb);
+  return () => {
+    listeners.delete(cb);
+  };
+}
+
+/** Downloaded files right now (for engines outside React). */
+export function getDownloadedEntries(): DownloadedEntry[] {
+  return state.items;
+}
+
+export function getDownloadJobs(): DownloadJob[] {
+  return state.jobs;
+}
+
 export function useDownloads(): DownloadsStoreState {
   return useSyncExternalStore(
     (cb) => {
@@ -650,6 +667,12 @@ export function downloadsReady(timeoutMs = 4000): Promise<void> {
       t = setTimeout(r, timeoutMs);
     }),
   ]).finally(() => clearTimeout(t));
+}
+
+/** The saved downloads folder is registered with the backend and its files and jobs are loaded. */
+export function downloadsInitialized(): boolean {
+  const saved = getSettings().downloadsPath;
+  return Boolean(saved && initializedRoot && normalizePathKey(saved) === normalizePathKey(initializedRoot));
 }
 
 export function initDownloads(): Promise<void> {
@@ -1170,6 +1193,21 @@ export async function fetchMissingDownloadSubtitles(entry: DownloadedEntry): Pro
   }
 }
 
+/** A download that was just started (or restarted: `isNew` is false when it took over an existing job). */
+export interface DownloadStarted {
+  id: string;
+  isNew: boolean;
+  /** The Smart Offline rule that asked for it; missing when the viewer did. */
+  owner?: string;
+}
+const startedListeners = new Set<(e: DownloadStarted) => void>();
+export function onDownloadStarted(cb: (e: DownloadStarted) => void): () => void {
+  startedListeners.add(cb);
+  return () => {
+    startedListeners.delete(cb);
+  };
+}
+
 export async function startDownload(
   req: PlaybackRequest,
   candidate: StreamCandidate,
@@ -1182,6 +1220,7 @@ export async function startDownload(
     preferredFormat?: DownloadFormat;
     qualityPolicy?: DownloadQualityPolicy;
     replaceExisting?: boolean;
+    owner?: string;
   },
 ): Promise<DownloadJob | null> {
   if (!isTauri()) {
@@ -1251,11 +1290,15 @@ export async function startDownload(
   };
 
   try {
+    const before = new Set(state.jobs.map((j) => j.id));
     const job = await invoke<DownloadJob>("download_start", { req: payload });
     autoRecoveryAttempted.delete(job.id);
+    // The engine announces new jobs too, sometimes before this returns: go by what was here before.
+    const isNew = !before.has(job.id);
     const exists = state.jobs.some((j) => j.id === job.id);
     state = { ...state, jobs: exists ? state.jobs.map((j) => (j.id === job.id ? job : j)) : [job, ...state.jobs] };
     emit();
+    startedListeners.forEach((l) => l({ id: job.id, isNew, owner: opts?.owner }));
     if (!opts?.silent) {
       const qLabel = targetQuality >= 2160 ? "4K" : `${targetQuality}p`;
       const backupNote = fallbacks.length > 0 ? ` · ${fallbacks.length} backup${fallbacks.length === 1 ? "" : "s"}` : "";
@@ -1478,7 +1521,7 @@ export async function pauseDownload(id: string): Promise<void> {
   }
 }
 
-export async function resumeDownload(id: string): Promise<void> {
+export async function resumeDownload(id: string, opts?: { silent?: boolean }): Promise<void> {
   if (!isTauri()) return;
   try {
     const job = await invoke<DownloadJob | null>("download_resume", { id });
@@ -1487,7 +1530,7 @@ export async function resumeDownload(id: string): Promise<void> {
       emit();
     }
   } catch (e: unknown) {
-    toast(`Couldn't resume download: ${e instanceof Error ? e.message : String(e)}`, { icon: "info" });
+    if (!opts?.silent) toast(`Couldn't resume download: ${e instanceof Error ? e.message : String(e)}`, { icon: "info" });
   }
 }
 
@@ -1582,14 +1625,17 @@ export async function resolveQualityMismatch(
   }
 }
 
-export async function removeDownloadedItem(id: string, deleteFile = true): Promise<void> {
-  if (!isTauri()) return;
+/** False when it couldn't be removed (the file is open somewhere, say): the entry stays. */
+export async function removeDownloadedItem(id: string, deleteFile = true, opts?: { silent?: boolean }): Promise<boolean> {
+  if (!isTauri()) return false;
   try {
     const snap = await invoke<DownloadSnapshot>("download_remove", { id, deleteFile });
     applySnapshot(snap);
     notifyDownloadsChanged();
+    return true;
   } catch (e: unknown) {
-    toast(`Couldn't remove download: ${e instanceof Error ? e.message : String(e)}`, { icon: "info" });
+    if (!opts?.silent) toast(`Couldn't remove download: ${e instanceof Error ? e.message : String(e)}`, { icon: "info" });
+    return false;
   }
 }
 
@@ -1651,7 +1697,7 @@ export function hasDownloadedMatchForWatch(
   return items.some((e) => {
     if (!detailMatchesKey(e, key) && !detailMatchesKey(e, canonicalKey)) return false;
     if (!e.isFilm && episode != null) {
-      if (season != null && e.season != null && e.season !== season) return false;
+      if (season != null && (e.season != null ? e.season !== season : season === 0)) return false; // seasonless is never a Special
       if (e.episode != null && e.episode !== episode) return false;
     }
     if (audio && e.audio && e.audio !== "dual" && e.audio !== audio) return false;
@@ -1800,7 +1846,7 @@ export function naturalCompare(a: string, b: string): number {
   return NATURAL_COLLATOR.compare(a, b);
 }
 
-export type DownloadVaultSort = "recent" | "title" | "year" | "size" | "quality";
+export type DownloadVaultSort = "watching" | "recent" | "title" | "year" | "size" | "quality";
 
 export interface DownloadedTitleGroup {
   canonicalKey: string;
@@ -1881,6 +1927,7 @@ export function sortDownloadedGroups(
         (a, b) => (b.bestQuality ?? 0) - (a.bestQuality ?? 0) || b.latestAt - a.latestAt || naturalCompare(a.media.title, b.media.title),
       );
     case "recent":
+    case "watching": // needs watch progress: see sortForBinge in vaultOrder.ts
     default:
       return copy.sort((a, b) => b.latestAt - a.latestAt || naturalCompare(a.media.title, b.media.title));
   }
@@ -1917,7 +1964,7 @@ export function findDownloadedEpisode(
   return items.find((e) => {
     if (e.isFilm) return false;
     if (e.canonicalKey !== canonicalKey && e.mediaKey !== canonicalKey) return false;
-    if (season != null && e.season != null && e.season !== season) return false;
+    if (season != null && (e.season != null ? e.season !== season : season === 0)) return false; // seasonless is never a Special
     if (e.episode !== episode) return false;
     if (audio && e.audio && e.audio !== "dual" && e.audio !== audio) return false;
     return true;

@@ -20,6 +20,7 @@ import {
   type DownloadedEntry,
 } from "../lib/downloads";
 import { fmtSize } from "../lib/library";
+import { usePopoverAlign } from "../lib/popoverAlign";
 import type { Audio, DownloadFormat, DownloadQualityPolicy } from "../lib/settings";
 import type { Episode, MediaDetail } from "../lib/types";
 import { openQualityReviewModal } from "./DownloadQualityModal";
@@ -52,6 +53,7 @@ export function DownloadPrefsPill({
   const dlPrefs = useDownloadPrefs();
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const side = usePopoverAlign(open, wrapRef, align);
 
   useEffect(() => {
     if (!open) return;
@@ -95,7 +97,7 @@ export function DownloadPrefsPill({
       </button>
 
       {open && (
-        <div className={`dl-prefs-pop align-${align}`} role="dialog" aria-label="Download quality and format">
+        <div className={`dl-prefs-pop align-${side}`} role="dialog" aria-label="Download quality and format">
           <div className="dl-prefs-sec">
             <span className="dl-prefs-lbl">Target quality</span>
             <div className="dl-prefs-chips" role="group" aria-label="Target quality">

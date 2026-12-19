@@ -1,3 +1,4 @@
+import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { encodeKey, isUnreleasedMedia } from "../lib/catalog";
 import { registerMedia } from "../lib/dossier";
@@ -5,6 +6,8 @@ import { previewLight } from "../lib/light";
 import { playHref } from "../lib/play";
 import { burst } from "../lib/burst";
 import type { RecommendMode, RecommendedPick } from "../lib/recommend";
+import { fitPicks, fitWindows, useRuntimes } from "../lib/runtimeFit";
+import type { Media } from "../lib/types";
 import { useSlidingIndicator } from "../lib/useSlidingIndicator";
 import { toggleList, useSaved } from "../lib/watchlist";
 import { Art } from "./Art";
@@ -19,9 +22,9 @@ import { SectionHead } from "./SectionHead";
 const reasonText = (reason: string) => reason.replace(/\s*·\s*★\s*[\d.]+/g, "").trim();
 
 /**
- * Personalized Next-Watch Curator Deck:
- * Combines explanation-backed recommendations (Unwatched My List queue, Seeded "Because you watched",
- * Genre/Lane calibration, Acclaimed, and Surprise discoveries) into an interactive 1+4 spotlight layout.
+ * "Picked for tonight" (3.0): explanation-backed recommendations (My List queue, "because you
+ * watched", taste, acclaimed, surprise) in a 1+4 spotlight, with a runtime filter that replaced
+ * the separate "Fits tonight" timetable. Filtering by length also draws on the wider `pool`.
  */
 export function NextWatchDeck({
   picks,
@@ -38,6 +41,8 @@ export function NextWatchDeck({
   hasBecause,
   onShuffle,
   onDismiss,
+  pool = [],
+  poolLoading,
 }: {
   picks: RecommendedPick[];
   topGenres: string[];
@@ -53,14 +58,41 @@ export function NextWatchDeck({
   hasBecause: boolean;
   onShuffle: () => void;
   onDismiss: (media: RecommendedPick["media"]) => void;
+  /** Extra titles to fill the deck when a length filter leaves few picks. */
+  pool?: Media[];
+  poolLoading?: boolean;
 }) {
   const nav = useNavigate();
   const modeInd = useSlidingIndicator();
-  const lead = picks[0];
-  const rest = picks.slice(1, 5);
+  const fitInd = useSlidingIndicator();
+  const [now, setNow] = useState(() => new Date());
+  const [fitId, setFitId] = useState("any");
+  const windows = useMemo(() => fitWindows(now), [now.getHours() * 60 + now.getMinutes()]); // eslint-disable-line react-hooks/exhaustive-deps
+  const win = windows.find((w) => w.id === fitId) ?? windows[0];
+  const filtering = win.id !== "any";
+  // A window that ran out ("Before 00:00" under 45 minutes from midnight) falls back to Any
+  // length: keep the choice in step, so the pill and the filter agree when time moves on.
+  useEffect(() => {
+    if (fitId !== win.id) setFitId(win.id);
+  }, [fitId, win.id]);
+  useEffect(() => {
+    if (!filtering) return;
+    setNow(new Date());
+    const t = setInterval(() => setNow(new Date()), 60_000);
+    return () => clearInterval(t);
+  }, [filtering]);
+  const candidates = useMemo(() => {
+    const seen = new Set<string>();
+    return [...picks.map((p) => p.media), ...pool].filter((m) => !seen.has(m.key) && !!seen.add(m.key));
+  }, [picks, pool]);
+  const { runtimes, pending } = useRuntimes(candidates, filtering);
+  const shown = useMemo(() => fitPicks(picks, pool, runtimes, win.max, now), [picks, pool, runtimes, win.max, now]);
+  const lead = shown[0];
+  const rest = shown.slice(1, 5);
   const leadSaved = useSaved(lead?.media.key ?? "");
+  const fitLoading = filtering && !shown.length && (pending || !!poolLoading);
 
-  if (!loading && !picks.length) return null;
+  if (!loading && !picks.length && !filtering) return null;
 
   const modes: { id: RecommendMode; label: string }[] = [
     { id: "for-you", label: "For you" },
@@ -87,8 +119,8 @@ export function NextWatchDeck({
     <section className="shelf next-watch" aria-label="Next watch recommendations">
       <SectionHead
         eyebrow={eyebrow}
-        title="Next"
-        accentWord="up for you"
+        title="Picked"
+        accentWord="for tonight"
         right={
           <div className="nw-ctrls">
             {mode === "because" && seeds && seeds.length > 1 && onSelectSeed && (
@@ -132,7 +164,15 @@ export function NextWatchDeck({
         }
       />
 
-      {loading && !picks.length ? (
+      <div className="seg-pills nw-fit" role="radiogroup" aria-label="Length" ref={fitInd}>
+        {windows.map((w) => (
+          <button key={w.id} type="button" role="radio" aria-checked={w.id === win.id} className={w.id === win.id ? "on" : ""} onClick={() => setFitId(w.id)}>
+            {w.label}
+          </button>
+        ))}
+      </div>
+
+      {(loading && !picks.length) || fitLoading ? (
         <div className="nw-layout">
           <div className="nw-spotlight skeleton" />
           <div className="nw-grid">
@@ -156,7 +196,7 @@ export function NextWatchDeck({
             >
               <Art media={leadMedia} variant="backdrop" hd eager />
               <span className="gate-brackets" aria-hidden><i /></span>
-              {lead.showMatchPct && <span className="nw-match">{lead.matchPct}% MATCH</span>}
+              {lead.showMatchPct && <span className="nw-match">{lead.matchPct}% match</span>}
             </Link>
 
             <div className="nw-spot-body">
@@ -234,6 +274,8 @@ export function NextWatchDeck({
             ))}
           </div>
         </div>
+      ) : filtering ? (
+        <div className="track-empty">Nothing that short right now. Try a longer length.</div>
       ) : null}
     </section>
   );

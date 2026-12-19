@@ -183,8 +183,8 @@ function DrawerBody({ media, closing }: { media: Media; closing: boolean }) {
         <aside ref={drawerRef} className="qd-drawer" role="dialog" aria-modal="true" aria-label={`${d.title} quick view`} tabIndex={-1}>
           <div className="qd-head">
             <div className="qd-pass-id">
-              <b>QUICK VIEW</b>
-              {endsAt && <span>START NOW → ENDS {endsAt}</span>}
+              <b>Quick view</b>
+              {endsAt && <span>Start now → ends {endsAt}</span>}
             </div>
             <button ref={closeRef} type="button" className="icon-btn" onClick={closeDossier} aria-label="Close quick view">
               <Icon name="x" size={16} />

@@ -1,4 +1,5 @@
 import { invoke, convertFileSrc, isTauri } from "@tauri-apps/api/core";
+import { getDriveMatches, isMatchFor } from "../lib/driveMatch";
 import { normTitle } from "../lib/format";
 import type { PlaybackRequest } from "../lib/types";
 import { isFilm } from "../lib/types";
@@ -32,6 +33,8 @@ interface IndexCacheEntry {
 
 const indexCache = new Map<string, IndexCacheEntry>();
 const scanningCache = new Map<string, Promise<LibFile[]>>();
+/** In-flight scans that were forced (a Rescan): another forced ask joins rather than re-walking. */
+const forcedScans = new Set<Promise<LibFile[]>>();
 let lastScanErrors: ScanError[] = [];
 
 function normalizeScanKey(paths: string[]): string {
@@ -58,14 +61,15 @@ export async function scanLibrary(
   if (!isTauri() || !paths.length) return [];
   const registerRoots = opts?.registerRoots ?? true;
   const key = normalizeScanKey(paths);
+  const inflight = scanningCache.get(key);
+  // Every source and screen asking for the same roots shares one walk of the disk, and one
+  // already under way is fresher than the cache (a Rescan elsewhere on the screen started it).
+  if (inflight && (!force || forcedScans.has(inflight))) return inflight;
   const cached = indexCache.get(key);
   if (!force && cached && cached.at > 0) {
     lastScanErrors = cached.errors;
     return cached.files;
   }
-  const inflight = scanningCache.get(key);
-  // Every source and screen asking for the same roots shares one walk of the disk.
-  if (inflight && !force) return inflight;
   const p = invoke<{ files: LibFile[]; errors: ScanError[] }>("scan_library", { paths, registerRoots })
     .then((r) => {
       // A scan where every folder failed (drive unplugged) isn't cached: plugging it back in works at once.
@@ -81,9 +85,20 @@ export async function scanLibrary(
     })
     .finally(() => {
       if (scanningCache.get(key) === p) scanningCache.delete(key);
+      forcedScans.delete(p);
     });
   scanningCache.set(key, p);
+  if (force) forcedScans.add(p);
   return p;
+}
+
+/** `path` is `folder` itself or inside it (not merely a name that starts the same, "Media2"). */
+export function isInsideFolder(path: string, folder: string | null | undefined): boolean {
+  if (!folder) return false;
+  const norm = (s: string) => s.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+  const p = norm(path);
+  const f = norm(folder);
+  return !!f && (p === f || p.startsWith(f + "\\"));
 }
 
 /** The part of a path below whichever library folder holds it ("D:\Media\Show\01.mkv" → "Show\01.mkv"). */
@@ -130,6 +145,41 @@ export function parseEpisode(name: string, path = ""): EpisodeInfo {
     || (season != null ? base.trim().match(/^(\d{1,3})\b/) : null);
   if (m && notYear(m[1])) return { ...(season != null ? { season } : {}), episode: Number(m[1]) };
   return season != null ? { season } : {};
+}
+
+const TAG_RX = /\b(2160p|1080p|720p|576p|480p|4k|uhd|hdr10\+?|hdr|dv|dolby[ ._-]?vision|x26[45]|h\.?26[45]|hevc|avc|web[ ._-]?(dl|rip)?|blu[ ._-]?ray|bdrip|brrip|remux|dts(-?hd)?|truehd|atmos|aac|ac3|eac3|ddp?5\.1|5\.1|7\.1|dual[ ._-]?audio|multi|dub(bed)?|proper|repack|extended|10bit|s\d{1,2}e\d{1,4}|s\d{1,2}|e\d{1,4}|\d{1,2}x\d{2,3})\b.*$/i;
+
+/** "Neon.Ronin.S01E04.1080p.WEB.x265-GRP.mkv" → { title: "Neon Ronin" }, "Dust Prophet (2024).mkv" → { title, year } */
+export function parseName(file: string) {
+  let base = stripExt(file).replace(/\[[^\]]*\]/g, " ").replace(/_/g, " ");
+  let year: number | undefined;
+  // The release year is the LAST plausible year: "Blade Runner 2049 (2017)" is from 2017.
+  const ys = [...base.matchAll(/[ ._(\[-]((?:19|20)\d{2})(?=[ ._)\]-]|$)/g)].filter((m) => Number(m[1]) <= new Date().getFullYear() + 1);
+  const y = ys.at(-1);
+  if (y && y.index != null && y.index > 0) {
+    year = Number(y[1]);
+    base = base.slice(0, y.index);
+  }
+  base = base.replace(TAG_RX, "").replace(/ - \d{1,4}(v\d)?\b.*$/, "");
+  const title = base.replace(/[._]+/g, " ").replace(/\s*[-(]+\s*$/, "").replace(/\s+/g, " ").trim();
+  return { title, year };
+}
+
+/**
+ * Which title on disk a file belongs to, from its name: a film, or a show that its episodes share.
+ * Uses the folder's name when the file is just "01.mkv". Null when there is no name to go by.
+ */
+export function driveGroupOf(f: Pick<LibFile, "name" | "path">): { id: string; title: string; year?: number; isShow: boolean; season?: number } | null {
+  const ep = parseEpisode(f.name, f.path);
+  const isShow = ep.episode != null;
+  let { title, year } = parseName(f.name);
+  if (isShow && title.length < 2) {
+    // "Show/Season 1/01.mkv": walk up past "Season N" folders.
+    const folder = f.path.split(/[\\/]/).slice(0, -1).reverse().find((p) => !/^(season|s)\s*\d+$/i.test(p.trim()));
+    ({ title, year } = parseName(folder ?? f.name));
+  }
+  if (title.length < 2) return null;
+  return { id: normTitle(title) + (isShow ? ":show" : `:${year ?? ""}`), title, year, isShow, season: ep.season };
 }
 
 /** Title appears in the file/folder names as whole words ("Up" doesn't match "Upgrade" or "Backup"). */
@@ -281,6 +331,7 @@ export async function buildLocalStreamCandidate(
     signal?: AbortSignal;
     skipSubtitleProbe?: boolean;
     localWebReady?: boolean;
+    localVideoCodec?: string;
   },
 ): Promise<StreamCandidate> {
   const canProbe = isTauri();
@@ -305,6 +356,7 @@ export async function buildLocalStreamCandidate(
     via: "direct",
     ...(isHls ? {} : { localPath: file.path }),
     ...(opts.localWebReady ? { localWebReady: true } : {}),
+    ...(opts.localVideoCodec ? { localVideoCodec: opts.localVideoCodec } : {}),
     quality: opts.quality ?? qualityOf(file.name),
     ...(opts.audio ? { audio: opts.audio } : {}),
     ...(file.subs !== undefined || subtitles.length ? { subtitles } : {}),
@@ -321,18 +373,23 @@ export const localProvider: SourceProvider = {
     if (signal?.aborted) return [];
     const files = await scanLibrary(s.libraryPaths);
     if (signal?.aborted) return [];
+    const picks = getDriveMatches();
+    const anyChosen = Object.keys(picks).length > 0;
     const matched: { file: LibFile; audio?: "sub" | "dub" | "dual" }[] = [];
     const dubFallbacks: { file: LibFile }[] = [];
     for (const f of files) {
       // Match against the file name plus its parent folders, since many libraries are "Show/Season 1/01.mkv".
       // Only folders inside the library count: the library's own location ("D:\Home\…") is not a title.
       const hay = relativeToLibrary(f.path, s.libraryPaths).split(/[\\/]/).slice(-3).join(" ");
-      if (!titleMatches(hay, req)) continue;
+      const group = anyChosen ? driveGroupOf(f) : null;
+      const pick = group ? picks[group.id] : undefined;
+      // The viewer said what this file is: that decides, whatever its name looks like.
+      if (pick ? !isMatchFor(pick, req.media) : !titleMatches(hay, req)) continue;
       const ep = parseEpisode(f.name, f.path);
       // An anime film (kind "anime", format "MOVIE") is a film even if a stale link passed ?e=1.
       if (req.episode != null && !isFilm(req.media)) {
         if (!episodeMatches(ep, req)) continue;
-      } else {
+      } else if (!pick) {
         // A film request never plays an episode file, nor a same-named film from another year (Dune 1984 vs 2021).
         if (ep.episode != null) continue;
         const y = fileYear(hay);

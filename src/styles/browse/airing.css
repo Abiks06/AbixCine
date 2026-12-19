@@ -5,7 +5,6 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding-top: 22px;
   padding-bottom: 4px;
 }
 .hw-top {
@@ -28,9 +27,6 @@
   flex-wrap: wrap;
 }
 .hw-hello h2 {
-  font: 750 clamp(22px, 2.3vw, 30px)/1.05 var(--f-disp);
-  font-stretch: 82%;
-  letter-spacing: -0.02em;
   color: var(--fg);
 }
 .hw-pulse {
@@ -43,18 +39,11 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 28px;
-  padding: 0 11px;
   border-radius: 999px;
-  font: 600 11px/1 var(--f-mono);
-  letter-spacing: 0.04em;
   color: var(--fg2);
-  background: var(--s1);
-  border: 1px solid var(--line-2);
   transition: background var(--fast), color var(--fast), border-color var(--fast);
 }
 .hw-pill:hover {
-  background: var(--s2);
   color: var(--fg);
   border-color: var(--line-3);
 }
@@ -72,11 +61,6 @@
   color: var(--ok);
   border-color: color-mix(in oklab, var(--ok) 36%, var(--line));
 }
-.hw-mix {
-  font: 500 11px var(--f-mono);
-  color: var(--fg3);
-  margin-left: 2px;
-}
 .hw-seeds {
   display: flex;
   align-items: center;
@@ -90,8 +74,7 @@
 }
 .hw-seeds-lbl {
   font: 600 11px var(--f-mono);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  letter-spacing: 0.01em;
   color: var(--fg3);
 }
 .hw-seeds-list {
@@ -143,8 +126,7 @@
   align-items: center;
   gap: 6px;
   font: 600 11px var(--f-mono);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  letter-spacing: 0.01em;
   color: var(--ok);
   flex: none;
 }

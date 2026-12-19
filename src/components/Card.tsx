@@ -39,7 +39,7 @@ export const seedState = (m: Media) => ({ seed: m });
 
 export function MoveBadge({ move }: { move?: Move }) {
   if (!move || move.kind === "same") return <span className="move same">–</span>;
-  return <span className={`move ${move.kind}`}>{move.kind === "new" ? "NEW" : `${move.kind === "up" ? "▲" : "▼"} ${move.by}`}</span>;
+  return <span className={`move ${move.kind}`}>{move.kind === "new" ? "New" : `${move.kind === "up" ? "▲" : "▼"} ${move.by}`}</span>;
 }
 
 interface Props {

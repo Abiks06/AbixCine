@@ -562,7 +562,11 @@ export function markSeasonWatched(
     }
   }
 
-  const remaining = Object.values(baseEpisodes).sort((a, b) => b.updatedAt - a.updatedAt);
+  // Marking a season stamps every episode with the same time: the cursor then goes to the last
+  // of them (highest season, then episode), not whichever the map happens to list first.
+  const remaining = Object.values(baseEpisodes).sort(
+    (a, b) => b.updatedAt - a.updatedAt || (b.season ?? 0) - (a.season ?? 0) || (b.episode ?? 0) - (a.episode ?? 0),
+  );
   const nextStore = { ...store };
   for (const ak of [media.key, ...(aliasKeys ?? [])]) {
     if (ak && ak !== canonicalKey) delete nextStore[ak];
@@ -605,6 +609,17 @@ export function getEntry(mediaKey: string, fallbackKeys?: (string | undefined)[]
   }
   return undefined;
 }
+
+/** Like getEntry, but finished titles too (Smart Offline must know a show was finished). */
+export function getRawEntry(mediaKey: string, fallbackKeys?: (string | undefined)[]): ProgressEntry | undefined {
+  for (const k of [mediaKey, ...(fallbackKeys ?? [])]) {
+    if (k && store[k]) return store[k];
+  }
+  return undefined;
+}
+
+/** Notified on every progress change (for engines outside React, such as Smart Offline). */
+export const subscribeProgress = (cb: () => void) => subscribe(cb);
 
 const subscribe = (cb: () => void) => {
   listeners.add(cb);
