@@ -14,6 +14,9 @@ describe("paceFor", () => {
   it("lifts the limit once the rest of the film is buffered", () => {
     expect(paceFor({ ...p, ahead: 5, left: 5 })).toBe(0);
   });
+  it("lifts the limit while playback is paused", () => {
+    expect(paceFor({ ...p, ahead: 3, paused: true })).toBe(0);
+  });
   it("keeps a steady rate beside a web player", () => {
     expect(paceFor({ ...p, embed: true })).toBe(EMBED_RATE);
   });

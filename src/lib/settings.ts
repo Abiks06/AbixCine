@@ -195,6 +195,10 @@ function normalizeSourceToggles(
   return { disabledSources, enabledExtras };
 }
 
+function normalizeMaxGb(v: unknown): number {
+  return typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0;
+}
+
 function load(): Settings {
   try {
     const raw = localStorage.getItem(KEY);
@@ -204,6 +208,7 @@ function load(): Settings {
       return {
         ...DEFAULTS,
         ...parsed,
+        smartOfflineMaxGb: normalizeMaxGb(parsed.smartOfflineMaxGb),
         downloadFormat: normalizeDownloadFormat(parsed.downloadFormat),
         downloadQualityPolicy: normalizeDownloadQualityPolicy(parsed.downloadQualityPolicy),
         ...(subtitlePref ? { subtitlePref } : { subtitlePref: undefined }),
@@ -230,6 +235,7 @@ function apply(patch: Partial<Settings>) {
   current = {
     ...current,
     ...rest,
+    smartOfflineMaxGb: normalizeMaxGb(rest.smartOfflineMaxGb ?? current.smartOfflineMaxGb),
     downloadFormat: normalizeDownloadFormat(rest.downloadFormat ?? current.downloadFormat),
     downloadQualityPolicy: normalizeDownloadQualityPolicy(rest.downloadQualityPolicy ?? current.downloadQualityPolicy),
     ...(subtitlePref !== undefined ? { subtitlePref } : {}),

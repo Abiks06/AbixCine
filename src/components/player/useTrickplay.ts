@@ -62,6 +62,8 @@ export function useTrickplay(opts: {
     void (sheetsRef.current?.frameAt(at) ?? Promise.resolve(null)).then((ready) => {
       if (!live) return;
       if (ready) return setThumb(ready);
+      // Remuxed/transcoded local files play via hls.js MSE blob: URLs, which a second <video> cannot open.
+      if (kind === "file" && src.startsWith("blob:")) return;
       t = window.setTimeout(() => {
         trickRef.current ??= new TrickplayEngine(kind, src);
         void trickRef.current.frameAt(at).then((url) => {

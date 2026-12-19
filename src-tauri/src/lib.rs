@@ -63,7 +63,7 @@ fn ffprobe_cache_insert_into(
 
 /// Everything the local-media code reads from ffprobe. A field missing here is simply absent from
 /// the answer, so anything new that is read must be added.
-const PROBE_ENTRIES: &str = "format=duration:stream=index,codec_type,codec_name,channels,width,color_transfer:stream_tags=language,title:stream_disposition=attached_pic,default,forced,hearing_impaired:chapter=start_time,end_time:chapter_tags=title";
+const PROBE_ENTRIES: &str = "format=duration:stream=index,codec_type,codec_name,channels,width,color_transfer,color_primaries,color_space:stream_tags=language,title:stream_disposition=attached_pic,default,forced,hearing_impaired:chapter=start_time,end_time:chapter_tags=title";
 
 fn probe_local_media_cached(canonical: &Path, ffprobe: &Path) -> Result<serde_json::Value, String> {
     let meta = std::fs::metadata(canonical).map_err(|e| e.to_string())?;
@@ -253,14 +253,17 @@ async fn media_cache_usage() -> Result<MediaCacheUsage, String> {
     .map_err(|e| e.to_string())
 }
 
-/// Empty both caches, except what is playing or being made.
+/// Empty both caches, except what is playing or being made. Returns the bytes left behind.
 #[tauri::command]
-async fn clear_media_cache() -> Result<(), String> {
+async fn clear_media_cache() -> Result<u64, String> {
     tauri::async_runtime::spawn_blocking(|| {
         trickplay::clear();
+        let mut left = trickplay::used_bytes();
         if let Some(root) = local_media_cache_root() {
             prune_local_media_cache(&root, 0, &protected_cache_paths(Vec::new()));
+            left = left.saturating_add(dir_size_bytes(&root));
         }
+        left
     })
     .await
     .map_err(|e| e.to_string())
@@ -930,14 +933,51 @@ fn h264_encoder(ffmpeg: &Path) -> &'static str {
     })
 }
 
-/// The picture's width when it is HDR (PQ or HLG), or `None` for ordinary video.
-fn hdr_width(probe: &serde_json::Value) -> Option<u64> {
+/// Color metadata for an HDR (PQ or HLG) video stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HdrInfo {
+    width: u64,
+    transfer: String,
+    primaries: Option<String>,
+    space: Option<String>,
+}
+
+impl HdrInfo {
+    /// OpenCL `tonemap_opencl` aborts unless input colorspace is `bt2020nc` or `bt709` (or unknown,
+    /// which we label `bt2020nc`). `bt2020c` and other spaces must go through CPU `zscale`.
+    fn supports_opencl(&self) -> bool {
+        matches!(self.space.as_deref(), None | Some("" | "unknown" | "bt2020nc" | "bt709"))
+    }
+
+    fn safe_primaries(&self) -> &str {
+        match self.primaries.as_deref() {
+            Some(p) if !p.is_empty() && p != "unknown" => p,
+            _ => "bt2020",
+        }
+    }
+
+    fn safe_space(&self) -> &str {
+        match self.space.as_deref() {
+            Some("bt709") => "bt709",
+            Some(s) if !s.is_empty() && s != "unknown" && s != "bt2020c" => s,
+            _ => "bt2020nc",
+        }
+    }
+}
+
+/// Color metadata when the primary video stream is HDR (PQ or HLG), or `None` for ordinary video.
+fn hdr_info(probe: &serde_json::Value) -> Option<HdrInfo> {
     let video = probe.get("streams")?.as_array()?.iter().find(|s| {
         s.get("codec_type").and_then(serde_json::Value::as_str) == Some("video") && !is_attached_pic_stream(s)
     })?;
     let transfer = video.get("color_transfer").and_then(serde_json::Value::as_str)?;
-    matches!(transfer, "smpte2084" | "arib-std-b67")
-        .then(|| video.get("width").and_then(serde_json::Value::as_u64).unwrap_or(3840))
+    if !matches!(transfer, "smpte2084" | "arib-std-b67") {
+        return None;
+    }
+    let width = video.get("width").and_then(serde_json::Value::as_u64).unwrap_or(3840);
+    let primaries = video.get("color_primaries").and_then(serde_json::Value::as_str).map(str::to_string);
+    let space = video.get("color_space").and_then(serde_json::Value::as_str).map(str::to_string);
+    Some(HdrInfo { width, transfer: transfer.to_string(), primaries, space })
 }
 
 const OPENCL_DEVICE_ARGS: [&str; 4] = ["-init_hw_device", "opencl=ocl", "-filter_hw_device", "ocl"];
@@ -964,32 +1004,48 @@ fn opencl_tonemap_works(ffmpeg: &Path) -> bool {
 
 /// Filter that turns an HDR picture into ordinary (BT.709) video. Without it, converted HDR looked
 /// grey and washed out. Conversion has to outrun playback, so the picture is brought down first: a
-/// 4K tone-map runs slower than real time even on a good PC.
-fn hdr_to_sdr_filter(width: u64, gpu: bool) -> String {
+/// 4K tone-map runs slower than real time even on a good PC. Always rounds to even dimensions and
+/// fills missing color tags so neither OpenCL `tonemap_opencl` nor CPU `zscale` aborts on odd sizes
+/// or sparse MKV headers.
+fn hdr_to_sdr_filter(hdr: &HdrInfo, gpu: bool) -> String {
     let max = if gpu { 1920 } else { 1280 };
-    let scale = if width > max { format!("scale={max}:-2:flags=fast_bilinear,") } else { String::new() };
+    let scale = if hdr.width > max {
+        format!("scale={max}:-2:flags=fast_bilinear,")
+    } else {
+        "scale=trunc(iw/2)*2:trunc(ih/2)*2:flags=fast_bilinear,".to_string()
+    };
+    let setparams = format!(
+        "setparams=color_primaries={}:color_trc={}:colorspace={},",
+        hdr.safe_primaries(),
+        hdr.transfer,
+        hdr.safe_space()
+    );
     if gpu {
-        format!("{scale}{OPENCL_TONEMAP}")
+        format!("{setparams}{scale}{OPENCL_TONEMAP}")
     } else {
         format!(
-            "{scale}zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv"
+            "{setparams}{scale}zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv"
         )
     }
 }
 
 /// FFmpeg arguments that go before the input when converting an HDR picture.
-fn hdr_device_args(ffmpeg: &Path, transcode: bool, hdr: Option<u64>) -> &'static [&'static str] {
-    if transcode && hdr.is_some() && opencl_tonemap_works(ffmpeg) { &OPENCL_DEVICE_ARGS } else { &[] }
+fn hdr_device_args(ffmpeg: &Path, transcode: bool, hdr: Option<&HdrInfo>) -> &'static [&'static str] {
+    if transcode && hdr.is_some_and(HdrInfo::supports_opencl) && opencl_tonemap_works(ffmpeg) {
+        &OPENCL_DEVICE_ARGS
+    } else {
+        &[]
+    }
 }
 
 /// FFmpeg arguments that convert the picture to 8-bit H.264 with a key frame every 4 s (one per
 /// HLS segment). 10-bit sources are brought down to 8-bit, which every decoder handles, and HDR
-/// (`hdr`: its width) is tone-mapped. Goes with `hdr_device_args` before the input.
-fn h264_encode_args(ffmpeg: &Path, hdr: Option<u64>) -> Vec<String> {
+/// is tone-mapped. Goes with `hdr_device_args` before the input.
+fn h264_encode_args(ffmpeg: &Path, hdr: Option<&HdrInfo>) -> Vec<String> {
     let enc = h264_encoder(ffmpeg);
     let pix = if enc.starts_with("lib") { "yuv420p" } else { "nv12" };
     let filter = match hdr {
-        Some(w) => format!("{},format={pix}", hdr_to_sdr_filter(w, opencl_tonemap_works(ffmpeg))),
+        Some(info) => format!("{},format={pix}", hdr_to_sdr_filter(info, info.supports_opencl() && opencl_tonemap_works(ffmpeg))),
         None => format!("format={pix}"),
     };
     let mut args: Vec<String> = vec!["-vf".into(), filter, "-c:v".into(), enc.into()];
@@ -1083,7 +1139,7 @@ mod hdr_tests {
     #[test]
     fn only_pq_and_hlg_count_as_hdr() {
         let asked = PROBE_ENTRIES.split(':').find_map(|p| p.strip_prefix("stream=")).unwrap();
-        for field in ["codec_type", "width", "color_transfer"] {
+        for field in ["codec_type", "width", "color_transfer", "color_primaries", "color_space"] {
             assert!(asked.split(',').any(|f| f == field), "ffprobe isn't asked for {field}");
         }
         let probe = |transfer: &str| {
@@ -1092,18 +1148,33 @@ mod hdr_tests {
                 {"codec_type": "video", "width": 3840, "color_transfer": transfer},
             ]})
         };
-        assert_eq!(hdr_width(&probe("smpte2084")), Some(3840));
-        assert_eq!(hdr_width(&probe("arib-std-b67")), Some(3840));
-        assert_eq!(hdr_width(&probe("bt709")), None);
-        assert_eq!(hdr_width(&serde_json::json!({"streams": [{"codec_type": "video", "width": 1920}]})), None);
+        assert_eq!(hdr_info(&probe("smpte2084")).map(|h| h.width), Some(3840));
+        assert_eq!(hdr_info(&probe("arib-std-b67")).map(|h| h.width), Some(3840));
+        assert_eq!(hdr_info(&probe("bt709")), None);
+        assert_eq!(hdr_info(&serde_json::json!({"streams": [{"codec_type": "video", "width": 1920}]})), None);
     }
 
     #[test]
-    fn hdr_is_scaled_down_only_when_too_big_to_convert_live() {
-        assert!(hdr_to_sdr_filter(3840, true).starts_with("scale=1920:-2"));
-        assert!(hdr_to_sdr_filter(1920, true).starts_with("format=p010le"));
-        assert!(hdr_to_sdr_filter(1920, false).starts_with("scale=1280:-2"));
-        assert!(hdr_to_sdr_filter(1280, false).starts_with("zscale"));
+    fn hdr_is_scaled_down_and_fills_color_tags_safely() {
+        let info = |width: u64, primaries: Option<&str>, space: Option<&str>| HdrInfo {
+            width,
+            transfer: "smpte2084".into(),
+            primaries: primaries.map(str::to_string),
+            space: space.map(str::to_string),
+        };
+        let uhd_gpu = hdr_to_sdr_filter(&info(3840, None, None), true);
+        assert!(uhd_gpu.contains("scale=1920:-2"));
+        assert!(uhd_gpu.starts_with("setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc,"));
+        let hd_gpu = hdr_to_sdr_filter(&info(1920, None, None), true);
+        assert!(hd_gpu.contains("scale=trunc(iw/2)*2:trunc(ih/2)*2"));
+        let fhd_cpu = hdr_to_sdr_filter(&info(1920, Some("bt2020"), Some("bt2020nc")), false);
+        assert!(fhd_cpu.contains("scale=1280:-2"));
+        assert!(fhd_cpu.contains("zscale"));
+        let hd_cpu = hdr_to_sdr_filter(&info(1280, None, Some("bt2020c")), false);
+        assert!(hd_cpu.starts_with("setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc,"));
+        assert!(hd_cpu.contains("scale=trunc(iw/2)*2:trunc(ih/2)*2"));
+        assert!(!info(1920, None, Some("bt2020c")).supports_opencl());
+        assert!(info(1920, None, None).supports_opencl());
     }
 }
 
@@ -2035,7 +2106,7 @@ fn local_hls_command(
     copy_audio: bool,
     target_channels: Option<u64>,
     v_codec: Option<&str>,
-    hdr: Option<u64>,
+    hdr: Option<&HdrInfo>,
     progress: bool,
 ) -> (std::process::Command, bool) {
     use std::process::Stdio;
@@ -2251,6 +2322,7 @@ fn prewarm_local_media_file(
     let dir = cache_dir.join(&hls_name);
     let (copy_audio, target_channels) = local_audio_plan(&probe, None);
     let v_codec = primary_video_codec(&probe);
+    let hdr = hdr_info(&probe);
     let (mut command, use_fmp4) = local_hls_command(
         &ffmpeg,
         &dir,
@@ -2261,7 +2333,7 @@ fn prewarm_local_media_file(
         copy_audio,
         target_channels,
         v_codec.as_deref(),
-        hdr_width(&probe),
+        hdr.as_ref(),
         false,
     );
     command.stdout(Stdio::null()).stderr(Stdio::piped());
@@ -2669,6 +2741,7 @@ fn prepare_local_media_file(
             let _ = std::fs::remove_dir_all(&active_hls_dir);
             std::fs::create_dir_all(&active_hls_dir).map_err(|e| e.to_string())?;
 
+            let hdr = hdr_info(&probe);
             let (mut command, use_fmp4) = local_hls_command(
                 &ffmpeg,
                 &active_hls_dir,
@@ -2679,7 +2752,7 @@ fn prepare_local_media_file(
                 copy_audio,
                 target_channels,
                 v_codec.as_deref(),
-                hdr_width(&probe),
+                hdr.as_ref(),
                 true,
             );
             command.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -2839,12 +2912,13 @@ fn prepare_local_media_file(
     let partial = output.with_extension("partial.mp4");
     let _ = std::fs::remove_file(&partial);
     let mut command = background_command(&ffmpeg);
+    let hdr = hdr_info(&probe);
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"])
-        .args(hdr_device_args(&ffmpeg, transcode, hdr_width(&probe)))
+        .args(hdr_device_args(&ffmpeg, transcode, hdr.as_ref()))
         .arg("-i")
         .arg(&canonical)
         .args(["-map", "0:V:0", "-map"])
@@ -2853,7 +2927,7 @@ fn prepare_local_media_file(
             None => "0:a?".to_string(),
         });
     if transcode {
-        command.args(h264_encode_args(&ffmpeg, hdr_width(&probe)));
+        command.args(h264_encode_args(&ffmpeg, hdr.as_ref()));
     } else {
         command.args(["-c:v", "copy"]);
     }

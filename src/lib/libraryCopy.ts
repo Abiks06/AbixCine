@@ -42,9 +42,29 @@ function sync() {
   }
 }
 
+export function hasLibraryCopyMark(): boolean {
+  try {
+    return Boolean(localStorage.getItem(MARK));
+  } catch {
+    return true;
+  }
+}
+
+function isValidJson(raw: string): boolean {
+  try {
+    JSON.parse(raw);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function restoreIfLost(): Promise<boolean> {
   if (localStorage.getItem(MARK)) return false;
-  const back = toRestore(await invoke<StoredCopy[]>("library_copy_load"), (k) => localStorage.getItem(k) != null);
+  const back = toRestore(await invoke<StoredCopy[]>("library_copy_load"), (k) => {
+    const raw = localStorage.getItem(k);
+    return raw != null && isValidJson(raw);
+  });
   for (const c of back) localStorage.setItem(c.store, c.json);
   localStorage.setItem(MARK, "1");
   return back.length > 0;
@@ -69,4 +89,5 @@ export async function startLibraryCopy() {
   sync();
   window.setInterval(sync, EVERY_MS);
   document.addEventListener("visibilitychange", () => document.hidden && sync());
+  window.addEventListener("pagehide", sync);
 }

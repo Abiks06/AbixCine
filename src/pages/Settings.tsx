@@ -2,7 +2,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useLocation } from "react-router-dom";
-import { useSlidingIndicators } from "../lib/useSlidingIndicator";
+import { useSlidingIndicator, useSlidingIndicators } from "../lib/useSlidingIndicator";
 import { Avatar } from "../components/Avatar";
 import { TrackersPanel } from "../components/TrackersPanel";
 import { Icon } from "../components/Icon";
@@ -74,7 +74,8 @@ const GROUPS = [
 
 export function Settings() {
   const s = useSettings();
-  const indicators = useSlidingIndicators(".set-nav, .sub-seg");
+  const indicators = useSlidingIndicators(".sub-seg");
+  const navInd = useSlidingIndicator<HTMLElement>(":scope > .on, :scope > .set-nav-group > .on");
   // Section nav: highlights whichever panel is nearest the top of the viewport.
   const bodyRef = useRef<HTMLDivElement>(null);
   const [active, setActive] = useState<string>("account");
@@ -471,7 +472,7 @@ export function Settings() {
           <h1 className="page-title">Your <em>settings</em></h1>
         </div>
       </div>
-      <nav className="set-nav" aria-label="Settings sections">
+      <nav className="set-nav" aria-label="Settings sections" ref={navInd}>
         {GROUPS.map((g) => (
           <div className="set-nav-group" role="group" aria-label={g.label} key={g.label}>
             <span className="set-nav-lbl" aria-hidden>{g.label}</span>

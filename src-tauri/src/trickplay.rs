@@ -41,10 +41,15 @@ pub struct SheetLayout {
     rows: u32,
     width: u32,
     height: u32,
+    job_id: Option<u64>,
 }
 
 const LAYOUT: SheetLayout =
-    SheetLayout { interval_sec: INTERVAL_SEC, cols: COLS, rows: ROWS, width: CELL_W, height: CELL_H };
+    SheetLayout { interval_sec: INTERVAL_SEC, cols: COLS, rows: ROWS, width: CELL_W, height: CELL_H, job_id: None };
+
+fn layout_with(job_id: Option<u64>) -> SheetLayout {
+    SheetLayout { job_id, ..LAYOUT }
+}
 
 fn job_slot() -> std::sync::MutexGuard<'static, Option<Job>> {
     JOB.lock().unwrap_or_else(|e| e.into_inner())
@@ -53,17 +58,34 @@ fn job_slot() -> std::sync::MutexGuard<'static, Option<Job>> {
 /// Set the cache folder, drop what an earlier run left unfinished and keep the total in bounds.
 pub fn init(dir: PathBuf) {
     let _ = std::fs::create_dir_all(&dir);
-    sweep(&dir, CACHE_CAP_BYTES);
+    sweep(&dir, CACHE_CAP_BYTES, true);
     let _ = ROOT.set(dir);
 }
 
-fn sweep(dir: &Path, cap: u64) {
+fn touch_dir(dir: &Path) {
+    let now = std::time::SystemTime::now();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        if let Ok(f) = std::fs::OpenOptions::new().write(true).custom_flags(0x0200_0000).open(dir) {
+            let _ = f.set_modified(now);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Ok(f) = std::fs::File::open(dir) {
+            let _ = f.set_modified(now);
+        }
+    }
+}
+
+fn sweep(dir: &Path, cap: u64, drop_work: bool) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let mut kept = Vec::new();
     for e in entries.flatten() {
         let path = e.path();
         let name = e.file_name().to_string_lossy().into_owned();
-        if name.starts_with("work-") {
+        if drop_work && name.starts_with("work-") {
             let _ = std::fs::remove_dir_all(&path);
         } else if name.starts_with("trick-") && path.is_dir() {
             let at = e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
@@ -158,12 +180,13 @@ pub async fn trickplay_start(app: tauri::AppHandle, path: String) -> Result<Shee
         }
         let done = root.join(&key);
         if done.is_dir() {
-            return Ok(LAYOUT);
+            touch_dir(&done);
+            return Ok(layout_with(None));
         }
         let ffmpeg = crate::ffmpeg_tool(&app, "ffmpeg")?;
         let mut slot = job_slot();
-        if slot.as_ref().is_some_and(|j| j.key == key) {
-            return Ok(LAYOUT);
+        if let Some(active) = slot.as_ref().filter(|j| j.key == key) {
+            return Ok(layout_with(Some(active.id)));
         }
         if let Some(old) = slot.take() {
             crate::terminate_pid(old.pid);
@@ -178,21 +201,30 @@ pub async fn trickplay_start(app: tauri::AppHandle, path: String) -> Result<Shee
         let guard = crate::ActivePidGuard::new(pid);
         *slot = Some(Job { id, key, work: work.clone(), pid });
         drop(slot);
+        let root_bg = root.clone();
         std::thread::spawn(move || {
             let ok = child.wait().is_ok_and(|s| s.success());
             drop(guard);
-            let mut slot = job_slot();
-            let ours = slot.as_ref().is_some_and(|j| j.id == id);
-            if ours {
-                *slot = None;
-            }
-            // Renamed while the slot is held, so a reader finds the sheets in one place or the other.
-            let complete = ok && ours && work.join("sheet_000.jpg").is_file();
-            if !complete || std::fs::rename(&work, &done).is_err() {
-                let _ = std::fs::remove_dir_all(&work);
+            let renamed = {
+                let mut slot = job_slot();
+                let ours = slot.as_ref().is_some_and(|j| j.id == id);
+                if ours {
+                    *slot = None;
+                }
+                // Renamed while the slot is held, so a reader finds the sheets in one place or the other.
+                let complete = ok && ours && work.join("sheet_000.jpg").is_file();
+                if complete && std::fs::rename(&work, &done).is_ok() {
+                    true
+                } else {
+                    let _ = std::fs::remove_dir_all(&work);
+                    false
+                }
+            };
+            if renamed {
+                sweep(&root_bg, CACHE_CAP_BYTES, false);
             }
         });
-        Ok(LAYOUT)
+        Ok(layout_with(Some(id)))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -205,10 +237,12 @@ pub async fn trickplay_sheet(path: String, index: u32) -> Result<tauri::ipc::Res
         let root = ROOT.get().ok_or("preview cache not ready")?;
         let (_, key) = key_for(&path)?;
         let name = format!("sheet_{index:03}.jpg");
-        let slot = job_slot();
-        let dir = match slot.as_ref() {
-            Some(j) if j.key == key => j.work.clone(),
-            _ => root.join(&key),
+        let dir = {
+            let slot = job_slot();
+            match slot.as_ref() {
+                Some(j) if j.key == key => j.work.clone(),
+                _ => root.join(&key),
+            }
         };
         let bytes = std::fs::read(dir.join(name)).map_err(|_| "not ready".to_string())?;
         Ok(tauri::ipc::Response::new(bytes))
@@ -217,10 +251,24 @@ pub async fn trickplay_sheet(path: String, index: u32) -> Result<tauri::ipc::Res
     .map_err(|e| e.to_string())?
 }
 
-/// Playback of the file ended: an unfinished job stops.
+fn take_matching_job(slot: &mut Option<Job>, key: Option<&str>, job_id: Option<u64>) -> Option<Job> {
+    let matches = match (slot.as_ref(), job_id, key) {
+        (None, _, _) => false,
+        (Some(j), Some(id), _) => j.id == id,
+        (Some(j), None, Some(k)) => j.key == k,
+        (Some(_), None, None) => true,
+    };
+    if matches { slot.take() } else { None }
+}
+
+/// Playback of the file ended: an unfinished job stops (only if it still matches `job_id` or `path`).
 #[tauri::command]
-pub fn trickplay_stop() {
-    if let Some(job) = job_slot().take() {
+pub fn trickplay_stop(path: Option<String>, job_id: Option<u64>) {
+    let key = path.as_deref().and_then(|p| key_for(p).ok().map(|(_, k)| k));
+    if path.is_some() && job_id.is_none() && key.is_none() {
+        return;
+    }
+    if let Some(job) = take_matching_job(&mut job_slot(), key.as_deref(), job_id) {
         crate::terminate_pid(job.pid);
     }
 }
@@ -256,10 +304,19 @@ mod tests {
             #[cfg(not(windows))]
             std::fs::File::open(&d).unwrap().set_modified(at).unwrap();
         }
-        sweep(&dir, 150);
+        sweep(&dir, 150, true);
         assert!(!dir.join("work-1-trick-x").exists());
         assert!(!dir.join("trick-old").exists());
         assert!(dir.join("trick-new").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stop_ignores_mismatched_job_id() {
+        let mut slot = Some(Job { id: 7, key: "trick-b".into(), work: PathBuf::from("work-7"), pid: 99999 });
+        assert!(take_matching_job(&mut slot, Some("trick-a"), Some(6)).is_none());
+        assert!(slot.is_some());
+        assert!(take_matching_job(&mut slot, Some("trick-b"), Some(7)).is_some());
+        assert!(slot.is_none());
     }
 }

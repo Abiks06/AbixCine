@@ -36,8 +36,10 @@ export function DiagnosticsSettings() {
     setBusy(true);
     setNote(null);
     try {
-      await invoke("clear_media_cache");
-      if (mounted.current) setNote("Cleared");
+      const left = await invoke<number>("clear_media_cache");
+      if (mounted.current) {
+        setNote(left > 0 ? "Some files are in use. Try again after playback stops." : "Cleared");
+      }
     } catch {
       if (mounted.current) setNote("Some files are in use. Try again after playback stops.");
     }
@@ -57,7 +59,17 @@ export function DiagnosticsSettings() {
             {gpu.resetQueued ? " Takes effect the next time AbixCine starts." : ""}
           </span>
         </div>
-        <input type="checkbox" className="switch" disabled={!isTauri()} checked={nextSafe} onChange={(e) => void setSafeGraphicsNextLaunch(e.target.checked)} />
+        <input
+          type="checkbox"
+          className="switch"
+          disabled={!isTauri()}
+          checked={nextSafe}
+          onChange={(e) => {
+            void setSafeGraphicsNextLaunch(e.target.checked).catch((err) => {
+              if (mounted.current) setNote(`Couldn't change safe graphics mode: ${err instanceof Error ? err.message : String(err)}`);
+            });
+          }}
+        />
       </label>
       <div className="setting-line">
         <div>

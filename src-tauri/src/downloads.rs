@@ -4545,7 +4545,7 @@ impl DownloadManager {
             loop {
                 // Something is streaming: hold off reading. A pause or cancel ends the wait at once
                 // and is handled just below.
-                if let Some(wait) = crate::pace::wait() {
+                while let Some(wait) = crate::pace::wait() {
                     let _ = sleep_interruptible(sig, wait).await;
                     stall_anchor = Instant::now();
                     stall_bytes = 0;
@@ -5974,17 +5974,18 @@ async fn download_single_segment(
     stream::validate_http_url(url).map_err(JobStop::Failed)?;
     let part = dest.with_extension("part");
     let mut last_err = String::new();
-    // Something is streaming: one segment at a time, with a rest after each (pace.rs).
-    let _lane = tokio::select! {
-        stop = wait_interrupt(sig) => return Err(stop),
-        lane = crate::pace::lane() => lane,
-    };
-    while let Some(wait) = crate::pace::wait() {
-        sleep_interruptible(sig, wait).await?;
-    }
 
     for attempt in 0..SEGMENT_MAX_ATTEMPTS {
         check_sig(sig)?;
+        // Something is streaming: one segment at a time, with a rest after each (pace.rs).
+        // Acquired per attempt and dropped before retry sleeps so a slow/failing segment never blocks other workers.
+        let lane = tokio::select! {
+            stop = wait_interrupt(sig) => return Err(stop),
+            lane = crate::pace::lane() => lane,
+        };
+        while let Some(wait) = crate::pace::wait() {
+            sleep_interruptible(sig, wait).await?;
+        }
 
         let mut rb = stream::apply(download_client().get(url), headers).timeout(Duration::from_secs(45));
         if let Some((off, len)) = byte_range {
@@ -6081,6 +6082,7 @@ async fn download_single_segment(
             }
         }
 
+        drop(lane);
         if attempt + 1 < SEGMENT_MAX_ATTEMPTS {
             sleep_interruptible(sig, Duration::from_millis(450 * (attempt as u64 + 1))).await?;
         }

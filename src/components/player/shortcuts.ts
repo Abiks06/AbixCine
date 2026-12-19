@@ -86,7 +86,7 @@ export function handlePlayerKey(e: KeyboardEvent, ctx: ShortcutContext) {
   // server" presses that button. One that was only clicked keeps focus too; then Space is the
   // film's again (it used to toggle fullscreen again after a click on Fullscreen).
   if (target === "control" && (k === " " || k === "Enter")) {
-    if (k === "Enter" || isKeyboardFocused(el)) return;
+    if (k === "Enter" || isKeyboardFocused(el) || Boolean(el?.closest?.(".pquick"))) return;
     e.preventDefault();
     el?.blur();
   }

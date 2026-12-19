@@ -1,6 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useMemo, useSyncExternalStore } from "react";
-import { isEpisodeBatchPending, pendingBatchCount, queueEpisodeDownload, selectMissingEpisodes } from "./batchDownload";
+import { cancelOwnedBatchTasks, isEpisodeBatchPending, pendingBatchCount, pendingOwnedBatchCount, queueEpisodeDownload, selectMissingEpisodes } from "./batchDownload";
 import { getDetail, getSeasonEpisodes } from "./catalog";
 import {
   downloadsInitialized,
@@ -152,6 +152,7 @@ export function setSmartOfflineRule(
 
 /** Turn the rule off. Files it downloaded stay, as ordinary downloads. */
 export function clearSmartOfflineRule(canonicalKey: string): void {
+  cancelOwnedBatchTasks(canonicalKey);
   if (!rules[canonicalKey]) return;
   const next = { ...rules };
   delete next[canonicalKey];
@@ -398,9 +399,15 @@ export function committedBytes(jobs: DownloadJob[], per: number, pendingTasks = 
  * Space Smart Offline's downloads take up, all shows together: its files, and what its unfinished
  * jobs will come to. Copies the viewer downloaded don't count against its limit.
  */
-export function smartOfflineBytes(all: Pick<SmartOfflineRule, "own">[], items: DownloadedEntry[], jobs: DownloadJob[], per = DEFAULT_EPISODE_BYTES): number {
+export function smartOfflineBytes(
+  all: Pick<SmartOfflineRule, "own">[],
+  items: DownloadedEntry[],
+  jobs: DownloadJob[],
+  per = DEFAULT_EPISODE_BYTES,
+  pendingOwned = 0,
+): number {
   const own = new Set(all.flatMap((r) => Object.keys(r.own ?? {})));
-  let sum = 0;
+  let sum = Math.max(0, pendingOwned) * per;
   const filed = new Set<string>();
   for (const it of items) {
     if (!own.has(it.id)) continue;
@@ -547,9 +554,8 @@ export async function runSmartOffline(canonicalKey: string): Promise<void> {
       return auto;
     });
 
-    // Likewise its claims on downloads that are gone. A failed job keeps its claim: the next try
-    // restarts that same job.
-    const known = new Set([...items, ...jobs].map((x) => x.id));
+    // Likewise its claims on downloads that are gone (ignoring completed jobs superseded by a newer copy).
+    const known = new Set([...items, ...jobs.filter((j) => j.status !== "completed")].map((x) => x.id));
     patchOwn(canonicalKey, (own) => {
       for (const [id, at] of Object.entries(own)) if (!known.has(id) && Date.now() - at > AUTO_KEY_STALE_MS) delete own[id];
     });
@@ -607,7 +613,8 @@ export async function runSmartOffline(canonicalKey: string): Promise<void> {
       const ownItems = showEntries(show, items);
       const per = averageEpisodeBytes(ownItems);
       fit = episodesThatFit(free, ownItems, missing.length, committedBytes(jobs, per, pendingBatchCount()));
-      const underCap = episodesUnderCap(s.smartOfflineMaxGb, smartOfflineBytes(getSmartOfflineRules(), items, jobs, per), per, missing.length);
+      const used = smartOfflineBytes(getSmartOfflineRules(), items, jobs, per, pendingOwnedBatchCount());
+      const underCap = episodesUnderCap(s.smartOfflineMaxGb, used, per, missing.length);
       capped = underCap < fit;
       fit = Math.min(fit, underCap);
     }

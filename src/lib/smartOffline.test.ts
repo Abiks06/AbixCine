@@ -310,6 +310,7 @@ describe("storage limit", () => {
     const items = [file(1, 1), file(1, 2), file(1, 3)];
     const jobs = [job("j1", { totalBytes: 3 * GB }), job("j2"), job("mine", { totalBytes: 9 * GB }), job("f1-1", { totalBytes: 2 * GB })];
     expect(smartOfflineBytes(rules, items, jobs, GB)).toBe(8 * GB);
+    expect(smartOfflineBytes(rules, items, jobs, GB, 2)).toBe(10 * GB);
   });
 
   it("leaves room for whole episodes only, and no limit means no limit", () => {

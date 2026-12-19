@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 const LEASE: Duration = Duration::from_secs(20);
 /// Longest single wait: a pause or a lifted limit is noticed within this time.
 const MAX_WAIT: Duration = Duration::from_secs(3);
+/// Cap on accumulated debt so one large burst cannot starve workers indefinitely.
+const MAX_DEBT: Duration = Duration::from_secs(12);
 
 struct Pace {
     bytes_per_sec: u64,
@@ -34,7 +36,7 @@ impl Pace {
             return;
         };
         let from = self.next.filter(|n| *n > now).unwrap_or(now);
-        self.next = Some(from + Duration::from_secs_f64(bytes as f64 / bps as f64));
+        self.next = Some((from + Duration::from_secs_f64(bytes as f64 / bps as f64)).min(now + MAX_DEBT));
     }
 
     fn wait(&self, now: Instant) -> Option<Duration> {
@@ -92,6 +94,7 @@ mod tests {
         assert_eq!(p.wait(t0 + Duration::from_secs(1)), None);
         p.charge(60_000, t0);
         assert_eq!(p.wait(t0), Some(MAX_WAIT));
+        assert_eq!(p.wait(t0 + MAX_DEBT), None);
         assert_eq!(p.wait(t0 + LEASE), None);
     }
 

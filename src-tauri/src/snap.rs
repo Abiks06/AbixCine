@@ -72,12 +72,23 @@ mod win {
             }
             WM_NCLBUTTONUP => {
                 let pressed = *STATE.lock().unwrap_or_else(|e| e.into_inner()) == "press";
-                report("hover");
+                report("");
                 if pressed {
                     if let Some(w) = WINDOW.get() {
-                        let _ = if w.is_maximized().unwrap_or(false) { w.unmaximize() } else { w.maximize() };
+                        if !w.is_fullscreen().unwrap_or(false) {
+                            let _ = if w.is_maximized().unwrap_or(false) { w.unmaximize() } else { w.maximize() };
+                        }
                     }
                 }
+                LRESULT(0)
+            }
+            WM_CAPTURECHANGED | WM_CANCELMODE => {
+                report("");
+                LRESULT(0)
+            }
+            WM_DESTROY => {
+                OVERLAY.store(0, Ordering::Relaxed);
+                report("");
                 LRESULT(0)
             }
             _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },

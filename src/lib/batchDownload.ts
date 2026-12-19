@@ -5,6 +5,7 @@ import { isUnairedEpisode, resolvePlaybackRequest } from "./catalog";
 import { bestKnownQuality, candidateMeetsTargetQuality, formatResolution, rankDownloadOptions } from "./downloadRank";
 import {
   ensureDownloadFolder,
+  getDownloadJobs,
   hasDownloadedEpisode,
   registerBatchCancelHook,
   startDownload,
@@ -129,6 +130,61 @@ export function isEpisodeBatchPending(canonicalKey: string, season: number | und
 /** Episodes waiting in the batch queue, the one being resolved included. */
 export function pendingBatchCount(): number {
   return batchQueue.length + (currentTask ? 1 : 0);
+}
+
+/** Smart Offline episodes waiting in the batch queue (before a DownloadJob exists). */
+export function pendingOwnedBatchCount(): number {
+  return batchQueue.filter((t) => t.owner != null).length + (currentTask?.owner != null ? 1 : 0);
+}
+
+function ownedTaskAlreadyCovered(task: QueuedEpisodeTask): boolean {
+  if (!task.owner) return false;
+  if (hasDownloadedEpisode(task.canonicalKey, task.season, task.episode.number, task.audio)) return true;
+  return getDownloadJobs().some((j) => {
+    if (j.isFilm || j.status === "cancelled" || j.status === "completed" || j.status === "failed") return false;
+    if (j.canonicalKey !== task.canonicalKey && j.mediaKey !== task.canonicalKey) return false;
+    if (j.season != null && j.season !== task.season) return false;
+    if (j.episode !== task.episode.number) return false;
+    if (task.audio && j.audio && j.audio !== "dual" && j.audio !== task.audio) return false;
+    return true;
+  });
+}
+
+/** Remove any queued or resolving Smart Offline tasks belonging to `owner` (called when its rule is turned off). */
+export function cancelOwnedBatchTasks(owner: string): void {
+  const nextPending = new Set(batchState.pendingKeys);
+  const affectedSeasons = new Set<string>();
+  let changed = false;
+  batchQueue = batchQueue.filter((t) => {
+    if (t.owner === owner) {
+      nextPending.delete(t.taskKey);
+      affectedSeasons.add(t.seasonKey);
+      changed = true;
+      return false;
+    }
+    return true;
+  });
+  let abortFn: (() => void) | null = null;
+  if (currentTask?.owner === owner) {
+    nextPending.delete(currentTask.taskKey);
+    affectedSeasons.add(currentTask.seasonKey);
+    currentTaskAborted = true;
+    abortFn = activeAbort;
+    changed = true;
+  }
+  if (!changed) return;
+  for (const sKey of affectedSeasons) {
+    const more = batchQueue.some((t) => t.seasonKey === sKey) || (currentTask && !currentTaskAborted && currentTask.seasonKey === sKey);
+    if (!more) {
+      batchSeasons.delete(sKey);
+      seasonFirstChecked.delete(sKey);
+      seasonPolicyOverrides.delete(sKey);
+      seasonStickyProviders.delete(sKey);
+    }
+  }
+  batchState = buildStateFromSeasons(currentTask && !currentTaskAborted ? currentTask : null, nextPending);
+  emit();
+  abortFn?.();
 }
 
 export function batchSeasonKey(canonicalKey: string, season?: number): string {
@@ -486,6 +542,18 @@ async function drainBatchQueue() {
       batchState = buildStateFromSeasons(task, batchState.pendingKeys);
       emit();
 
+      // A manual download may have started or finished while this Smart Offline task sat in the queue.
+      if (ownedTaskAlreadyCovered(task)) {
+        currentTask = null;
+        currentTaskAborted = false;
+        const nextPending = new Set(batchState.pendingKeys);
+        nextPending.delete(task.taskKey);
+        finalizeSeasonBatch(task.seasonKey);
+        batchState = buildStateFromSeasons(null, nextPending);
+        emit();
+        continue;
+      }
+
       const seasonOverride = seasonPolicyOverrides.get(task.seasonKey);
       const effectiveQ = seasonOverride?.preferredQuality ?? task.preferredQuality;
       const effectivePolicy = seasonOverride?.qualityPolicy ?? task.qualityPolicy;
@@ -591,19 +659,23 @@ async function drainBatchQueue() {
             ok = false;
           }
         } else if (outcome.chosen && outcome.req) {
-          if (outcome.status === "ready") {
-            seasonStickyProviders.set(task.seasonKey, outcome.chosen.providerId);
+          if (ownedTaskAlreadyCovered(task)) {
+            countResult = false;
+          } else {
+            if (outcome.status === "ready") {
+              seasonStickyProviders.set(task.seasonKey, outcome.chosen.providerId);
+            }
+            const job = await startDownload(outcome.req, outcome.chosen, task.detail, task.episode.title, {
+              silent: true,
+              fallbacks: outcome.fallbacks,
+              preferredQuality: outcome.targetQuality,
+              preferredFormat: outcome.format,
+              qualityPolicy: outcome.policy,
+              replaceExisting: true,
+              owner: task.owner,
+            });
+            ok = Boolean(job);
           }
-          const job = await startDownload(outcome.req, outcome.chosen, task.detail, task.episode.title, {
-            silent: true,
-            fallbacks: outcome.fallbacks,
-            preferredQuality: outcome.targetQuality,
-            preferredFormat: outcome.format,
-            qualityPolicy: outcome.policy,
-            replaceExisting: true,
-            owner: task.owner,
-          });
-          ok = Boolean(job);
         }
       }
 

@@ -216,6 +216,7 @@ a.file:hover,
   transition: transform var(--emph) var(--ease-ios), width var(--emph) var(--ease-ios), height var(--emph) var(--ease-ios);
 }
 [data-ind] > button.on,
+[data-ind] > .set-nav-group > button.on,
 [data-ind] .pal-item.on {
   background: transparent;
   box-shadow: none;

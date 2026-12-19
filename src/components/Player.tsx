@@ -244,6 +244,10 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   const activeKey = cur ? candKey(cur) : activeId;
 
   useEffect(() => {
+    if (isEmbed) setQuick(null);
+  }, [isEmbed]);
+
+  useEffect(() => {
     if (cur && candKey(cur) !== activeId) {
       setActiveId(candKey(cur));
     }
@@ -1223,7 +1227,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   const partAt = (t: number) =>
     sk?.intro && t >= sk.intro[0] && t < sk.intro[1] ? "Intro" : sk?.outro && t >= sk.outro[0] && t < sk.outro[1] ? "Credits" : chapterTitleAt(chapters, t);
 
-  const hide = idle && playing && !sheet && !quick && !showUpNext && !dragging && !keysOpen;
+  const hide = idle && playing && !sheet && !quick && !showUpNext && !showFinale && !showCaughtUp && !dragging && !keysOpen;
   const embedHide = isEmbed && idle && !sheet && !keysOpen;
   const q = cur?.probe?.quality ?? cur?.quality;
   const curLevel = level >= 0 ? levels[level]?.height : activeLevel >= 0 ? levels[activeLevel]?.height : undefined;
@@ -1424,7 +1428,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   return (
     <div
       ref={wrap}
-      className={`player ${isEmbed ? "is-embed" : ""} ${hide || embedHide ? "idle" : ""} ${isFull ? "is-full" : ""} ${sheet ? "has-sheet" : ""} ${paused ? "is-paused" : ""} ${showUpNext || showCaughtUp ? "has-upnext" : ""}`}
+      className={`player ${isEmbed ? "is-embed" : ""} ${hide || embedHide ? "idle" : ""} ${isFull ? "is-full" : ""} ${sheet ? "has-sheet" : ""} ${quick ? "has-quick" : ""} ${paused ? "is-paused" : ""} ${showUpNext || showCaughtUp || showFinale ? "has-upnext" : ""}`}
       onMouseMove={onPointerActivity}
       onPointerDown={() => poke(true)}
       onMouseLeave={() => {

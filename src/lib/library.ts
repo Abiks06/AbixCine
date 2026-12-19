@@ -4,7 +4,7 @@ import { cached } from "./cache";
 import { searchAll } from "./search";
 import type { Media } from "./types";
 import { isFilm } from "./types";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { driveGroupOf, isInsideFolder, parseEpisode, scanErrors, scanLibrary, type LibFile } from "../sources/local";
 import { getDriveMatches, useDriveMatches } from "./driveMatch";
 import { useSettings } from "./settings";
@@ -109,8 +109,10 @@ export function useDrive(force = 0) {
   const s = useSettings();
   const [state, setState] = useState<{ loading: boolean; titles: DriveTitle[]; files: number; at?: number; error?: string; warning?: string }>({ loading: true, titles: [], files: 0 });
   const paths = s.libraryPaths.join("|");
+  const attemptedRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     let live = true;
+    attemptedRef.current = new Set();
     if (!s.libraryPaths.length) {
       setState({ loading: false, titles: [], files: 0 });
       return;
@@ -149,6 +151,7 @@ export function useDrive(force = 0) {
             if (!t) break;
             try {
               if (getDriveMatches()[t.id]) continue;
+              attemptedRef.current.add(t.id);
               const media = await matchDrive(t);
               if (!live || !media) continue;
               pending.set(t.id, media);
@@ -172,5 +175,30 @@ export function useDrive(force = 0) {
   }, [paths, force, s.downloadsPath]); // eslint-disable-line react-hooks/exhaustive-deps
   // Titles the viewer chose win over the automatic match.
   const chosen = useDriveMatches();
+  // When a viewer clears a manual override on a tile that never ran auto-matching, match it now.
+  useEffect(() => {
+    if (state.loading) return;
+    const missing = state.titles.filter((t) => !t.media && !chosen[t.id] && !attemptedRef.current.has(t.id));
+    if (!missing.length) return;
+    let live = true;
+    for (const t of missing) attemptedRef.current.add(t.id);
+    void Promise.all(
+      missing.map(async (t) => {
+        try {
+          const media = await matchDrive(t);
+          if (!live || !media || getDriveMatches()[t.id]) return;
+          setState((x) => ({
+            ...x,
+            titles: x.titles.map((y) => (y.id === t.id && !y.media ? { ...y, media } : y)),
+          }));
+        } catch {
+          // Leave unmatched on error
+        }
+      }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [chosen, state.loading, state.titles]);
   return useMemo(() => ({ ...state, titles: state.titles.map((t) => (chosen[t.id] ? { ...t, media: chosen[t.id] as Media } : t)) }), [state, chosen]);
 }

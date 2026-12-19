@@ -26,8 +26,10 @@ export function useModalFocusTrap(active: boolean, containerRef: RefObject<HTMLE
         (el) => el.offsetParent !== null || el === document.activeElement,
       );
 
-    const first = focusables()[0] ?? container;
-    first.focus({ preventScroll: true });
+    if (!container.contains(document.activeElement)) {
+      const initial = container.querySelector<HTMLElement>("[autofocus], [data-autofocus]") ?? focusables()[0] ?? container;
+      initial.focus({ preventScroll: true });
+    }
 
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Tab") return;

@@ -19,7 +19,7 @@ export const CLEANUP_OPTIONS: { id: CleanupPolicy; label: string; hint: string }
   { id: "never", label: "Never", hint: "Keep everything it downloads" },
 ];
 
-export function smartOfflineStatusLine(s: SmartOfflineStatus | undefined, on: boolean): string {
+export function smartOfflineStatusLine(s: SmartOfflineStatus | undefined, on: boolean, cleanup?: CleanupPolicy): string {
   if (!on) return "Downloads the next episodes as you watch, using your download quality and format.";
   if (!s) return "Checking what's next…";
   switch (s.state) {
@@ -35,7 +35,9 @@ export function smartOfflineStatusLine(s: SmartOfflineStatus | undefined, on: bo
     case "overCap":
       return s.queued > 0
         ? `Queued ${s.queued}; the rest wait for room under your ${s.maxGb} GB limit.`
-        : `Waiting for room under your ${s.maxGb} GB limit. Watched episodes free it up.`;
+        : cleanup === "never"
+          ? `Waiting for room under your ${s.maxGb} GB limit.`
+          : `Waiting for room under your ${s.maxGb} GB limit. Watched episodes free it up.`;
     case "offline":
       return "Waiting for a connection.";
     case "error":
@@ -186,7 +188,7 @@ export function SmartOfflinePill({
           </div>
 
           <p className="smart-off-note" role="status">
-            {smartOfflineStatusLine(status, on)}
+            {smartOfflineStatusLine(status, on, cleanup)}
             {on && cleanup !== "never" ? " Only episodes it downloaded are ever deleted." : ""}
           </p>
         </div>

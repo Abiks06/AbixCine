@@ -38,6 +38,12 @@ fn open(path: &Path) -> rusqlite::Result<Connection> {
     Ok(db)
 }
 
+fn sidecar_path(path: &Path, suffix: &str) -> PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(suffix);
+    PathBuf::from(os)
+}
+
 /// Open, starting afresh when the file isn't readable as a database: it is only a copy.
 fn open_or_reset(path: &Path) -> rusqlite::Result<Connection> {
     open(path).or_else(|e| {
@@ -49,6 +55,8 @@ fn open_or_reset(path: &Path) -> rusqlite::Result<Connection> {
             return Err(e);
         }
         let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(sidecar_path(path, "-wal"));
+        let _ = std::fs::remove_file(sidecar_path(path, "-shm"));
         open(path)
     })
 }
@@ -191,11 +199,17 @@ mod tests {
     #[test]
     fn a_damaged_file_starts_afresh() {
         let p = std::env::temp_dir().join(format!("abx-library-{}.db", std::process::id()));
+        let wal = sidecar_path(&p, "-wal");
+        let shm = sidecar_path(&p, "-shm");
         std::fs::write(&p, [7u8; 4096]).unwrap();
+        std::fs::write(&wal, [9u8; 1024]).unwrap();
+        std::fs::write(&shm, [9u8; 512]).unwrap();
         let mut db = open_or_reset(&p).unwrap();
         put(&mut db, "progress", "", r#"{"a":1}"#).unwrap();
         assert!(copy(&db, "progress").is_some());
         drop(db);
         let _ = std::fs::remove_file(&p);
+        let _ = std::fs::remove_file(&wal);
+        let _ = std::fs::remove_file(&shm);
     }
 }

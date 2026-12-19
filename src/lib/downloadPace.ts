@@ -16,8 +16,9 @@ const TICK_MS = 2500;
 const RENEW_MS = 8000;
 
 /** Bytes per second for downloads; 0 means no limit. */
-export function paceFor(p: { embed: boolean; waiting: boolean; ahead: number; left: number }): number {
+export function paceFor(p: { embed: boolean; waiting: boolean; paused?: boolean; ahead: number; left: number }): number {
   if (p.embed) return EMBED_RATE;
+  if (p.paused) return 0;
   // The rest of the film is already here: nothing left to compete with.
   if (p.ahead >= p.left - 1) return 0;
   if (p.waiting || p.ahead < 8) return 256 * KB;
@@ -49,9 +50,11 @@ export function useDownloadPace(o: {
       const v = video.current;
       if (!busy || (!embed && !v)) return send(0);
       if (embed) return send(EMBED_RATE);
+      if (v!.paused) return send(0);
       send(
         paceFor({
           embed,
+          paused: v!.paused,
           waiting: !v!.paused && v!.readyState < 3,
           ahead: Math.max(0, bufferEnd(v!) - v!.currentTime),
           left: Number.isFinite(v!.duration) ? v!.duration - v!.currentTime : Infinity,

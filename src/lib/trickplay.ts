@@ -21,6 +21,7 @@ interface SheetLayout {
   rows: number;
   width: number;
   height: number;
+  jobId?: number | null;
 }
 
 /** Which sheet, and where on it, holds the picture nearest `t`. */
@@ -43,15 +44,20 @@ export class LocalSheets {
   private frames = new Map<number, string>();
   private canvas = document.createElement("canvas");
   private disposed = false;
+  private jobId: number | null = null;
+  private retryTimers = new Set<number>();
 
   constructor(private path: string) {
     void invoke<SheetLayout>("trickplay_start", { path }).then(
       (l) => {
         this.layout = l;
+        this.jobId = l.jobId ?? null;
         this.canvas.width = l.width;
         this.canvas.height = l.height;
-        // Left before it was set up: the stop went out first, so send another.
-        if (this.disposed) void invoke("trickplay_stop").catch(() => {});
+        // Left before it was set up: only stop our own job, never the next video's.
+        if (this.disposed && this.jobId != null) {
+          void invoke("trickplay_stop", { path: this.path, jobId: this.jobId }).catch(() => {});
+        }
       },
       () => {}, // not a library file, no FFmpeg: the hidden player does it all
     );
@@ -63,7 +69,13 @@ export class LocalSheets {
       p = invoke<ArrayBuffer>("trickplay_sheet", { path: this.path, index: i }).then(
         (b) => createImageBitmap(new Blob([b], { type: "image/jpeg" })),
       ).catch(() => {
-        window.setTimeout(() => this.sheets.delete(i), SHEET_RETRY_MS);
+        if (!this.disposed) {
+          const timer = window.setTimeout(() => {
+            this.retryTimers.delete(timer);
+            this.sheets.delete(i);
+          }, SHEET_RETRY_MS);
+          this.retryTimers.add(timer);
+        }
         return null;
       });
       this.sheets.set(i, p);
@@ -89,7 +101,9 @@ export class LocalSheets {
 
   dispose() {
     this.disposed = true;
-    void invoke("trickplay_stop").catch(() => {});
+    for (const timer of this.retryTimers) window.clearTimeout(timer);
+    this.retryTimers.clear();
+    void invoke("trickplay_stop", { path: this.path, ...(this.jobId != null ? { jobId: this.jobId } : {}) }).catch(() => {});
     for (const p of this.sheets.values()) void p.then((b) => b?.close());
     this.sheets.clear();
     this.frames.clear();

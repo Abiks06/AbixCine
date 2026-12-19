@@ -135,7 +135,7 @@ function RuleRow({ rule }: { rule: SmartOfflineRule }) {
     <li>
       <div>
         <Link to={`/title/${encodeKey(rule.mediaKey)}`} viewTransition>{rule.title}</Link>
-        <span className="muted">Next {rule.keepNext} · {smartOfflineStatusLine(status, true)}</span>
+        <span className="muted">Next {rule.keepNext} · {smartOfflineStatusLine(status, true, rule.cleanup)}</span>
       </div>
       <button type="button" className="btn btn-glass sm" onClick={() => clearSmartOfflineRule(rule.canonicalKey)} aria-label={`Turn off Smart Offline for ${rule.title}`}>Turn off</button>
     </li>
