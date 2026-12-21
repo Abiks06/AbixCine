@@ -296,6 +296,25 @@ describe("source session: a stream that is probably another title", () => {
     expect(session.getSnapshot().verifying.size).toBe(0);
   });
 
+  it("doesn't wait for it when the server was asked by the title's exact id", async () => {
+    const { session } = make([provider("vidrock", [direct("vidrock")])], { vidrock: { ms: 20, runs: 150 * 60, identityMs: 1200 } });
+    session.start(1);
+    await tick(500);
+    expect(session.getSnapshot().pick?.providerId).toBe("vidrock");
+  });
+
+  it("moves off an exact-id pick that turns out to be another title, if it isn't playing yet", async () => {
+    const { session } = make(
+      [provider("vidrock", [direct("vidrock")], 30), provider("right-host", [direct("right-host")], 20)],
+      { vidrock: { ms: 20, runs: 150, identityMs: 1200 }, "right-host": { ms: 300, runs: 151 * 60 } },
+    );
+    session.start(2);
+    await tick(250);
+    expect(session.getSnapshot().pick?.providerId).toBe("vidrock");
+    await tick(2500);
+    expect(session.getSnapshot().pick?.providerId).toBe("right-host");
+  });
+
   it("gives up on a runtime check that hangs and picks anyway", async () => {
     const { session } = make([provider("hangs", [direct("hangs")])], { hangs: { ms: 20, runs: 150 * 60, identityMs: 60_000 } });
     session.start(1);

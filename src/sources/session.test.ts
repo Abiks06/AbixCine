@@ -212,6 +212,41 @@ describe("source session: picking", () => {
     expect(session.getSnapshot().pick?.providerId).toBe("vidrock");
   });
 
+  it("takes another ready stream when the best one's first segment is slow to come", async () => {
+    const confirm = vi.fn(async (c: StreamCandidate) => {
+      const segTtfbMs = c.providerId === "vidrock" ? 3000 : 200;
+      await sleep(segTtfbMs);
+      return { ok: true, segTtfbMs };
+    });
+    const plan = { vidrock: { ms: 20 }, castle: { ms: 20 } };
+    const both = [provider("vidrock", "external", [direct("vidrock")], 30), provider("castle", "external", [direct("castle")], 20)];
+    const { session } = make(both, plan, { confirm });
+    session.start(1);
+    await tick(4000);
+    expect(session.getSnapshot().pick?.providerId).toBe("castle");
+    // With no other stream, slow is still fine.
+    const alone = make(both.slice(0, 1), plan, { confirm }).session;
+    alone.start(1);
+    await tick(4000);
+    expect(alone.getSnapshot().pick?.providerId).toBe("vidrock");
+  });
+
+  it("holds a stream back when its first check shows it is SD", async () => {
+    const confirm = vi.fn(async (c: StreamCandidate) => {
+      await sleep(100);
+      return { ok: true, quality: c.providerId === "vidrock" ? 480 : 1080 };
+    });
+    const check = async (c: StreamCandidate) => ({ ...c, probe: { ok: true, latencyMs: 20 } });
+    const { session } = make(
+      [provider("vidrock", "external", [direct("vidrock")], 30), provider("castle", "external", [direct("castle")], 20)],
+      {},
+      { confirm, probe: check },
+    );
+    session.start(1);
+    await tick(500);
+    expect(session.getSnapshot().pick?.providerId).toBe("castle");
+  });
+
   it("reports empty with each provider's outcome when nothing is found", async () => {
     const { session } = make([
       provider("a", "external", []),

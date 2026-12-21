@@ -657,7 +657,15 @@ export interface StreamCandidate {
   /** Intro/outro ranges in seconds, when the source knows them. */
   skip?: { intro?: [number, number]; outro?: [number, number] };
   /** Filled in by the ranker. */
-  probe?: { ok: boolean; latencyMs: number; quality?: number; qualities?: number[]; error?: string };
+  probe?: {
+    ok: boolean;
+    latencyMs: number;
+    quality?: number;
+    qualities?: number[];
+    error?: string;
+    /** How long the first bytes of its first segment took: the wait the viewer would really have. */
+    segTtfbMs?: number;
+  };
   /** Time this provider's lookup took in the current source race, used to rank time-to-play. */
   lookupMs?: number;
   score?: number;

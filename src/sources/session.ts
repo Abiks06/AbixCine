@@ -105,7 +105,7 @@ export interface SessionDeps {
   /** Check one candidate (captures embeds). */
   probe: (c: StreamCandidate, signal: AbortSignal) => Promise<StreamCandidate>;
   /** Segment-level proof that a stream plays, run on the would-be pick. */
-  confirm: (c: StreamCandidate, signal: AbortSignal) => Promise<{ ok: boolean; quality?: number; error?: string }>;
+  confirm: (c: StreamCandidate, signal: AbortSignal) => Promise<{ ok: boolean; quality?: number; error?: string; segTtfbMs?: number }>;
   /** Re-capture an embed page (stream links expire). */
   capture: (c: StreamCandidate, signal: AbortSignal) => Promise<StreamCandidate>;
   /**
@@ -147,6 +147,8 @@ const CONFIRM_MS = 3500;
  * itself goes first. This is how long the others get before the slow one is given its chance.
  */
 const SLOW_WAIT_MS = 4000;
+/** A first segment slower than this makes it worth looking whether another ready stream starts sooner. */
+const SLOW_SEGMENT_MS = 1500;
 /** A session's stream links are trusted this long before a fresh session replaces it. */
 const SESSION_FRESH_MS = 4 * 60_000;
 /** Nobody watching: stop background captures after this, keep the results. */
@@ -179,6 +181,15 @@ const ANIME_ONLY_DIRECT_IDS = new Set(["hianime", "megaplay", "anizone", "kickas
 const NO_ANIME_DUB_DIRECT_IDS = new Set([
   "vixsrc", "castle", "flixnest", "hexa-direct", "cinejoy", "meowtv", "zxcstreams", "vidrock", "vidlink-direct",
 ]);
+/**
+ * Servers asked by the title's exact id. They answer with this title or with nothing, so their
+ * runtime check can finish after playback has started; servers that search by name still wait for it.
+ */
+const EXACT_ID_PROVIDERS = new Set([
+  "vidlink-direct", "vidrock", "zxcstreams", "vixsrc", "hexa-direct", "meowtv", "megaplay", "hianime",
+  "vidfast", "vidnest", "vidlink", "vidmario", "vidsrcsu", "vidcore",
+]);
+const foundByExactId = (c: StreamCandidate) => EXACT_ID_PROVIDERS.has(c.providerId) && !c.matched;
 const ASIAN_DRAMA_DIRECT_IDS = new Set(["kisskh", "onetouchtv"]);
 const ASIAN_DRAMA_LANGS = new Set(["ko", "zh", "cn", "ja", "th", "tw", "tl", "id", "vi"]);
 
@@ -741,7 +752,7 @@ export class SourceSession {
     const affinity =
       pinned?.providerId === c.providerId && !isCircuitOpen(c.providerId) && !recentlyFailed(c.providerId) ? (pinned.manual ? 40 : 20) : 0;
     // Checked last when it already says it is SD: it can only be a fallback.
-    const sd = isBelowHd(c) && !pinned?.manual ? 100 : 0;
+    const sd = isBelowHd(c) && !this.chosenForShow(c) ? 100 : 0;
     return learnedRank(c.providerId, this.req.media.kind, this.prio[c.providerId] ?? 0) + affinity - sd;
   }
 
@@ -1003,6 +1014,10 @@ export class SourceSession {
         const cur = this.cands.get(key);
         // Nothing to compare, or a check cut short: "unknown", which never holds anything up again.
         if (cur && cur.url === url && !cur.identity) this.put({ ...cur, identity: verdict ?? { status: "unknown" } });
+        // Picked before its length was known, and it is another title after all: move on if it isn't playing yet.
+        if (verdict?.status === "mismatch" && this.pickKey === key && !this.playedKey && !this.manual.has(key) && this.bestReady(key)) {
+          this.pickKey = undefined;
+        }
         this.evaluate();
         this.pump();
         this.changed();
@@ -1156,7 +1171,7 @@ export class SourceSession {
     if (!best) return;
     const key = candKey(best);
     // Its runtime check finishing (or giving up) re-evaluates, and commits then.
-    const identityPending = () => !this.pickAny && this.identityInflight.has(key);
+    const identityPending = () => !this.pickAny && !foundByExactId(best) && this.identityInflight.has(key);
     if (!this.needsConfirm(best)) {
       if (identityPending()) return;
       return this.setPick(key);
@@ -1172,7 +1187,7 @@ export class SourceSession {
     const timer = setTimeout(() => ctl.abort(), CONFIRM_MS);
     this.deps
       .confirm(best, ctl.signal)
-      .catch((e: unknown) => ({ ok: false, error: e instanceof Error ? e.message : "timeout" }) as { ok: boolean; quality?: number; error?: string })
+      .catch((e: unknown) => ({ ok: false, error: e instanceof Error ? e.message : "timeout" }) as { ok: boolean; quality?: number; error?: string; segTtfbMs?: number })
       .then((res) => {
         clearTimeout(timer);
         cleanup();
@@ -1194,7 +1209,19 @@ export class SourceSession {
           return;
         }
         if (res.ok || unsure) {
-          if (res.ok && res.quality && !cur.probe.quality) this.put({ ...cur, quality: res.quality, probe: { ...cur.probe, quality: res.quality } });
+          if (res.ok) {
+            const quality = cur.probe.quality ?? res.quality;
+            this.put({ ...cur, quality: cur.quality ?? quality, probe: { ...cur.probe, quality, ...(res.segTtfbMs != null ? { segTtfbMs: res.segTtfbMs } : {}) } });
+            // The size only just became known, or it starts slowly: another ready stream may be better now.
+            const doubtful = !this.pickAny && (this.tier(this.cands.get(key)!) === TIER_SD || (res.segTtfbMs ?? 0) > SLOW_SEGMENT_MS);
+            const better = doubtful ? this.bestReady() : undefined;
+            if (doubtful && (!better || candKey(better) !== key)) {
+              this.pump();
+              this.evaluate();
+              this.changed();
+              return;
+            }
+          }
           if (identityPending()) {
             this.changed();
             return;

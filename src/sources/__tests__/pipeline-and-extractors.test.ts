@@ -212,7 +212,7 @@ describe("validateManifest and playCheck regressions", () => {
     );
 
     const result = await playCheck(directCand("vixsrc", "https://cdn.example/master.m3u8"));
-    expect(result).toEqual({ ok: true, quality: undefined });
+    expect(result).toEqual({ ok: true, quality: undefined, segTtfbMs: expect.any(Number) });
     expect(seenHeaders.length).toBe(3);
     expect(seenHeaders[1]).toMatchObject({ Range: "bytes=0-65535" });
     expect(seenHeaders[2]).toBeUndefined();

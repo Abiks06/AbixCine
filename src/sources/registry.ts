@@ -484,7 +484,9 @@ async function fetchRetry(url: string, init: RequestInit): Promise<Response> {
   return fetch(url, init);
 }
 
-async function readHead(url: string, signal: AbortSignal): Promise<{ status: number; bytes: Uint8Array }> {
+async function readHead(url: string, signal: AbortSignal): Promise<{ status: number; bytes: Uint8Array; ttfbMs?: number }> {
+  const t0 = performance.now();
+  let ttfbMs: number | undefined;
   let res = await fetchRetry(url, { signal, headers: { Range: "bytes=0-65535" } });
   // Some CDNs reject Range requests (400/403); retry once without Range and cancel after 64 KB.
   if (res.status === 400 || res.status === 403) {
@@ -503,6 +505,7 @@ async function readHead(url: string, signal: AbortSignal): Promise<{ status: num
   while (n < 65536) {
     const { done, value } = await reader.read();
     if (done || !value) break;
+    ttfbMs ??= Math.round(performance.now() - t0);
     const take = Math.min(value.length, 65536 - n);
     parts.push(take < value.length ? value.subarray(0, take) : value);
     n += take;
@@ -511,7 +514,7 @@ async function readHead(url: string, signal: AbortSignal): Promise<{ status: num
   const out = new Uint8Array(n);
   let o = 0;
   for (const p of parts) (out.set(p, o), (o += p.length));
-  return { status: res.status, bytes: out };
+  return { status: res.status, bytes: out, ttfbMs };
 }
 
 const firstUri = (playlist: string) => playlist.split(/\r?\n/).map((l) => l.trim()).find((l) => l && !l.startsWith("#"));
@@ -521,7 +524,10 @@ const firstUri = (playlist: string) => playlist.split(/\r?\n/).map((l) => l.trim
  * segment's bytes must be video (or, for AES-encrypted streams, a real non-empty segment);
  * for DASH, valid MPD structure; for files, the first bytes must be an MP4/WebM/TS header.
  */
-export async function playCheck(c: StreamCandidate, signal?: AbortSignal): Promise<{ ok: boolean; quality?: number; error?: string }> {
+export async function playCheck(
+  c: StreamCandidate,
+  signal?: AbortSignal,
+): Promise<{ ok: boolean; quality?: number; error?: string; segTtfbMs?: number }> {
   if (/^magnet:/i.test(c.url)) return { ok: true };
   if (isUrlTokenExpired(c.url)) return { ok: false, error: "token expired" };
   const { ctl, cleanup } = linkSignal(signal);
@@ -554,9 +560,9 @@ export async function playCheck(c: StreamCandidate, signal?: AbortSignal): Promi
     const seg = firstUri(text);
     if (!seg) return { ok: false, error: "no segments" };
     const encrypted = /#EXT-X-KEY:METHOD=(AES-128|SAMPLE-AES)/.test(text);
-    const { status, bytes } = await readHead(new URL(seg, base).toString(), ctl.signal);
+    const { status, bytes, ttfbMs } = await readHead(new URL(seg, base).toString(), ctl.signal);
     if (status >= 400) return { ok: false, error: `segment HTTP ${status}` };
-    if (looksLikeMedia(bytes) || (encrypted && bytes.length > 1024)) return { ok: true, quality };
+    if (looksLikeMedia(bytes) || (encrypted && bytes.length > 1024)) return { ok: true, quality, ...(ttfbMs != null ? { segTtfbMs: ttfbMs } : {}) };
     return { ok: false, error: "segments aren't video" };
   } catch (e: unknown) {
     if (signal?.aborted) return { ok: false, error: "AbortError" };
@@ -760,6 +766,9 @@ export function score(c: StreamCandidate, preferred: number, priority: number, r
   const ms = avg == null ? c.probe.latencyMs : c.probe.latencyMs * 0.6 + avg * 0.4;
   const startupMs = ms + (c.lookupMs ?? getHealth(c.providerId).lookupMs ?? 0);
   const latency = Math.min(startupMs, 12000) / 12000;
+  // Measured only on a stream about to be picked, so a normal answer costs nothing: otherwise the
+  // streams nobody measured would win. A slow one loses up to 35 points at four seconds.
+  const slowStart = (Math.min(Math.max((c.probe.segTtfbMs ?? 0) - 800, 0), 3200) / 3200) * 35;
   const rel = reliability(c.providerId);
   const circuitOpen = isCircuitOpen(c.providerId);
   const shaky = 12 * recentFailureFactor(c.providerId);
@@ -808,7 +817,7 @@ export function score(c: StreamCandidate, preferred: number, priority: number, r
   return {
     ...c,
     why,
-    score: own + localBonus + qScore * 40 - latency * 20 + (rel - 0.5) * 20 + memory - shaky - tripped - languageMiss - audioMiss - broken - cantDecode - mayNotDecode - otherTitle + priority * 0.5,
+    score: own + localBonus + qScore * 40 - latency * 20 - slowStart + (rel - 0.5) * 20 + memory - shaky - tripped - languageMiss - audioMiss - broken - cantDecode - mayNotDecode - otherTitle + priority * 0.5,
   };
 }
 
