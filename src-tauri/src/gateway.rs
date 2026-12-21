@@ -205,6 +205,7 @@ async fn route(req: Request<Incoming>) -> Result<Response<Body>, Infallible> {
         return Ok(with_allowed_origin(plain(StatusCode::NOT_FOUND, "not found"), origin.as_deref()));
     }
 
+    let feeds = crate::remote_media::token_in_query(&rest);
     // Same request shape the abxs: handler sees: method, Range header, proxy query.
     let mut b = Request::builder().method(req.method().clone()).uri(format!("http://127.0.0.1:{}{rest}", gw.port));
     if let Some(r) = req.headers().get(header::RANGE) {
@@ -219,8 +220,13 @@ async fn route(req: Request<Incoming>) -> Result<Response<Body>, Infallible> {
         Proxied::Full(r) => full(with_allowed_origin(r, origin.as_deref())),
         Proxied::Stream { head, prefix, rest } => {
             let first = (!prefix.is_empty()).then(|| Ok::<_, std::io::Error>(Frame::data(Bytes::from(prefix))));
-            let tail = futures_util::stream::unfold(Some(rest), |state| async move {
+            let tail = futures_util::stream::unfold(Some(rest), move |state| async move {
                 let mut res = state?;
+                if let Some(token) = feeds {
+                    if !crate::remote_media::wait_for_room(token).await {
+                        return None;
+                    }
+                }
                 match stream::next_chunk(&mut res, stream::BODY_IDLE).await {
                     Ok(Some(c)) => Some((Ok(Frame::data(c)), Some(res))),
                     Ok(None) => None,
@@ -268,6 +274,11 @@ fn local_mime_type(path: &Path) -> &'static str {
 /// Build the loopback gateway URL for a live local-HLS transmux asset, or `None` if gateway isn't running.
 pub fn local_hls_url(dir_name: &str, file_name: &str) -> Option<String> {
     GATEWAY.get().map(|g| format!("{}/local-hls/{dir_name}/{file_name}", g.base))
+}
+
+/// The address FFmpeg reads an online file from: the proxy, marked with the conversion it feeds.
+pub(crate) fn remote_input_url(query: &str, token: u64) -> Option<String> {
+    GATEWAY.get().map(|g| format!("{}/p?{query}&s={token}", g.base))
 }
 
 fn parse_local_hls_parts(rest: &str) -> Option<(&str, &str)> {
@@ -370,6 +381,7 @@ async fn serve_local_hls_asset(
         return with_allowed_origin(plain(StatusCode::NOT_FOUND, "cache not ready"), origin);
     };
     let target = cache_root.join(dir).join(file);
+    crate::remote_media::note_requested(dir, file);
     if !target.starts_with(cache_root.as_ref()) {
         return with_allowed_origin(plain(StatusCode::FORBIDDEN, "forbidden path"), origin);
     }

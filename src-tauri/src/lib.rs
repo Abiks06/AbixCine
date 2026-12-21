@@ -4,6 +4,7 @@ mod downloads;
 mod gateway;
 mod library_db;
 mod pace;
+mod remote_media;
 mod snap;
 mod shield;
 mod stream;
@@ -1815,6 +1816,7 @@ mod local_media_tests {
                 Path::new("ffmpeg"),
                 Path::new("."),
                 Path::new("ep.mkv"),
+                &[],
                 seek,
                 None,
                 false,
@@ -1840,7 +1842,8 @@ mod local_media_tests {
         assert!(warm.windows(2).any(|w| w == ["-c:a", "aac"]));
         assert!(!warm.iter().any(|a| a == "-ss"));
         let (seeked, _) = args(true, 61.5);
-        assert!(seeked.windows(2).any(|w| w == ["-ss", "61.500"]));
+        // Just past the key frame it is meant to start at (see `local_hls_command`).
+        assert!(seeked.windows(2).any(|w| w == ["-ss", "61.700"]));
     }
 
     #[test]
@@ -2100,6 +2103,7 @@ fn local_hls_command(
     ffmpeg: &Path,
     dir: &Path,
     canonical: &Path,
+    input_args: &[&str],
     seek_offset_sec: f64,
     chosen_audio: Option<u32>,
     transcode: bool,
@@ -2119,9 +2123,13 @@ fn local_hls_command(
         .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"])
         .args(hdr_device_args(ffmpeg, transcode, hdr));
     if seek_offset_sec > 0.0 {
-        command.args(["-ss", &format!("{seek_offset_sec:.3}")]);
+        // FFmpeg steps back 0.13 s before it looks for a key frame, so asking for the exact time of
+        // one lands on the one before it. A copied picture still starts at the key frame itself.
+        let ask = if transcode { seek_offset_sec } else { seek_offset_sec + 0.2 };
+        command.args(["-ss", &format!("{ask:.3}")]);
     }
     command
+        .args(input_args)
         .arg("-i")
         .arg(canonical)
         // `V` (capital) skips attached pictures: `v:0` picked an MKV's embedded cover JPEG over the film.
@@ -2327,6 +2335,7 @@ fn prewarm_local_media_file(
         &ffmpeg,
         &dir,
         &canonical,
+        &[],
         0.0,
         None,
         transcode,
@@ -2506,6 +2515,7 @@ fn protected_cache_paths(mut preserve: Vec<PathBuf>) -> Vec<PathBuf> {
     if let Some(w) = local_prewarm_slot().as_ref() {
         preserve.push(w.dir.clone());
     }
+    preserve.extend(remote_media::active_dir());
     preserve
 }
 
@@ -2661,6 +2671,8 @@ fn prepare_local_media_file(
         start_at_sec
             .filter(|s| s.is_finite() && *s > 30.0 && duration_sec.is_none_or(|d| *s < d - 10.0))
             .map(|s| (s - 4.0).max(0.0))
+            // A copied picture can only start at a key frame: the clock and subtitles need its real time.
+            .map(|s| if transcode { s } else { remote_media::key_frame_before(&ffprobe, &canonical, false, s).unwrap_or(s) })
             .unwrap_or(0.0)
     } else {
         0.0
@@ -2746,6 +2758,7 @@ fn prepare_local_media_file(
                 &ffmpeg,
                 &active_hls_dir,
                 &canonical,
+                &[],
                 seek_offset_sec,
                 chosen_audio,
                 transcode,
@@ -3053,7 +3066,7 @@ fn prepare_local_media_file(
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-struct LocalAudioTrack {
+pub(crate) struct LocalAudioTrack {
     /// Audio-relative index, as `prepare_local_media`'s `audioIndex` takes it.
     index: u32,
     codec: String,
@@ -4118,6 +4131,10 @@ pub fn run() {
             scan_library,
             prepare_local_media,
             cancel_local_prepare,
+            remote_media::probe_remote_media,
+            remote_media::start_remote_media,
+            remote_media::remote_media_covers,
+            remote_media::stop_remote_media,
             prewarm_local_media,
             cancel_local_prewarm,
             disk_free_bytes,

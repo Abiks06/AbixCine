@@ -1731,7 +1731,8 @@ thread_local! {
 fn loopback_allowed_for_tests() -> bool {
     #[cfg(test)]
     {
-        TEST_ALLOW_LOOPBACK.with(|c| c.get())
+        // The converter's ignored test may be pointed at a server on this PC (see remote_media_tests).
+        TEST_ALLOW_LOOPBACK.with(|c| c.get()) || std::env::var("ABX_REMOTE").is_ok_and(|u| u.starts_with("http://127.0.0.1"))
     }
     #[cfg(not(test))]
     {
