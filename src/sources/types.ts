@@ -665,6 +665,10 @@ export interface StreamCandidate {
     error?: string;
     /** How long the first bytes of its first segment took: the wait the viewer would really have. */
     segTtfbMs?: number;
+    /** How far its bitrate falls short of a clean picture at its size, 0 to 1 (hd.ts, bitrateShortfall). */
+    thin?: number;
+    /** Its best version is dead: the best one that does play. The player starts there. */
+    worksUpTo?: number;
   };
   /** Time this provider's lookup took in the current source race, used to rank time-to-play. */
   lookupMs?: number;

@@ -45,6 +45,7 @@ import type { StreamCandidate } from "../sources/types";
 import type { SourceSession } from "../sources/session";
 import { getDetail, peekDetail } from "../lib/catalog";
 import type { Media, MediaDetail } from "../lib/types";
+import { normalizeVideoResolution } from "../lib/downloadRank";
 import { AudioToggle } from "./AudioToggle";
 import { Icon } from "./Icon";
 import { loadShowSpeed, saveShowSpeed, showKeyFor } from "../lib/showSpeed";
@@ -512,7 +513,13 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     if (c.kind === "embed") logPlayback(playbackLogLine("playing", c, { afterMs: performance.now() - attachStartRef.current }));
     session.report(key, true, {
       latencyMs: Math.max(1, Math.round(performance.now() - attachStartRef.current)),
-      quality: video.current?.videoHeight || videoHeightRef.current,
+      // By width too: a widescreen 1920×800 film is 1080p, not "800p".
+      quality: normalizeVideoResolution(video.current?.videoWidth, video.current?.videoHeight || videoHeightRef.current),
+      // With several versions, this may be a lower one it only started on.
+      onlySize:
+        c.kind !== "embed" &&
+        !!video.current?.videoWidth &&
+        (hlsRef.current ? hlsRef.current.levels.length === 1 : !shakaRef.current || dashHeightsRef.current.length === 1),
       // The element's own length is the strongest evidence of which title is really playing.
       durationSec: video.current?.duration,
     });

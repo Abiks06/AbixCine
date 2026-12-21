@@ -416,6 +416,108 @@ describe("source session: HD first, SD only when there is nothing else", () => {
   });
 });
 
+describe("source session: the wanted quality before the quickest server", () => {
+  /** VidRock answers at once in 720p; Cinejoy needs `ms` to find the title in 1080p. */
+  const pair = (ms: number, extra: Partial<SessionDeps> = {}, cinejoy: StreamCandidate[] = [direct("cinejoy")]) =>
+    make(
+      [provider("vidrock", "external", [direct("vidrock")], 24.5), provider("cinejoy", "external", () => sleep(ms).then(() => cinejoy), 22.5)],
+      { vidrock: { ms: 100, quality: 720 }, cinejoy: { ms: 400, quality: 1080 } },
+      extra,
+    );
+  const picked = (s: SourceSession) => s.getSnapshot().pick?.providerId;
+
+  it("waits for the 1080p server instead of starting in 720p, and starts the moment it is ready", async () => {
+    const { session } = pair(4000);
+    session.start(3);
+    await tick(3900);
+    expect(picked(session)).toBeUndefined();
+    await tick(700);
+    expect(picked(session)).toBe("cinejoy");
+  });
+
+  it("picks 1080p over a 720p server with a far better record", async () => {
+    for (let i = 0; i < 8; i++) recordPlayback(request("tmdb:movie:other"), { ...direct("vidrock"), probe: { ok: true, latencyMs: 80 } }, true);
+    recordPlayback(request(), { ...direct("vidrock"), probe: { ok: true, latencyMs: 80 } }, true);
+    const { session } = pair(4000);
+    session.start(3);
+    await tick(5000);
+    expect(picked(session)).toBe("cinejoy");
+  });
+
+  it("starts in 720p once nothing better is coming, and after a few seconds at most", async () => {
+    const none = pair(1500, {}, []).session;
+    none.start(3);
+    await tick(1400);
+    expect(picked(none)).toBeUndefined();
+    await tick(200);
+    expect(picked(none)).toBe("vidrock");
+
+    const never = pair(60_000).session;
+    never.start(3);
+    await tick(5900);
+    expect(picked(never)).toBeUndefined();
+    await tick(400);
+    expect(picked(never)).toBe("vidrock");
+  });
+
+  it("doesn't wait when 720p is what the viewer asked for, or when they press play now", async () => {
+    const wants720 = pair(4000, { settings: { ...getSettings(), preferredQuality: 720 } }).session;
+    wants720.start(3);
+    await tick(700);
+    expect(picked(wants720)).toBe("vidrock");
+
+    const impatient = pair(4000).session;
+    impatient.start(3);
+    await tick(700);
+    impatient.pickNow();
+    await tick(50);
+    expect(picked(impatient)).toBe("vidrock");
+  });
+
+  it("doesn't wait for a server that keeps failing", async () => {
+    for (let i = 0; i < CIRCUIT_STREAK_THRESHOLD - 1; i++) recordLookupFailure("cinejoy", 12_000);
+    const { session } = pair(4000);
+    session.start(3);
+    await tick(800);
+    expect(picked(session)).toBe("vidrock");
+  });
+
+  it("moves a title page's pick up to 1080p when it arrives late, but never a stream being played", async () => {
+    const preview = pair(7500).session;
+    preview.start(1);
+    await tick(6500);
+    expect(picked(preview)).toBe("vidrock");
+    await tick(3000);
+    expect(picked(preview)).toBe("cinejoy");
+
+    const playing = pair(7500).session;
+    playing.start(3);
+    await tick(6500);
+    playing.report(candKey(playing.getSnapshot().pick!), true, { quality: 720 });
+    await tick(3000);
+    expect(picked(playing)).toBe("vidrock");
+    // Checked and ready to switch to, not left on standby.
+    expect(playing.find("cinejoy")?.probe?.ok).toBe(true);
+  });
+
+  it("keeps checking past a pile of 720p streams until one is full quality", async () => {
+    const many = ["a", "b", "c", "d", "e", "f", "g"].map((id) => provider(id, "external", [direct(id)], 30));
+    const plan: Plan = Object.fromEntries(many.map((p) => [p.id, { ms: 100, quality: 720 }]));
+    const { session } = make([...many, provider("cinejoy", "external", [direct("cinejoy")], 5)], { ...plan, cinejoy: { ms: 400, quality: 1080 } });
+    session.start(3);
+    await tick(1500);
+    expect(picked(session)).toBe("cinejoy");
+  });
+
+  it("leaves a 720p server the viewer chose for this show alone", async () => {
+    recordPlayback(request(), { ...direct("vidrock"), probe: { ok: true, latencyMs: 80 } }, true, { manual: true });
+    const { session } = pair(300);
+    session.start(3);
+    await tick(1500);
+    expect(picked(session)).toBe("vidrock");
+  });
+});
+
 describe("source session: anime servers first", () => {
   const anime: PlaybackRequest = { media: { key: "anilist:1", kind: "anime", title: "Anime", overview: "", genres: [] }, episode: 1, audio: "sub" };
   /** Anime servers `first` (direct), plus one movie/TV server held for the second wave. */

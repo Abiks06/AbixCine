@@ -263,6 +263,38 @@ describe("cinejoyProvider", () => {
   });
 });
 
+describe("cinejoyProvider with a server that hangs", () => {
+  it("hands over the stream it has instead of waiting for the slowest server", async () => {
+    mockHttpFetch.mockImplementation(async (url: string, _h: unknown, init?: { body?: string }) => {
+      if (url === "https://api.wing.st/servers") return ok(url, { servers: ["Nebula", "Lisbon", "Light"].map((name) => ({ name, status: "ok" })) });
+      if (url.startsWith("https://enc-dec.app/api/enc-cinejoy?url=")) {
+        const server = new URL(decodeURIComponent(url.split("url=")[1])).searchParams.get("server")!;
+        if (server === "Nebula") return new Promise(() => {});
+        return encOk(url, { data: btoa(`req-${server}`).replace(/=+$/, ""), state: { server } });
+      }
+      if (url === "https://enc-dec.app/api/dec-cinejoy") {
+        const { state } = JSON.parse(init!.body!);
+        return encOk(url, { status: 200, data: { stream: [{ type: "hls", playlist: `https://${state.server.toLowerCase()}.example/master.m3u8` }] } });
+      }
+      return notFound(url);
+    });
+    mockHttpFetchBytes.mockImplementation(async (url: string) => ({ status: 200, url, bytes: new Uint8Array([1, 2, 3]).buffer }));
+
+    const out = await cinejoyProvider.find(movieReq(), makeSettings(), signal());
+    expect(out.map((c) => c.label)).toEqual(["Cinejoy · Lisbon · HLS", "Cinejoy · Light · HLS"]);
+
+    // The hung request gave its place back: all three slots of the shared queue are free again.
+    const asked: string[] = [];
+    mockHttpFetch.mockImplementation((url: string) => (asked.push(url), new Promise(() => {})));
+    const ctl = new AbortController();
+    const calls = ["a", "b", "c"].map((p) => encDec(p, {}, ctl.signal).catch(() => null));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(asked).toHaveLength(3);
+    ctl.abort();
+    await Promise.all(calls);
+  });
+});
+
 describe("meowtvProvider", () => {
   it("caps duplicate subtitle tracks per language", () => {
     const subs = trimMeowSubtitles([

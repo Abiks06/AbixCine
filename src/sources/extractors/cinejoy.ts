@@ -27,6 +27,8 @@ const SERVERS_TTL_MS = 30 * 60_000;
 const PREFERRED_SERVERS = ["Nebula", "Lisbon", "Light"];
 const FALLBACK_SERVERS = ["Orion"];
 const MAX_PARALLEL = 3;
+/** Once one server has the title, how long the others get: one that hangs must not hold back the stream that's there. */
+const STRAGGLER_MS = 1500;
 
 interface CinejoyServer {
   name?: string;
@@ -165,17 +167,36 @@ export const cinejoyProvider: SourceProvider = {
       const fallback = ordered.filter((n) => FALLBACK_SERVERS.includes(n));
 
       type ServerResult = { name: string; streams: CinejoyStream[]; err?: unknown };
-      const run = (names: string[]): Promise<ServerResult[]> =>
-        Promise.all(
-          names.map(async (name): Promise<ServerResult> => {
+      const run = async (names: string[]): Promise<ServerResult[]> => {
+        const done: (ServerResult | undefined)[] = names.map(() => undefined);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let enough = () => {};
+        // Ends the ones left behind: they would go on holding places in the queue other servers share (encdec.ts).
+        const ctl = new AbortController();
+        const stop = () => ctl.abort();
+        signal.addEventListener("abort", stop, { once: true });
+        const stragglersOut = new Promise<void>((resolve) => (enough = resolve));
+        const all = Promise.all(
+          names.map(async (name, i) => {
             try {
-              return { name, streams: await resolveServer(meta, req, name, signal) };
+              done[i] = { name, streams: await resolveServer(meta, req, name, ctl.signal) };
             } catch (err) {
               if (isAbortError(err) || signal.aborted) throw err;
-              return { name, streams: [], err };
+              done[i] = { name, streams: [], err };
             }
+            if (done[i]?.streams.length) timer ??= setTimeout(enough, STRAGGLER_MS);
           }),
         );
+        try {
+          await Promise.race([all, stragglersOut]);
+        } finally {
+          clearTimeout(timer);
+          signal.removeEventListener("abort", stop);
+          stop();
+        }
+        // Still in the servers' own order, best first.
+        return done.filter((r): r is ServerResult => !!r);
+      };
 
       let results = await run(primary);
       if (!results.some((r) => r.streams.length) && fallback.length && !signal.aborted) {

@@ -16,6 +16,7 @@ import {
   serverHealthScore,
 } from "./health";
 import { downloadsProvider } from "./downloads";
+import { bitrateShortfall, hlsVariants, isBelowWanted, mp4Quality, versionsToPlay } from "./hd";
 import { kisskhProvider } from "./kisskh";
 import { localProvider } from "./local";
 import { DEFAULT_UA, httpFetch, isUrlTokenExpired, localFileUrl, native, normalizeHeaders, proxyUrl, sniff, unwrapProxyUrl } from "./native";
@@ -426,7 +427,7 @@ const QUICK_CHECK_MS = 5000;
 export async function quickCheck(
   c: StreamCandidate,
   signal?: AbortSignal,
-): Promise<{ ok: boolean; quality?: number; qualities?: number[]; error?: string }> {
+): Promise<{ ok: boolean; quality?: number; qualities?: number[]; thin?: number; error?: string }> {
   if (c.kind === "embed" || /^magnet:/i.test(c.url)) return { ok: true };
   if (isUrlTokenExpired(c.url)) return { ok: false, error: "token expired" };
   if (c.kind === "file") return playCheck(c, signal);
@@ -438,7 +439,9 @@ export async function quickCheck(
     const text = await res.text();
     const validation = validateManifest(text, res.url || c.url, res.headers?.get?.("content-type") ?? undefined);
     if (!validation.ok) return { ok: false, error: validation.error ?? "not a playlist" };
-    return { ok: true, quality: validation.quality, ...(validation.qualities ? { qualities: validation.qualities } : {}) };
+    const variants = hlsVariants(text);
+    const thin = bitrateShortfall(versionsToPlay(variants)[0], variants);
+    return { ok: true, quality: validation.quality, ...(validation.qualities ? { qualities: validation.qualities } : {}), ...(thin ? { thin } : {}) };
   } catch (e: unknown) {
     if (signal?.aborted) return { ok: false, error: "AbortError" };
     if (e instanceof Error && e.name === "AbortError") return { ok: false, error: "timeout" };
@@ -520,14 +523,37 @@ async function readHead(url: string, signal: AbortSignal): Promise<{ status: num
 const firstUri = (playlist: string) => playlist.split(/\r?\n/).map((l) => l.trim()).find((l) => l && !l.startsWith("#"));
 
 /**
- * Prove a stream plays: for HLS, master playlist → a variant → its first segment, and that
- * segment's bytes must be video (or, for AES-encrypted streams, a real non-empty segment);
- * for DASH, valid MPD structure; for files, the first bytes must be an MP4/WebM/TS header.
+ * One HLS version: its playlist answers, and its first segment is video (or, for AES-encrypted
+ * streams, a real non-empty segment).
+ */
+async function checkSegments(text: string, base: string, signal: AbortSignal): Promise<{ ok: boolean; error?: string; segTtfbMs?: number }> {
+  const seg = firstUri(text);
+  if (!seg) return { ok: false, error: "no segments" };
+  const encrypted = /#EXT-X-KEY:METHOD=(AES-128|SAMPLE-AES)/.test(text);
+  const { status, bytes, ttfbMs } = await readHead(new URL(seg, base).toString(), signal);
+  if (status >= 400) return { ok: false, error: `segment HTTP ${status}` };
+  if (looksLikeMedia(bytes) || (encrypted && bytes.length > 1024)) return { ok: true, ...(ttfbMs != null ? { segTtfbMs: ttfbMs } : {}) };
+  return { ok: false, error: "segments aren't video" };
+}
+
+async function checkVariant(url: string, signal: AbortSignal) {
+  const res = await fetchRetry(url, { signal });
+  if (!res.ok) return { ok: false, error: `variant HTTP ${res.status}` };
+  const text = await res.text();
+  const validation = validateManifest(text, res.url || url, res.headers?.get?.("content-type") ?? undefined);
+  if (!validation.ok) return { ok: false, error: validation.error ?? "invalid variant playlist" };
+  return checkSegments(text, res.url || url, signal);
+}
+
+/**
+ * Prove a stream plays: for HLS, the version the player would start on, down to its first segment
+ * (when that one is dead, the next best: `worksUpTo` says how far the stream is good); for DASH,
+ * valid MPD structure; for files, the first bytes must be an MP4/WebM/TS header.
  */
 export async function playCheck(
   c: StreamCandidate,
   signal?: AbortSignal,
-): Promise<{ ok: boolean; quality?: number; error?: string; segTtfbMs?: number }> {
+): Promise<{ ok: boolean; quality?: number; error?: string; segTtfbMs?: number; thin?: number; worksUpTo?: number }> {
   if (/^magnet:/i.test(c.url)) return { ok: true };
   if (isUrlTokenExpired(c.url)) return { ok: false, error: "token expired" };
   const { ctl, cleanup } = linkSignal(signal);
@@ -535,35 +561,37 @@ export async function playCheck(
   try {
     if (c.kind === "file") {
       const { status, bytes } = await readHead(c.url, ctl.signal);
-      return looksLikeMedia(bytes) ? { ok: true } : { ok: false, error: status >= 400 ? `HTTP ${status}` : "not a video file" };
+      const quality = mp4Quality(bytes);
+      return looksLikeMedia(bytes) ? { ok: true, ...(quality ? { quality } : {}) } : { ok: false, error: status >= 400 ? `HTTP ${status}` : "not a video file" };
     }
     if (c.kind !== "hls" && c.kind !== "dash") return { ok: true };
     const res = await fetchRetry(c.url, { signal: ctl.signal });
     if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
-    let text = await res.text();
+    const text = await res.text();
     const validation = validateManifest(text, res.url || c.url, res.headers?.get?.("content-type") ?? undefined);
     if (!validation.ok) return { ok: false, error: validation.error ?? "not a playlist" };
     if (validation.kind === "dash") return { ok: true, quality: validation.quality };
     const quality = validation.quality;
-    let base = res.url || c.url;
-    if (text.includes("#EXT-X-STREAM-INF")) {
-      const variant = firstUri(text);
-      if (!variant) return { ok: false, error: "empty playlist" };
-      const vu = new URL(variant, base).toString();
-      const vr = await fetchRetry(vu, { signal: ctl.signal });
-      if (!vr.ok) return { ok: false, error: `variant HTTP ${vr.status}` };
-      text = await vr.text();
-      const varValidation = validateManifest(text, vr.url || vu, vr.headers?.get?.("content-type") ?? undefined);
-      if (!varValidation.ok) return { ok: false, error: varValidation.error ?? "invalid variant playlist" };
-      base = vr.url || vu;
+    const base = res.url || c.url;
+    if (!text.includes("#EXT-X-STREAM-INF")) {
+      const check = await checkSegments(text, base, ctl.signal);
+      return check.ok ? { ...check, quality } : check;
     }
-    const seg = firstUri(text);
-    if (!seg) return { ok: false, error: "no segments" };
-    const encrypted = /#EXT-X-KEY:METHOD=(AES-128|SAMPLE-AES)/.test(text);
-    const { status, bytes, ttfbMs } = await readHead(new URL(seg, base).toString(), ctl.signal);
-    if (status >= 400) return { ok: false, error: `segment HTTP ${status}` };
-    if (looksLikeMedia(bytes) || (encrypted && bytes.length > 1024)) return { ok: true, quality, ...(ttfbMs != null ? { segTtfbMs: ttfbMs } : {}) };
-    return { ok: false, error: "segments aren't video" };
+    const variants = hlsVariants(text);
+    const [wanted, ...lower] = versionsToPlay(variants);
+    if (!wanted) return { ok: false, error: "empty playlist" };
+    let dead: string | undefined;
+    for (const v of [wanted, ...lower]) {
+      const check = await checkVariant(new URL(v.uri, base).toString(), ctl.signal);
+      if (!check.ok) {
+        dead ??= check.error;
+        continue;
+      }
+      const thin = bitrateShortfall(v, variants);
+      const reduced = v.quality < wanted.quality;
+      return { ...check, quality: reduced ? v.quality : quality, ...(thin ? { thin } : {}), ...(reduced ? { worksUpTo: v.quality } : {}) };
+    }
+    return { ok: false, error: dead };
   } catch (e: unknown) {
     if (signal?.aborted) return { ok: false, error: "AbortError" };
     if (e instanceof Error && e.name === "AbortError") return { ok: false, error: "timeout" };
@@ -643,6 +671,7 @@ export async function probeCandidate(c: StreamCandidate, signal?: AbortSignal): 
           latencyMs,
           quality: check.quality ?? c.quality,
           ...(check.qualities?.length ? { qualities: check.qualities } : {}),
+          ...(check.thin ? { thin: check.thin } : {}),
         },
       }
     : { ...c, probe: { ok: false, latencyMs, error: check.error } };
@@ -749,6 +778,16 @@ export async function probeHedged(candidates: StreamCandidate[], opts: HedgedPro
 }
 
 /**
+ * What a stream loses for being smaller than the viewer asked for, on top of its lower quality score.
+ * Speed and track record together used to outweigh the step from 1080p to 720p, so the quickest
+ * server won with the worse picture. Reasons a stream may be wrong for the viewer altogether (its
+ * language, a format this PC may not play) include this step, so they still count for more.
+ */
+const BELOW_WANTED = 20;
+/** What a stream with next to no bitrate for its size loses: a smeared 1080p is hardly better than a clean 720p. */
+const THIN_PICTURE = 30;
+
+/**
  * Score a candidate. In order of weight:
  *  - verified at all (an unverified server never beats one that proved it has the title);
  *  - plays in AbixCine's own player (direct/captured) rather than as a web page;
@@ -783,23 +822,26 @@ export function score(c: StreamCandidate, preferred: number, priority: number, r
     ? req.media.originalLanguage.toLowerCase().split(/[-_]/)[0]
     : undefined;
   const frenchOnly = (provider?.isFrench || /· french/i.test(c.label)) && originalLanguage && !["fr", "fra", "fre"].includes(originalLanguage);
-  const languageMiss = frenchOnly ? 28 : 0;
+  const languageMiss = frenchOnly ? 28 + BELOW_WANTED : 0;
   // An anime request with a player that can't honour sub/dub only wins when nothing else answers.
-  const audioMiss = req.audio && c.audio === "unknown" ? 18 : 0;
+  const audioMiss = req.audio && c.audio === "unknown" ? 18 + BELOW_WANTED : 0;
+  // A server chosen by hand for this show is what the viewer wants, whatever its quality.
+  const belowWanted = isBelowWanted(c, preferred) && !(memory && pick?.manual) ? BELOW_WANTED : 0;
+  const thinPicture = (c.probe.thin ?? 0) * THIN_PICTURE;
   // This exact URL failed to play or has an expired token.
   const broken = badUrl(c.url) || isUrlTokenExpired(c.url) ? 40 : 0;
   // An HEVC file on a PC without the decoder plays its sound over a black picture. The desktop app can
   // convert one while it plays, but not 4K: that can't be decoded fast enough, so it is the last resort.
   const noHevc = c.hevc && !isLocal && !canDecodeHevc(c.probe.quality ?? c.quality);
   const converts = noHevc && native && c.kind === "file" && !/^magnet:/i.test(c.url) && (c.probe.quality ?? c.quality ?? 2160) <= 1440;
-  const cantDecode = noHevc ? (converts ? 18 : 90) : 0;
+  const cantDecode = noHevc ? (converts ? 18 + BELOW_WANTED : 90) : 0;
   // Someone who asks for 4K would rather have it than a 1080p stream that starts a second sooner.
   const uhdFit = preferred >= 2160 && q >= 2160 && !cantDecode ? 20 : 0;
   // "Not web ready" is only a maybe (MKV, Dolby audio). FlixNest: behind everyone's web-ready streams,
   // whatever their quality or speed. An addon's link: behind an equal or 720p one, because these are
   // the viewer's own addons and most of their MKVs play. Torrents carry the flag without meaning it.
   const flagged = c.notWebReady && !/^magnet:/i.test(c.url) && !(memory && pick?.manual);
-  const mayNotDecode = !flagged || (cantDecode && !converts) ? 0 : c.providerId === "flixnest" ? 60 : c.providerId === "stremio" ? 15 : 0;
+  const mayNotDecode = !flagged || (cantDecode && !converts) ? 0 : c.providerId === "flixnest" ? 60 + BELOW_WANTED : c.providerId === "stremio" ? 15 + (q < 2160 ? BELOW_WANTED : 0) : 0;
   // Plays, but nowhere near the catalog runtime: probably another title (or a trailer). Below every
   // stream that isn't, whatever its quality or record.
   const otherTitle = c.identity?.status === "mismatch" ? 120 : 0;
@@ -817,6 +859,7 @@ export function score(c: StreamCandidate, preferred: number, priority: number, r
   if (languageMiss) why.push("French source for non-French title");
   if (rel > 0.8 && getHealth(c.providerId).ok > 3) why.push("reliable");
   if (shaky > 0 || circuitOpen) why.push("failed recently");
+  if ((c.probe.thin ?? 0) >= 0.4) why.push("low bitrate");
   if (broken) why.push("wouldn't play last time");
   if (converts) why.push("converted while it plays");
   else if (cantDecode) why.push("needs HEVC, which this PC can't play");
@@ -825,7 +868,7 @@ export function score(c: StreamCandidate, preferred: number, priority: number, r
     ...c,
     why,
     formatPenalty: cantDecode + mayNotDecode,
-    score: own + localBonus + uhdFit + qScore * 40 - latency * 20 - slowStart + (rel - 0.5) * 20 + memory - shaky - tripped - languageMiss - audioMiss - broken - cantDecode - mayNotDecode - otherTitle + priority * 0.5,
+    score: own + localBonus + uhdFit + qScore * 40 - latency * 20 - slowStart + (rel - 0.5) * 20 + memory - shaky - tripped - belowWanted - thinPicture - languageMiss - audioMiss - broken - cantDecode - mayNotDecode - otherTitle + priority * 0.5,
   };
 }
 

@@ -37,7 +37,7 @@ import {
   type RemoteProbe,
 } from "../../lib/remoteMedia";
 import type * as React from "react";
-import { pickHlsStart } from "../../sources/hd";
+import { decodesHere, pickHlsStart } from "../../sources/hd";
 
 /** A stream that hasn't started in this long may drop below HD: the line can't carry it. */
 const HD_START_PATIENCE_MS = 6000;
@@ -777,8 +777,9 @@ export function useStreamEngine(ctx: StreamEngineContext) {
         lastNetErrCode = undefined;
         const { start, floorBitrate } = pickHlsStart(
           d.levels,
-          getSettings().preferredQuality,
-          (codec, height) => !isHevcCodec(codec) || canDecodeHevc(height),
+          // Not on a version the check found dead.
+          Math.min(getSettings().preferredQuality, target.probe?.worksUpTo ?? Infinity),
+          decodesHere,
         );
         if (start >= 0) hls.startLevel = start;
         // Stay in HD, unless the line can't carry it: a lower picture beats a frozen one.
