@@ -401,28 +401,34 @@ export const castleProvider: SourceProvider = {
       const hasUsablePayload = (p: CastleVideoPayload | null): p is CastleVideoPayload =>
         Boolean(p && !p.permissionDenied && (p.videoUrl || (p.videos ?? []).some((v) => v.url || v.videoUrl)));
 
-      if (!hasUsablePayload(primaryPayload)) {
-        const sdPayload = await fetchVideoForResolution("1");
-        if (signal.aborted) return [];
-        if (hasUsablePayload(sdPayload)) primaryPayload = sdPayload;
-      }
-      if (!primaryPayload || signal.aborted) return [];
-
+      const has720 = hasUsablePayload(primaryPayload);
       let hd1080Payload: CastleVideoPayload | null = null;
-      const hasFree1080 = (primaryPayload.videos ?? []).some(
+      const hasFree1080 = (primaryPayload?.videos ?? []).some(
         (v) => Number(v.resolution) === 3 && v.premiumProPermission === false,
       );
-      if (hasFree1080) {
+      // Without a 720p stream, 1080p is worth asking for even when it isn't listed as free.
+      if (hasFree1080 || !has720) {
         const res3 = await fetchVideoForResolution("3");
         if (signal.aborted) return [];
         if (hasUsablePayload(res3)) hd1080Payload = res3;
       }
+      // SD only when this title has no HD here at all.
+      let sdOnly = false;
+      if (!has720 && !hd1080Payload) {
+        const sdPayload = await fetchVideoForResolution("1");
+        if (signal.aborted) return [];
+        if (hasUsablePayload(sdPayload)) {
+          primaryPayload = sdPayload;
+          sdOnly = true;
+        }
+      }
+      if (!primaryPayload && !hd1080Payload) return [];
 
       const streamHeaders = buildStreamHeaders(`${CASTLE_API}/`, CASTLE_API);
       const subtitles = buildSubtitleTracks(
         [
           ...mapCastleSubtitles(hd1080Payload?.subtitles),
-          ...mapCastleSubtitles(primaryPayload.subtitles),
+          ...mapCastleSubtitles(primaryPayload?.subtitles),
           ...mapCastleSubtitles(ep.subtitles),
           ...mapCastleSubtitles(detail.subtitles),
         ],
@@ -459,7 +465,8 @@ export const castleProvider: SourceProvider = {
 
       const collectPayload = (payload: CastleVideoPayload | null) => {
         if (!payload || payload.permissionDenied) return;
-        pushCandidate(payload.videoUrl, undefined, payload.videos);
+        // The list next to an SD answer still names the HD versions it wouldn't give.
+        pushCandidate(payload.videoUrl, sdOnly ? 480 : undefined, payload.videos);
         for (const entry of payload.videos ?? []) {
           if (entry.premiumProPermission === true) continue;
           pushCandidate(

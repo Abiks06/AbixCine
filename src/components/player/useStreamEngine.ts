@@ -22,6 +22,12 @@ import { canDecodeHevc, isHevcCodec } from "../../lib/hevcSupport";
 import { afterRefusedStart, bufferedTotal, createPictureWatch, createStartGuard, isStuck, playbackLogLine, START_CAP_MS } from "../../lib/playbackWatch";
 import { logPlayback } from "../../lib/startup";
 import type * as React from "react";
+import { pickHlsStart } from "../../sources/hd";
+
+/** A stream that hasn't started in this long may drop below HD: the line can't carry it. */
+const HD_START_PATIENCE_MS = 6000;
+/** Just under 1280x536, the smallest frame that counts as 720p (a wide film). */
+const HD_MIN_PIXELS = 680_000;
 
 export interface StreamEngineContext {
   activeCurUrlRef: React.MutableRefObject<string>;
@@ -649,27 +655,14 @@ export function useStreamEngine(ctx: StreamEngineContext) {
       hls.on(H.Events.MANIFEST_PARSED, (_, d) => {
         if (!isLiveHls()) return;
         lastNetErrCode = undefined;
-        const pref = getSettings().preferredQuality;
-        if (pref > 0 && d.levels.length > 1) {
-          let bestWithin = -1;
-          let bestWithinH = -1;
-          let closestAbove = -1;
-          let closestAboveH = Infinity;
-          d.levels.forEach((lvl, idx) => {
-            const h = lvl.height || 0;
-            if (!h) return;
-            if (h <= pref && h > bestWithinH) {
-              bestWithinH = h;
-              bestWithin = idx;
-            } else if (h > pref && h < closestAboveH) {
-              closestAboveH = h;
-              closestAbove = idx;
-            }
-          });
-          const startIdx = bestWithin >= 0 ? bestWithin : closestAbove;
-          if (startIdx >= 0) {
-            hls.startLevel = startIdx;
-          }
+        const { start, floorBitrate } = pickHlsStart(d.levels, getSettings().preferredQuality);
+        if (start >= 0) hls.startLevel = start;
+        // Stay in HD, unless the line can't carry it: a lower picture beats a frozen one.
+        hls.config.minAutoBitrate = floorBitrate;
+        if (floorBitrate) {
+          window.setTimeout(() => {
+            if (!started.current && hlsRef.current === hls) hls.config.minAutoBitrate = 0;
+          }, HD_START_PATIENCE_MS);
         }
         // The server answered: a slow line gets the full time for its first segment too.
         if (!started.current && stallTimer.current && startGuardRef.current.loaded(performance.now())) armStallRef.current();
@@ -732,6 +725,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
         if (d.type === H.ErrorTypes.NETWORK_ERROR && code) {
           lastNetErrCode = code;
         }
+        if (d.details === H.ErrorDetails.BUFFER_STALLED_ERROR) hls.config.minAutoBitrate = 0;
         if (!d.fatal) return;
 
         // No version of this stream is in a format this PC can decode: repairing can't change that.
@@ -834,7 +828,8 @@ export function useStreamEngine(ctx: StreamEngineContext) {
           rebufferingGoal: 2,
           bufferBehind: 30,
         },
-        abr: { enabled: true },
+        // A soft limit: a stream with nothing this big still plays.
+        abr: { enabled: true, restrictions: { minPixels: HD_MIN_PIXELS } },
         // Shaka parses the DASH text tracks; our renderer draws them (styling, dual subs, timing).
         textDisplayFactory: () => collector as unknown as shaka.extern.TextDisplayer,
       });
@@ -873,6 +868,16 @@ export function useStreamEngine(ctx: StreamEngineContext) {
           })),
         );
       };
+
+      const allowSd = () => {
+        if (isCurrentAttach() && shakaRef.current === player) player.configure("abr.restrictions.minPixels", 0);
+      };
+      window.setTimeout(() => {
+        if (!started.current) allowSd();
+      }, HD_START_PATIENCE_MS);
+      player.addEventListener("buffering", (e) => {
+        if ((e as unknown as { buffering?: boolean }).buffering && started.current && !v.seeking) allowSd();
+      });
 
       player.addEventListener("trackschanged", () => {
         syncDashTracks();

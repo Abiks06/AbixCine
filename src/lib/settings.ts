@@ -46,7 +46,7 @@ export interface Settings {
   /** Device-only dedicated folder for downloaded offline titles (auto-sorted into subfolders). */
   downloadsPath?: string;
   jellyfin: { url: string; apiKey: string; enabled: boolean };
-  preferredQuality: number; // 2160 | 1080 | 720 | 480
+  preferredQuality: number; // 2160 | 1080 | 720
   /** Preferred resolution for offline downloads; falls back to preferredQuality if unset. */
   downloadQuality?: number;
   /** Preferred container format for offline downloads ("mp4" or "mkv"). */
@@ -181,6 +181,11 @@ function normalizeDisabledSources(raw: unknown): string[] {
   return [...new Set(ids)].filter((id) => !REMOVED_SOURCES.has(id));
 }
 
+/** 480p was a choice until SD became a fallback only: it means "the smallest there is", now 720p. */
+function normalizeQualityChoice(v: number): number {
+  return v > 0 && v < 720 ? 720 : v;
+}
+
 function normalizeMaxGb(v: unknown): number {
   return typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0;
 }
@@ -194,6 +199,8 @@ function load(): Settings {
       return {
         ...DEFAULTS,
         ...parsed,
+        preferredQuality: normalizeQualityChoice(parsed.preferredQuality ?? DEFAULTS.preferredQuality),
+        ...(parsed.downloadQuality != null ? { downloadQuality: normalizeQualityChoice(parsed.downloadQuality) } : {}),
         smartOfflineMaxGb: normalizeMaxGb(parsed.smartOfflineMaxGb),
         downloadFormat: normalizeDownloadFormat(parsed.downloadFormat),
         downloadQualityPolicy: normalizeDownloadQualityPolicy(parsed.downloadQualityPolicy),
@@ -217,6 +224,8 @@ function apply(patch: Partial<Settings>) {
   current = {
     ...current,
     ...rest,
+    ...(rest.preferredQuality != null ? { preferredQuality: normalizeQualityChoice(rest.preferredQuality) } : {}),
+    ...(rest.downloadQuality != null ? { downloadQuality: normalizeQualityChoice(rest.downloadQuality) } : {}),
     smartOfflineMaxGb: normalizeMaxGb(rest.smartOfflineMaxGb ?? current.smartOfflineMaxGb),
     downloadFormat: normalizeDownloadFormat(rest.downloadFormat ?? current.downloadFormat),
     downloadQualityPolicy: normalizeDownloadQualityPolicy(rest.downloadQualityPolicy ?? current.downloadQualityPolicy),

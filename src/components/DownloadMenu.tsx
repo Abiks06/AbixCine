@@ -337,7 +337,7 @@ export function DownloadMenu({
             <div className="dl-qbar-row">
               <span className="dl-qbar-lbl">Quality</span>
               <div className="dl-qbar-pills">
-                {[2160, 1080, 720, 480].map((q) => (
+                {[2160, 1080, 720].map((q) => (
                   <button
                     key={q}
                     type="button"

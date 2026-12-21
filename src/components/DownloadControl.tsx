@@ -26,7 +26,7 @@ import type { Episode, MediaDetail } from "../lib/types";
 import { openQualityReviewModal } from "./DownloadQualityModal";
 import { Icon } from "./Icon";
 
-const QUALITIES = [2160, 1080, 720, 480] as const;
+const QUALITIES = [2160, 1080, 720] as const;
 
 const FORMAT_OPTIONS: { id: DownloadFormat; label: string; hint: string }[] = [
   { id: "mp4", label: "MP4", hint: "Instant play · stereo AAC" },

@@ -1,3 +1,4 @@
+import { isBelowHd } from "../sources/hd";
 import { isUrlTokenExpired } from "../sources/native";
 import type { StreamCandidate } from "../sources/types";
 import { candKey } from "../components/player/shared";
@@ -271,7 +272,7 @@ export function pickNextServer(
     return c.probe?.ok !== false;
   });
   if (!viable.length) return undefined;
-  return [...viable].sort((a, b) => nextServerTier(a) - nextServerTier(b) || (b.score ?? 0) - (a.score ?? 0))[0];
+  return [...viable].sort((a, b) => Number(isBelowHd(a)) - Number(isBelowHd(b)) || nextServerTier(a) - nextServerTier(b) || (b.score ?? 0) - (a.score ?? 0))[0];
 }
 
 /**

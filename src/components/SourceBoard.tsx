@@ -9,6 +9,7 @@ import {
   resumeDownload,
   useDownloads,
 } from "../lib/downloads";
+import { isBelowHd } from "../sources/hd";
 import { fmtRuntime } from "../sources/identity";
 import { candKey, candLine } from "../sources/registry";
 import type { Lane, SessionSnapshot } from "../sources/session";
@@ -96,9 +97,14 @@ export function boardRows(snap: SessionSnapshot, playingKey?: string): BoardRow[
   const listed = new Set<string>();
   // A provider with several streams (files in a folder, an addon's results) names each one.
   const perProvider = new Map<string, number>();
-  for (const c of snap.candidates) perProvider.set(c.providerId, (perProvider.get(c.providerId) ?? 0) + 1);
+  const pickKey = snap.pick ? candKey(snap.pick) : undefined;
+  // SD is only worth showing when it is all there is (or what is playing).
+  const hasHd = snap.candidates.some((c) => c.probe?.ok && !isBelowHd(c) && !isSuspect(c));
+  const shown = snap.candidates.filter((c) => !hasHd || !isBelowHd(c) || candKey(c) === playingKey || candKey(c) === pickKey);
+  if (hasHd) for (const c of snap.candidates) listed.add(c.providerId);
+  for (const c of shown) perProvider.set(c.providerId, (perProvider.get(c.providerId) ?? 0) + 1);
 
-  for (const c of snap.candidates) {
+  for (const c of shown) {
     const key = candKey(c);
     listed.add(c.providerId);
     const checking = snap.checking.has(key);
@@ -154,6 +160,8 @@ function trustRank(r: BoardRow): number {
   if (c.identity?.status === "match") return 1;
   return 2;
 }
+
+const isSdRow = (r: BoardRow) => r.state === "ready" && !!r.c && isBelowHd(r.c);
 
 const GROUPS: [RowState[], string][] = [
   [["playing", "ready"], "Ready"],
@@ -323,18 +331,19 @@ export function SourceBoard({ snap, playingKey, busyKey, busyNote = "Checking…
 
   if (!grouped) return <div className="sb" role="group" aria-label="Servers" onKeyDown={moveFocus}>{rows.map(row)}</div>;
   let n = 0;
+  const group = (label: string, mine: BoardRow[]) =>
+    mine.length > 0 && (
+      <div className="sb-group" key={label}>
+        <div className="sb-h">{label}<span>{mine.length}</span></div>
+        {mine.map((r) => row(r, n++))}
+      </div>
+    );
   return (
     <div className="sb" role="group" aria-label="Servers" onKeyDown={moveFocus}>
-      {GROUPS.map(([states, label]) => {
-        const mine = rows.filter((r) => states.includes(r.state));
-        if (!mine.length) return null;
-        return (
-          <div className="sb-group" key={label}>
-            <div className="sb-h">{label}<span>{mine.length}</span></div>
-            {mine.map((r) => row(r, n++))}
-          </div>
-        );
-      })}
+      {GROUPS.map(([states, label], i) => [
+        group(label, rows.filter((r) => states.includes(r.state) && !isSdRow(r))),
+        i === 0 && group(snap.busy ? "Standard definition (still looking for HD)" : "Standard definition only (no HD found)", rows.filter(isSdRow)),
+      ])}
     </div>
   );
 }

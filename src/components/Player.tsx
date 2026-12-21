@@ -39,6 +39,7 @@ import { playbackLogLine } from "../lib/playbackWatch";
 import { logPlayback } from "../lib/startup";
 import { langBase } from "../lib/subtitles";
 import { type Audio, useSettings } from "../lib/settings";
+import { isBelowHd } from "../sources/hd";
 import { isUrlTokenExpired } from "../sources/native";
 import type { StreamCandidate } from "../sources/types";
 import type { SourceSession } from "../sources/session";
@@ -1272,7 +1273,8 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     cur && (playing || hasStarted || (liveStreamId !== null && liveStreamId === activeKey)),
   );
   const isConnecting = Boolean(cur && !isActivelyStreaming && waiting);
-  const playableCount = candidates.filter((c) => c.probe?.ok).length;
+  const working = candidates.filter((c) => c.probe?.ok);
+  const playableCount = working.filter((c) => !isBelowHd(c)).length || working.length;
   const playable = Math.max(playableCount, cur && isActivelyStreaming ? 1 : 0);
   const curLatency = cur?.probe?.ok && typeof cur.probe.latencyMs === "number" && cur.probe.latencyMs > 0 ? cur.probe.latencyMs : undefined;
   const spDotClass = isActivelyStreaming

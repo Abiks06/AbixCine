@@ -14,6 +14,7 @@ import {
   recordProbe,
 } from "./health";
 import { checkStreamIdentity, expectedRuntime, identityApplies, judgeRuntime, type RuntimeExpectation } from "./identity";
+import { isBelowHd } from "./hd";
 import { isUrlTokenExpired, native, unwrapProxyUrl } from "./native";
 import { clearLocalScanCache } from "./local";
 import {
@@ -45,6 +46,7 @@ import type { SourceProvider, StreamCandidate, StreamIdentity } from "./types";
  *     briefly: if a direct stream is ready first, none is captured until a backup is wanted.
  *  4. The first ready stream becomes the pick as soon as nothing still in flight could beat it,
  *     after its first segment has been fetched for real (a playlist that answers isn't proof).
+ *     A stream known to be below 720p only counts once nothing else is left to try.
  *  5. Backups keep being checked quietly until `want` ready streams exist, so failover is instant.
  */
 
@@ -180,6 +182,7 @@ const NO_ANIME_DUB_DIRECT_IDS = new Set([
 const ASIAN_DRAMA_DIRECT_IDS = new Set(["kisskh", "onetouchtv"]);
 const ASIAN_DRAMA_LANGS = new Set(["ko", "zh", "cn", "ja", "th", "tw", "tl", "id", "vi"]);
 
+const TIER_SD = 0;
 const TIER_SLOW = 1;
 const TIER_READY = 2;
 
@@ -324,9 +327,11 @@ export class SourceSession {
     const pick = this.pickKey ? this.cands.get(this.pickKey) : undefined;
     const group = (c: StreamCandidate) =>
       c.probe?.ok ? (candKey(c) === this.pickKey ? 0 : 1) : checking.has(candKey(c)) ? 2 : !c.probe ? 3 : 4;
-    const rank = (c: StreamCandidate) => (c.probe?.ok ? (c.score ?? 0) : this.rankOf(c));
+    const rank = (c: StreamCandidate) => (c.probe?.ok ? (c.score ?? 0) + (isSuspect(c) ? 0 : this.tier(c) * 1000) : this.rankOf(c));
     const candidates = all.sort((a, b) => group(a) - group(b) || rank(b) - rank(a));
-    const ready = all.filter(isUsable).length;
+    // With HD around, SD streams aren't listed, so they aren't counted either.
+    const usable = all.filter(isUsable);
+    const ready = usable.filter((c) => !isBelowHd(c)).length || usable.length;
     const busy = this.isBusy();
     this.snap = {
       req: this.req,
@@ -713,12 +718,19 @@ export class SourceSession {
 
   /** How far a ready stream can be trusted to be what the viewer wants; a higher tier always goes first. */
   private tier(c: StreamCandidate) {
+    // A server the viewer chose by hand for this show is what they want, whatever its quality.
+    if (isBelowHd(c) && !this.manual.has(candKey(c)) && !this.chosenForShow(c)) return TIER_SD;
     return this.slow.has(candKey(c)) ? TIER_SLOW : TIER_READY;
+  }
+
+  private chosenForShow(c: StreamCandidate) {
+    const pinned = lastPick(this.req);
+    return !!pinned?.manual && pinned.providerId === c.providerId;
   }
 
   /** Every server has answered and every check has run: what is ready now is all there is. */
   private nothingLeft() {
-    if (!this.started || this.lookupsPending > 0 || this.inflight.size > 0) return false;
+    if (!this.started || this.lookupsPending > 0 || this.inflight.size > 0 || this.confirming) return false;
     if (this.directQueue.length > 0 && this.autoDirect < AUTO_DIRECT_CHECKS) return false;
     return this.captureQueue.length === 0;
   }
@@ -728,7 +740,9 @@ export class SourceSession {
     const pinned = lastPick(this.req);
     const affinity =
       pinned?.providerId === c.providerId && !isCircuitOpen(c.providerId) && !recentlyFailed(c.providerId) ? (pinned.manual ? 40 : 20) : 0;
-    return learnedRank(c.providerId, this.req.media.kind, this.prio[c.providerId] ?? 0) + affinity;
+    // Checked last when it already says it is SD: it can only be a fallback.
+    const sd = isBelowHd(c) && !pinned?.manual ? 100 : 0;
+    return learnedRank(c.providerId, this.req.media.kind, this.prio[c.providerId] ?? 0) + affinity - sd;
   }
 
   private hasQueuedLocal() {
@@ -1018,7 +1032,7 @@ export class SourceSession {
 
   /** The least trusted tier that may be picked by itself right now. */
   private lowestTier() {
-    if (this.nothingLeft()) return TIER_SLOW;
+    if (this.nothingLeft()) return TIER_SD;
     return this.slowLeft() <= 0 ? TIER_SLOW : TIER_READY;
   }
 
@@ -1422,7 +1436,7 @@ export class SourceSession {
       return winner;
     };
     const now = usable();
-    if (now) return accept(now);
+    if (now && (this.tier(now) !== TIER_SD || this.nothingLeft())) return accept(now);
     if (this.deferredRemote.length) this.launchDeferredRemote(false);
     this.backgroundStopped = false;
     this.backupsHeld = false;
@@ -1437,7 +1451,7 @@ export class SourceSession {
     return this.until((s) => {
       if (token !== this.failoverToken) return null;
       const w = usable();
-      if (w) return accept(w);
+      if (w && (this.tier(w) !== TIER_SD || !s.busy)) return accept(w);
       return s.busy ? undefined : null;
     }, signal).then((v) => v ?? null);
   }

@@ -14,7 +14,7 @@ export function PlaybackSettings() {
       <div className="setting-line">
         <div><strong>Streaming quality</strong><span className="muted">Target resolution cap when auto-selecting live playback streams.</span></div>
         <div className="tabs">
-          {[2160, 1080, 720, 480].map((q) => (
+          {[2160, 1080, 720].map((q) => (
             <button key={q} className={`chip ${s.preferredQuality === q ? "on" : ""}`} onClick={() => updateSettings({ preferredQuality: q })}>{q === 2160 ? "4K" : `${q}p`}</button>
           ))}
         </div>

@@ -3,6 +3,7 @@ import { __setConnectivityFetcher, checkReachable } from "../lib/connectivity";
 import { getSettings } from "../lib/settings";
 import type { PlaybackRequest } from "../lib/types";
 import { CIRCUIT_STREAK_THRESHOLD, getHealth, isCircuitOpen, lastPick, recordLookupFailure, recordPlayback, resetHealth } from "./health";
+import { isBelowHd } from "./hd";
 import { candKey, score } from "./registry";
 import { acquireSession, invalidateSessions, SourceSession, type SessionDeps } from "./session";
 import type { SourceProvider, StreamCandidate } from "./types";
@@ -225,6 +226,72 @@ describe("source session: picking", () => {
     expect(snap.phase).toBe("empty");
     expect(Object.fromEntries(snap.lanes.map((l) => [l.providerId, l.status]))).toEqual({ a: "empty", b: "error", c: "found" });
     expect(snap.failed).toBe(1);
+  });
+});
+
+describe("source session: HD first, SD only when there is nothing else", () => {
+  it("passes over a ready SD stream for an HD one that takes longer", async () => {
+    const { session } = make(
+      [provider("castle", "external", [direct("castle")], 30), provider("vidfast", "embed", [embed("vidfast")])],
+      { castle: { ms: 50, quality: 480 }, vidfast: { ms: 6000, quality: 1080 } },
+    );
+    session.start(1);
+    await tick(5000);
+    expect(session.getSnapshot().pick).toBeUndefined();
+    await tick(4000);
+    expect(session.getSnapshot().pick?.providerId).toBe("vidfast");
+    expect(session.getSnapshot().ready).toBe(1);
+  });
+
+  it("plays SD once every server has answered without HD", async () => {
+    const { session } = make(
+      [provider("castle", "external", [direct("castle")], 30), provider("vidfast", "embed", [embed("vidfast")])],
+      { castle: { ms: 50, quality: 480 }, vidfast: { ms: 6000, ok: false } },
+    );
+    session.start(1);
+    await tick(5000);
+    expect(session.getSnapshot().pick).toBeUndefined();
+    await tick(4000);
+    const snap = session.getSnapshot();
+    expect(snap.phase).toBe("picked");
+    expect(snap.pick?.providerId).toBe("castle");
+  });
+
+  it("plays the SD stream at once when the viewer asks for it", async () => {
+    const { session } = make(
+      [provider("castle", "external", [direct("castle")], 30), provider("vidfast", "embed", [embed("vidfast")])],
+      { castle: { ms: 50, quality: 480 }, vidfast: { ms: 60_000 } },
+    );
+    session.start(1);
+    await tick(500);
+    session.pickNow();
+    await tick(50);
+    expect(session.getSnapshot().pick?.providerId).toBe("castle");
+  });
+
+  it("treats a stream of unknown size as HD, and the viewer's own files as they are", async () => {
+    const { session } = make([provider("jellyfin", "local", [{ ...direct("jellyfin"), kind: "file" }], 20)], { jellyfin: { ms: 50, quality: 480 } });
+    session.start(1);
+    await tick(500);
+    expect(session.getSnapshot().pick?.providerId).toBe("jellyfin");
+    expect(isBelowHd({ providerId: "vidrock", probe: { ok: true, latencyMs: 1 } })).toBe(false);
+  });
+
+  it("fails over to HD before SD, whatever the SD stream scores", async () => {
+    const { session } = make(
+      ["a", "b", "c"].map((id, i) => provider(id, "external", [direct(id)], 30 - i * 10)),
+      { a: { ms: 20 }, b: { ms: 20, quality: 480 }, c: { ms: 3000, quality: 720 } },
+    );
+    session.start(3);
+    await tick(6000);
+    const dead = session.getSnapshot().pick!;
+    expect(dead.providerId).toBe("a");
+    session.report(candKey(dead), false, { error: "stalled" });
+    expect((await session.failover(candKey(dead)))?.providerId).toBe("c");
+    session.report(candKey(session.find("c")!), false, { error: "stalled" });
+    const last = session.failover(candKey(session.find("c")!));
+    await tick(3000);
+    expect((await last)?.providerId).toBe("b");
   });
 });
 

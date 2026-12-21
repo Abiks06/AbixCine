@@ -38,7 +38,7 @@ export function OfflineSettings() {
       <div className="setting-line">
         <div><strong>Download quality</strong><span className="muted">Target resolution when saving episodes or films offline.</span></div>
         <div className="tabs">
-          {[2160, 1080, 720, 480].map((q) => (
+          {[2160, 1080, 720].map((q) => (
             <button key={q} type="button" aria-pressed={getDownloadQuality(s) === q} className={`chip ${getDownloadQuality(s) === q ? "on" : ""}`} onClick={() => updateSettings({ downloadQuality: q })}>
               {q === 2160 ? "4K" : `${q}p`}
             </button>

@@ -51,6 +51,7 @@ import { isFilm, reqKey, type PlaybackRequest } from "../lib/types";
 import { useAsync } from "../lib/useAsync";
 import { isUrlTokenExpired } from "../sources/native";
 import { candKey } from "../sources/registry";
+import { isBelowHd } from "../sources/hd";
 import { acquireSession, type SourceSession } from "../sources/session";
 import { useSourceSession } from "../sources/useSourceSession";
 import type { StreamCandidate } from "../sources/types";
@@ -651,7 +652,7 @@ export function Watch() {
             </span>
             {!pick && best && !bestSuspect && (
               <button type="button" className="race-pill-btn" onClick={() => session?.pickNow()}>
-                Play {best.providerName}
+                Play {best.providerName}{isBelowHd(best) ? ` in ${qualityLabel(best)}` : ""}
               </button>
             )}
             <button type="button" className="race-pill-btn quiet" onClick={() => setBoardOpen(true)}>
