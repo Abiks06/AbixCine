@@ -17,6 +17,7 @@ import {
   recordLookupFailure,
   recordPlayback,
   recordProbe,
+  reliability,
   resetHealth,
   serverHealthScore,
 } from "./health";
@@ -1192,7 +1193,7 @@ describe("dead servers don't hold up the race", () => {
   const hangingSniff = () =>
     mockSniff.mockImplementation((_u: string, _t: number, signal?: AbortSignal) => new Promise((resolve) => signal?.addEventListener("abort", () => resolve(null), { once: true })));
 
-  it("gives the capture slot back as soon as an embed host can't be reached, then skips that host", async () => {
+  it("gives the capture slot back as soon as an embed host can't be reached, and skips the host after the second time", async () => {
     hangingSniff();
     mockHttpFetch.mockRejectedValue(new Error("error sending request: dns error: No such host is known"));
     const t0 = Date.now();
@@ -1201,10 +1202,13 @@ describe("dead servers don't hold up the race", () => {
     expect(Date.now() - t0).toBeLessThan(2000);
     expect(mockSniff).toHaveBeenCalledTimes(1);
 
-    // Another title on the same host: no hidden page is spent on it.
-    const second = await verifyEmbed({ ...candidate("deadhost"), url: "https://deadhost.example/tv/1", pageUrl: "https://deadhost.example/tv/1" });
-    expect(second.probe).toMatchObject({ ok: false, error: "server unreachable" });
-    expect(mockSniff).toHaveBeenCalledTimes(1);
+    // Once can be the viewer's own line: another title on the same host still gets its try.
+    const other = (n: number) => verifyEmbed({ ...candidate("deadhost"), url: `https://deadhost.example/tv/${n}`, pageUrl: `https://deadhost.example/tv/${n}` });
+    expect((await other(1)).probe).toMatchObject({ ok: false, error: "server unreachable" });
+    expect(mockSniff).toHaveBeenCalledTimes(2);
+    // Twice in a row: no more hidden pages are spent on it for now.
+    expect((await other(2)).probe).toMatchObject({ ok: false, error: "server unreachable" });
+    expect(mockSniff).toHaveBeenCalledTimes(2);
   });
 
   it("fails just this title when the page is gone, without writing the host off", async () => {
@@ -1226,9 +1230,18 @@ describe("dead servers don't hold up the race", () => {
     expect(ok.via).toBe("sniffed");
   });
 
-  it("never cuts a provider's lookup below 60% of its own budget", () => {
+  it("never cuts a provider's lookup much below its own budget", () => {
     for (let i = 0; i < 10; i++) recordLookup("quick-srv", 200);
-    expect(lookupTimeout("quick-srv", 26_000)).toBeGreaterThanOrEqual(15_600);
-    expect(lookupTimeout("quick-srv", 10_000)).toBeGreaterThanOrEqual(6_000);
+    expect(lookupTimeout("quick-srv", 26_000)).toBe(20_800);
+    expect(lookupTimeout("quick-srv", 10_000)).toBe(10_000);
+    expect(lookupTimeout("quick-srv", 8_000)).toBe(8_000);
+  });
+
+  it("doesn't put a server to rest for not having a title", () => {
+    for (let i = 0; i < 6; i++) recordProbe({ ...candidate("no-title"), probe: { ok: false, latencyMs: 900, error: "no stream" } });
+    expect(isCircuitOpen("no-title")).toBe(false);
+    expect(reliability("no-title")).toBeLessThan(0.5);
+    for (let i = 0; i < 3; i++) recordProbe({ ...candidate("broken"), probe: { ok: false, latencyMs: 900, error: "HTTP 500" } });
+    expect(isCircuitOpen("broken")).toBe(true);
   });
 });

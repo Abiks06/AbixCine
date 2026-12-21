@@ -155,6 +155,18 @@ export const getHealth = (providerId: string): ProviderHealth => {
 };
 
 /**
+ * A server that answered and simply doesn't have this title. It counts against how often the server
+ * delivers, but it isn't broken: three obscure titles in a row used to put a healthy one to rest.
+ */
+function noteMiss(providerId: string) {
+  const h = { ...getHealth(providerId) };
+  h.ok *= DECAY;
+  h.fail = h.fail * DECAY + 1;
+  health = { ...health, [providerId]: h };
+  write(HKEY, health);
+}
+
+/**
  * `weight` is how much one event counts toward reliability (a playback result is worth two probe
  * results). It never multiplies the failure streak: one failure is one step toward the circuit
  * breaker, however heavily it is weighted.
@@ -216,6 +228,9 @@ export function circuitRemainingMs(providerId: string): number {
   return h.circuitUntil ? Math.max(0, h.circuitUntil - Date.now()) : 0;
 }
 
+/** "We don't have this title", as opposed to a server that is down or refuses us. */
+const MISSING_RX = /^(?:no stream$|not on this server)/i;
+
 /** A probe answered (or didn't). */
 export function recordProbe(c: StreamCandidate) {
   if (c.providerId === "manual") return;
@@ -223,6 +238,7 @@ export function recordProbe(c: StreamCandidate) {
   if (ok) noteReachable();
   // With the viewer's own connection down, every server fails: that is not evidence against any of them.
   else if (isKnownOffline()) return;
+  if (!ok && MISSING_RX.test(c.probe?.error ?? "")) return noteMiss(c.providerId);
   bump(c.providerId, ok, c.probe?.latencyMs);
   if (!ok) {
     let changed = false;
@@ -417,8 +433,10 @@ export function serverHealthScore(providerId: string, basePriority = 0): number 
 export function lookupTimeout(providerId: string, base: number) {
   const h = getHealth(providerId);
   if (h.lookupMs == null || recentlyFailed(providerId)) return base;
-  // Never below 60% of the provider's own budget: multi-step extractors vary a lot run to run.
-  return Math.round(Math.max(base * 0.6, Math.min(base, h.lookupMs * 3 + 2000)));
+  // Never far below the provider's own budget: multi-step extractors vary a lot run to run, and
+  // cutting one off costs a server that was about to answer.
+  const floor = Math.min(base, Math.max(base * 0.8, 10_000));
+  return Math.round(Math.max(floor, Math.min(base, h.lookupMs * 3 + 2000)));
 }
 
 /** Reset persisted health/picks/badUrls for one provider, or clear all when omitted. */

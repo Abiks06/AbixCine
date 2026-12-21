@@ -298,9 +298,17 @@ export function validateManifest(text: string, url?: string, contentType?: strin
   };
 }
 
-/** Embed hosts that didn't answer at all lately: their captures are skipped until this time. */
-const deadHosts = new Map<string, number>();
-const DEAD_HOST_MS = 10 * 60_000;
+/**
+ * Embed hosts that didn't answer at all lately: from the second time in a row their captures are
+ * skipped until `until`. One refused connection is often just the viewer's own line hiccuping.
+ */
+const deadHosts = new Map<string, { strikes: number; until: number }>();
+const DEAD_HOST_STRIKES = 2;
+const DEAD_HOST_MS = 2 * 60_000;
+function hostDown(host: string) {
+  const strikes = (deadHosts.get(host)?.strikes ?? 0) + 1;
+  deadHosts.set(host, { strikes, until: strikes >= DEAD_HOST_STRIKES ? Date.now() + DEAD_HOST_MS : 0 });
+}
 const PREFLIGHT_MS = 5000;
 /** The page is gone for this title. */
 const PAGE_GONE = new Set([404, 410]);
@@ -356,8 +364,7 @@ export async function verifyEmbed(c: StreamCandidate, signal?: AbortSignal): Pro
     return { ...c, pageUrl: page, probe: { ok: false, latencyMs: 0, error: "AbortError" } };
   }
   const host = hostOf(page);
-  const deadUntil = deadHosts.get(host);
-  if (deadUntil && deadUntil > Date.now()) {
+  if ((deadHosts.get(host)?.until ?? 0) > Date.now()) {
     return { ...c, pageUrl: page, probe: { ok: false, latencyMs: 0, error: "server unreachable" } };
   }
   // A capture holds one of only a few hidden pages for up to SNIFF_TIMEOUT. Ask the page's server
@@ -367,7 +374,7 @@ export async function verifyEmbed(c: StreamCandidate, signal?: AbortSignal): Pro
   void preflightEmbed(page).then((verdict) => {
     if (!verdict || sniffCtl.signal.aborted) return;
     refused = verdict.error;
-    if (verdict.hostDown) deadHosts.set(host, Date.now() + DEAD_HOST_MS);
+    if (verdict.hostDown) hostDown(host);
     sniffCtl.abort();
   });
   const got = await sniff(page, SNIFF_TIMEOUT, sniffCtl.signal).catch(() => null);
