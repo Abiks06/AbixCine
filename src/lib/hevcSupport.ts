@@ -1,11 +1,36 @@
 let cached: boolean | undefined;
+let cachedUhd: boolean | undefined;
+
+/** The usual 4K file: 10-bit, 3840x2160. Many chips that decode 1080p HEVC can't do this. */
+const UHD_TYPE = 'video/mp4; codecs="hvc1.2.4.L153.B0"';
+
+/** The codec string alone doesn't say whether the chip manages this size: the browser is asked, once. */
+function canDecodeUhdHevc(): boolean {
+  if (cachedUhd != null) return cachedUhd;
+  try {
+    cachedUhd = typeof MediaSource !== "undefined" && MediaSource.isTypeSupported(UHD_TYPE);
+    if (cachedUhd) {
+      void navigator.mediaCapabilities
+        ?.decodingInfo({ type: "media-source", video: { contentType: UHD_TYPE, width: 3840, height: 2160, bitrate: 40_000_000, framerate: 24 } })
+        .then((info) => {
+          cachedUhd = info.supported;
+        })
+        .catch(() => {});
+    }
+  } catch {
+    cachedUhd = false;
+  }
+  return cachedUhd;
+}
 
 /**
  * Whether this WebView can decode HEVC (H.265). WebView2 only decodes it in hardware, so it's
  * missing without the HEVC Video Extension, on older GPUs, and in safe graphics mode (GPU off),
- * where an HEVC file plays its sound over a black picture.
+ * where an HEVC file plays its sound over a black picture. Pass the picture's height when it is
+ * known: 4K is asked about separately.
  */
-export function canDecodeHevc(): boolean {
+export function canDecodeHevc(quality?: number): boolean {
+  if (quality != null && quality > 1440) return canDecodeHevc() && canDecodeUhdHevc();
   if (cached != null) return cached;
   const type = 'video/mp4; codecs="hvc1.1.6.L120.90"';
   try {

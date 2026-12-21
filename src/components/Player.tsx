@@ -123,6 +123,8 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   const shakaRef = useRef<shaka.Player | null>(null);
   const dashHeightsRef = useRef<number[]>([]);
   const resumeAt = useRef(startAt ?? 0);
+  /** Where the viewer asked to go, until the stream is there: a converted file takes a moment. */
+  const pendingSeekRef = useRef<number | null>(null);
   // One list of servers, owned by the session and shared with the screens before this one.
   const snap = useSyncExternalStore(session.subscribe, session.getSnapshot);
   const candidates = snap.candidates;
@@ -309,7 +311,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     const rawDur = v?.duration ?? 0;
     const mediaDur = Number.isFinite(rawDur) && rawDur > 0 ? off + rawDur : 0;
     const duration = Math.max(mediaDur, knownDurationRef.current);
-    return { time: off + (v?.currentTime ?? 0), duration };
+    return { time: pendingSeekRef.current ?? off + (v?.currentTime ?? 0), duration };
   };
   /** Save the playhead now (before switching source or audio) so the next stream resumes there. */
   const saveNow = () => {
@@ -597,7 +599,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   }, [cur?.url, retrySeq]);
 
   // Stream engine (player/useStreamEngine.ts): attach, audio tracks, watchdog. One block, same hook order.
-  const { armStall, chooseAudioTrack, onVideoError, clearIntentionalPause, holdStart } = useStreamEngine({
+  const { armStall, chooseAudioTrack, onVideoError, clearIntentionalPause, holdStart, seekConverted, resumeCutConversion } = useStreamEngine({
     activeCurUrlRef,
     activeSessionRef,
     activeTorrentIdRef,
@@ -627,6 +629,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     mountedRef,
     originalLanguage,
     patchTrackData,
+    pendingSeekRef,
     preparingLocal,
     preparingTorrent,
     refreshCtlRef,
@@ -791,8 +794,9 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     const maxDur = Math.max(off + rawDur, knownDurationRef.current);
     if (!maxDur) return;
     const clamped = Math.max(0, Math.min(maxDur - 0.25, t));
+    if (seekConverted(clamped)) return;
     if (off > 0 && (clamped < off || (rawDur > 0 && clamped - off > rawDur + 10))) {
-      resumeAt.current = clamped;
+      pendingSeekRef.current = clamped;
       activeSessionRef.current += 1;
       setWaiting(true);
       setTime(clamped);
@@ -807,7 +811,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   const seek = (d: number) => {
     const v = video.current;
     if (!v || curRef.current?.kind === "embed" || (!v.duration && !knownDurationRef.current)) return;
-    seekTo(mediaOffsetRef.current + v.currentTime + d);
+    seekTo((pendingSeekRef.current ?? mediaOffsetRef.current + v.currentTime) + d);
     setBump((b) => {
       const again = !!b && Math.sign(b.total) === Math.sign(d);
       return { total: again ? b!.total + d : d, n: (b?.n ?? 0) + 1, again };
@@ -1438,6 +1442,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     preparingTorrent,
     preparingLocal,
     localPreparePct,
+    online: !cur?.localPath,
     hasStarted,
     server: cur?.providerName,
   });
@@ -1589,7 +1594,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
               onTimeUpdate={(e) => {
                 const v = e.currentTarget;
                 const off = mediaOffsetRef.current;
-                if (!draggingRef.current) setTime(off + v.currentTime);
+                if (!draggingRef.current && pendingSeekRef.current == null) setTime(off + v.currentTime);
                 setBuffered(off + bufferedAhead(v));
               }}
               onLoadedMetadata={(e) => {
@@ -1613,6 +1618,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
                 setAskStill(0);
               }}
               onEnded={() => {
+                if (resumeCutConversion()) return;
                 const v = video.current;
                 if (v) {
                   const endPos = knownDurationRef.current || (mediaOffsetRef.current + v.duration);
@@ -1702,7 +1708,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
                 )}
                 {!hasStarted && <span className="pload-sub">{[title, subtitle].filter(Boolean).join(" · ")}</span>}
               </span>
-              {slow && hasOtherServer && !recovering && !preparingLocal && (
+              {slow && hasOtherServer && !recovering && !(preparingLocal && cur?.localPath) && (
                 <button
                   type="button"
                   className="pload-next"

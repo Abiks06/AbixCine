@@ -21,6 +21,21 @@ import { candKey, type TrackCueCache } from "./shared";
 import { canDecodeHevc, isHevcCodec } from "../../lib/hevcSupport";
 import { afterRefusedStart, bufferedTotal, createPictureWatch, createStartGuard, isStuck, playbackLogLine, START_CAP_MS } from "../../lib/playbackWatch";
 import { logPlayback } from "../../lib/startup";
+import {
+  canConvertOnline,
+  convertFurther,
+  levelFor,
+  mayNeedConversion,
+  nextRemoteToken,
+  probeRemote,
+  remoteCovers,
+  startRemote,
+  stopRemote,
+  wasCutShort,
+  type ConvertLevel,
+  type RemoteAudioTrack,
+  type RemoteProbe,
+} from "../../lib/remoteMedia";
 import type * as React from "react";
 import { pickHlsStart } from "../../sources/hd";
 
@@ -59,6 +74,8 @@ export interface StreamEngineContext {
   mountedRef: React.MutableRefObject<boolean>;
   originalLanguage: string | undefined;
   patchTrackData: (url: string, id: string, entry: TrackCueCache) => void;
+  /** Where the viewer asked to go, until the stream is there. */
+  pendingSeekRef: React.MutableRefObject<number | null>;
   preparingLocal: boolean;
   preparingTorrent: boolean;
   refreshCtlRef: React.MutableRefObject<AbortController | null>;
@@ -101,6 +118,13 @@ export interface StreamEngineContext {
   video: React.RefObject<HTMLVideoElement>;
 }
 
+/** A track inside a file, as the audio menu lists it. */
+const fileAudioOption = (a: RemoteAudioTrack) => {
+  const ch = a.channels === 6 ? " 5.1" : a.channels === 8 ? " 7.1" : a.channels === 1 ? " mono" : "";
+  const base = a.title || (a.language ? langLabel(a.language) : `Track ${a.index + 1}`);
+  return { id: a.index, label: `${base}${ch}`, lang: a.language ?? "und" };
+};
+
 export function useStreamEngine(ctx: StreamEngineContext) {
   const {
     activeCurUrlRef,
@@ -132,6 +156,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
     mountedRef,
     originalLanguage,
     patchTrackData,
+    pendingSeekRef,
     preparingLocal,
     preparingTorrent,
     refreshCtlRef,
@@ -179,6 +204,92 @@ export function useStreamEngine(ctx: StreamEngineContext) {
   const shakaDestroyRef = useRef<Promise<void> | null>(null);
   const intentionallyPausedRef = useRef(false);
   const gatewayFallbackKeyRef = useRef<string | null>(null);
+
+  /** The online conversion running for this attach, 0 when there is none. */
+  const remoteTokenRef = useRef(0);
+  /** How far the current online file had to be converted, and what is in it. */
+  const remoteRef = useRef<{ key: string; level: ConvertLevel; probe: RemoteProbe | null }>({ key: "", level: 0, probe: null });
+  const remoteSeekRef = useRef(0);
+  const remoteSeekTimerRef = useRef<number>();
+  /** Where a conversion last ended early: twice at the same spot is the real end. */
+  const remoteCutAtRef = useRef(-1);
+  const stopRemoteConversion = () => {
+    clearTimeout(remoteSeekTimerRef.current);
+    remoteSeekRef.current += 1;
+    stopRemote(remoteTokenRef.current);
+    remoteTokenRef.current = 0;
+  };
+  /** Leaving this attach: the next one starts where the viewer is, or where they asked to go. */
+  const rememberSpot = (v: HTMLVideoElement) => {
+    if (pendingSeekRef.current != null) resumeAt.current = pendingSeekRef.current;
+    else if (v.currentTime > 1) resumeAt.current = mediaOffsetRef.current + v.currentTime;
+  };
+  /** Attach the same stream again, from `at` when given. */
+  const reattach = (at?: number) => {
+    const v = video.current;
+    if (at != null) pendingSeekRef.current = at;
+    keepPausedRef.current = Boolean(started.current && v?.paused && !v.ended);
+    activeSessionRef.current += 1;
+    setWaiting(true);
+    setRetrySeq((n) => n + 1);
+  };
+  /** The online file didn't play the way it was opened: convert it (further) before giving up on its server. */
+  const convertInstead = (): boolean => {
+    const c = curRef.current;
+    if (!canConvertOnline(c)) return false;
+    const key = candKey(c);
+    const last = remoteRef.current.key === key ? remoteRef.current : { key, level: 0 as ConvertLevel, probe: null };
+    const next = convertFurther(last.level, last.probe?.videoCodec);
+    if (next == null) return false;
+    remoteRef.current = { ...last, level: next };
+    reattach();
+    return true;
+  };
+  /** Jump inside a converted stream: only a window around the viewer exists, so a far jump converts from there. */
+  const seekConverted = (at: number): boolean => {
+    const token = remoteTokenRef.current;
+    const v = video.current;
+    if (!token || !v) return false;
+    clearTimeout(remoteSeekTimerRef.current);
+    const mine = (remoteSeekRef.current += 1);
+    const rel = at - mediaOffsetRef.current;
+    const land = () => {
+      pendingSeekRef.current = null;
+      v.currentTime = rel;
+      setTime(at);
+    };
+    for (let i = 0; i < v.buffered.length; i++) {
+      if (rel >= v.buffered.start(i) && rel < v.buffered.end(i) - 0.25) {
+        land();
+        return true;
+      }
+    }
+    pendingSeekRef.current = at;
+    setTime(at);
+    // Several quick presses are one jump.
+    remoteSeekTimerRef.current = window.setTimeout(() => {
+      void remoteCovers(token, rel).then((covered) => {
+        if (mine !== remoteSeekRef.current || token !== remoteTokenRef.current) return;
+        if (covered && !preparingLocalRef.current) land();
+        else reattach(at);
+      });
+    }, 350);
+    return true;
+  };
+  /** The converted stream ended. True when that wasn't the film's end and it is being picked up again. */
+  const resumeCutConversion = (): boolean => {
+    const v = video.current;
+    if (!remoteTokenRef.current || !v) return false;
+    const at = mediaOffsetRef.current + v.currentTime;
+    if (!wasCutShort(at, knownDurationRef.current)) return false;
+    if (remoteCutAtRef.current >= 0 && Math.abs(at - remoteCutAtRef.current) < 30) return false;
+    remoteCutAtRef.current = at;
+    reattach(at);
+    keepPausedRef.current = false;
+    return true;
+  };
+  const preparingLocalRef = useRef(preparingLocal);
+  preparingLocalRef.current = preparingLocal;
 
   const destroyAttachedPlayers = () => {
     plainMediaActiveRef.current = false;
@@ -253,10 +364,11 @@ export function useStreamEngine(ctx: StreamEngineContext) {
   const chooseAudioTrack = (id: number) => {
     const hls = hlsRef.current;
     const sp = shakaRef.current;
-    if (localAudioModeRef.current && curRef.current?.localPath) {
+    if (localAudioModeRef.current && (curRef.current?.localPath || canConvertOnline(curRef.current))) {
       if (id === selectedAudioTrack) return;
       // Prepare (or reuse) the copy with this track, and pick up where the viewer was.
       const v = video.current;
+      if (!curRef.current.localPath) activeSessionRef.current += 1;
       manualAudio.current = true;
       localAudioRef.current = id;
       if (v && v.currentTime > 1) resumeAt.current = mediaOffsetRef.current + v.currentTime;
@@ -477,6 +589,8 @@ export function useStreamEngine(ctx: StreamEngineContext) {
     stopActiveTorrent();
     setAudioTracks([]);
     // A token refresh of the same stream keeps the viewer's audio pick (re-applied once tracks list).
+    pendingSeekRef.current = null;
+    const knownBefore = knownDurationRef.current;
     const sameStream = !!streamIdentityRef.current && attachIdentityRef.current === streamIdentityRef.current;
     attachIdentityRef.current = streamIdentityRef.current;
     if (!sameStream) {
@@ -515,6 +629,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
     v.load();
 
     const seekAndPlay = () => {
+      pendingSeekRef.current = null;
       // If WebView2 opened a direct local file's audio but failed to decode its video track
       // (e.g. picky MKV container), fall back immediately to streaming fMP4 HLS remux.
       if (localDirectPathRef.current && v.videoWidth === 0 && v.duration > 0 && localRetryFnRef.current && !localRemuxAttemptedRef.current) {
@@ -549,6 +664,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
     const isCurrentAttach = () => !cancelled && sessionNo === activeSessionRef.current;
     const failCurrent = (why: string, detail?: string) => {
       if (!isCurrentAttach()) return;
+      if (why === "video format not supported" && convertInstead()) return;
       failover(why, sessionNo, detail);
     };
     const refreshExpiredStream = (
@@ -655,7 +771,11 @@ export function useStreamEngine(ctx: StreamEngineContext) {
       hls.on(H.Events.MANIFEST_PARSED, (_, d) => {
         if (!isLiveHls()) return;
         lastNetErrCode = undefined;
-        const { start, floorBitrate } = pickHlsStart(d.levels, getSettings().preferredQuality);
+        const { start, floorBitrate } = pickHlsStart(
+          d.levels,
+          getSettings().preferredQuality,
+          (codec, height) => !isHevcCodec(codec) || canDecodeHevc(height),
+        );
         if (start >= 0) hls.startLevel = start;
         // Stay in HD, unless the line can't carry it: a lower picture beats a frozen one.
         hls.config.minAutoBitrate = floorBitrate;
@@ -684,7 +804,8 @@ export function useStreamEngine(ctx: StreamEngineContext) {
         setActiveLevel(d.level);
       });
       hls.on(H.Events.AUDIO_TRACKS_UPDATED, (_, d) => {
-        if (!isLiveHls()) return;
+        // A converted file carries one track; the list comes from the file itself.
+        if (!isLiveHls() || localAudioModeRef.current) return;
         setAudioTracks((d.audioTracks ?? []).map((t, i) => ({
           id: i,
           label: t.name || t.lang || `Track ${i + 1}`,
@@ -758,6 +879,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
         // If the loopback HTTP gateway failed (blocked by security software / closed socket), fall back to `abxs:` once.
         if (
           d.type === H.ErrorTypes.NETWORK_ERROR &&
+          !isLocal &&
           streamGatewayActive() &&
           (httpCode == null || httpCode === 0) &&
           gatewayFallbackKeyRef.current !== targetId &&
@@ -983,6 +1105,76 @@ export function useStreamEngine(ctx: StreamEngineContext) {
         }
       })();
     };
+    /** The file's own audio tracks, when there is a choice. Another one means converting it again. */
+    const offerFileAudio = (probe: RemoteProbe, playing: number) => {
+      if (probe.audio.length < 2) return;
+      localAudioModeRef.current = true;
+      setAudioTracks(probe.audio.map(fileAudioOption));
+      setSelectedAudioTrack(playing);
+    };
+    const attachOnlineFile = (target: StreamCandidate) => {
+      const key = candKey(target);
+      const known = remoteRef.current.key === key ? remoteRef.current : { key, level: 0 as ConvertLevel, probe: null };
+      if (known !== remoteRef.current) remoteCutAtRef.current = -1;
+      remoteRef.current = known;
+      const direct = () => loadFile(playbackUrl(target.url));
+      if (!canConvertOnline(target) || (known.level === 0 && !mayNeedConversion(target))) return direct();
+
+      const token = nextRemoteToken();
+      remoteTokenRef.current = token;
+      setPreparingLocal(true);
+      if (sameStream && known.probe) {
+        // A jump or an audio change: the clock stays where the viewer put it.
+        knownDurationRef.current = knownBefore;
+        setDur(knownBefore);
+        setTime(resumeAt.current);
+        pendingSeekRef.current = resumeAt.current;
+      }
+      const tooLong = window.setTimeout(() => {
+        if (remoteTokenRef.current === token) failCurrent("took too long to convert");
+      }, START_CAP_MS);
+      void (async () => {
+        const probe = known.probe ?? (await probeRemote(target, token).catch(() => null));
+        if (!isCurrentAttach()) return;
+        const options = probe?.audio.map(fileAudioOption) ?? [];
+        const byDefault = Math.max(0, probe?.audio.findIndex((a) => a.isDefault) ?? 0);
+        const preferred = manualAudio.current ? -1 : preferredAudioTrackIndex(options, audio, originalLanguage);
+        const audioIndex = localAudioRef.current ?? (options.length > 1 && preferred >= 0 ? preferred : byDefault);
+        const quality = target.probe?.quality ?? target.quality;
+        const level = levelFor(probe, canDecodeHevc(quality), audioIndex !== byDefault, known.level);
+        remoteRef.current = { key, level, probe };
+        if (level === 0) {
+          stopRemoteConversion();
+          setPreparingLocal(false);
+          direct();
+          if (probe) offerFileAudio(probe, byDefault);
+          return;
+        }
+        const stream = await startRemote(target, token, {
+          startAt: resumeAt.current > 4 ? resumeAt.current : 0,
+          audioIndex: probe && probe.audio.length > 1 ? audioIndex : null,
+          transcodeHevc: level === 2,
+        });
+        const { default: H } = await import("hls.js");
+        if (shakaDestroyRef.current) await shakaDestroyRef.current;
+        if (!isCurrentAttach()) return;
+        setPreparingLocal(false);
+        mediaOffsetRef.current = stream.startOffsetSec;
+        setMediaOffsetSec(stream.startOffsetSec);
+        if (probe) offerFileAudio(probe, audioIndex);
+        attachHls(H, stream.url, target, {
+          startPosition: Math.max(0, resumeAt.current - stream.startOffsetSec),
+          isLocalTransmux: true,
+          knownDurationSec: probe?.durationSec ?? undefined,
+        });
+      })()
+        .catch((error: unknown) => {
+          if (!isCurrentAttach()) return;
+          setPreparingLocal(false);
+          failCurrent("couldn't convert this stream", error instanceof Error ? error.message : String(error));
+        })
+        .finally(() => clearTimeout(tooLong));
+    };
     const attachStreamNow = (target: StreamCandidate) => {
       // hls.js (~600 kB) and shaka-player are dynamically loaded only for HLS / DASH streams.
       if (target.kind === "hls") {
@@ -1083,18 +1275,11 @@ export function useStreamEngine(ctx: StreamEngineContext) {
         );
 
         const loadLocalAudioTracks = () => {
-          invoke<{ index: number; codec: string; channels?: number; language?: string; title?: string; isDefault: boolean }[]>(
-            "probe_local_audio",
-            { path: localPath },
-          )
+          invoke<RemoteAudioTrack[]>("probe_local_audio", { path: localPath })
             .then((list) => {
               if (!isCurrentAttach() || list.length < 2) return;
               localAudioModeRef.current = true;
-              const formatted = list.map((a) => {
-                const ch = a.channels === 6 ? " 5.1" : a.channels === 8 ? " 7.1" : a.channels === 1 ? " mono" : "";
-                const base = a.title || (a.language ? langLabel(a.language) : `Track ${a.index + 1}`);
-                return { id: a.index, label: `${base}${ch}`, lang: a.language ?? "und" };
-              });
+              const formatted = list.map(fileAudioOption);
               setAudioTracks(formatted);
               const defIdx = Math.max(0, list.findIndex((a) => a.isDefault));
               setSelectedAudioTrack(audioIndex ?? defIdx);
@@ -1215,7 +1400,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
           runPrepareLocal(forceRemux);
         }
       } else {
-        loadFile(playbackUrl(target.url));
+        attachOnlineFile(target);
       }
     };
     const attachStream = (target: StreamCandidate) => {
@@ -1264,7 +1449,8 @@ export function useStreamEngine(ctx: StreamEngineContext) {
         refreshCtl.abort();
         if (refreshCtlRef.current === refreshCtl) refreshCtlRef.current = null;
         v.removeEventListener("loadedmetadata", seekAndPlay);
-        if (v.currentTime > 1) resumeAt.current = mediaOffsetRef.current + v.currentTime;
+        rememberSpot(v);
+        stopRemoteConversion();
         stopActiveTorrent();
         destroyAttachedPlayers();
         releaseMediaIfUnmounted(v);
@@ -1285,7 +1471,8 @@ export function useStreamEngine(ctx: StreamEngineContext) {
       refreshCtlRef.current?.abort();
       refreshCtlRef.current = null;
       v.removeEventListener("loadedmetadata", seekAndPlay);
-      if (v.currentTime > 1) resumeAt.current = mediaOffsetRef.current + v.currentTime;
+      rememberSpot(v);
+      stopRemoteConversion();
       stopActiveTorrent();
       destroyAttachedPlayers();
       releaseMediaIfUnmounted(v);
@@ -1354,6 +1541,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
       if (c.providerId === "manual") return;
       // A saved file has no other server to move to: convert it instead of reopening it as it is.
       if (c.localPath) forceLocalRemuxRef.current = true;
+      else if (convertInstead()) return;
       failover("no picture", sessionNo);
     };
     v.addEventListener("emptied", onEmptied);
@@ -1426,6 +1614,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
         return;
       }
       const code = v.error?.code;
+      if (code !== 2 && convertInstead()) return;
       const reason =
         code === 3
           ? "video format not supported"
@@ -1444,5 +1633,5 @@ export function useStreamEngine(ctx: StreamEngineContext) {
     if (held && !started.current) restartStartTimer();
   }, [restartStartTimer, started]);
 
-  return { armStall, chooseAudioTrack, handleLocalMediaError, onVideoError, clearIntentionalPause, holdStart };
+  return { armStall, chooseAudioTrack, handleLocalMediaError, onVideoError, clearIntentionalPause, holdStart, seekConverted, resumeCutConversion };
 }

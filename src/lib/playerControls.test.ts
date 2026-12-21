@@ -170,6 +170,7 @@ describe("loadingStage", () => {
     expect(loadingStage({ ...base, hasStarted: true })).toBe("Buffering");
     expect(loadingStage({ ...base, preparingLocal: true })).toBe("Preparing the audio track");
     expect(loadingStage({ ...base, preparingLocal: true, localPreparePct: 42.4 })).toBe("Optimizing audio track (42%)");
+    expect(loadingStage({ ...base, preparingLocal: true, online: true })).toBe("Preparing this video");
     expect(loadingStage({ ...base, preparingTorrent: true })).toBe("Starting torrent stream");
     expect(loadingStage({ ...base, recovering: true, hasStarted: true })).toBe("Finding another server");
   });

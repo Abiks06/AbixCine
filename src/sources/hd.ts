@@ -14,7 +14,11 @@ export function isBelowHd(c: Pick<StreamCandidate, "providerId" | "probe" | "qua
   return q != null && q > 0 && q < MIN_HD_QUALITY;
 }
 
+/** What a picture of this height needs that this PC may lack: such a rung is no place to start. */
+type Decodes = (codec: string | undefined, height: number) => boolean;
+
 interface Rung {
+  videoCodec?: string;
   width?: number;
   height?: number;
   bitrate?: number;
@@ -25,8 +29,8 @@ interface Rung {
  * Where an adaptive stream starts and how far down it may go by itself: the best rung within the
  * preferred quality, but never below HD while the stream has HD.
  */
-export function pickHlsStart(levels: readonly Rung[], preferred: number): { start: number; floorBitrate: number } {
-  const sized = levels.map((l, i) => ({ i, q: normalizeVideoResolution(l.width, l.height) ?? l.height ?? 0, rate: l.maxBitrate || l.bitrate || 0 })).filter((l) => l.q > 0);
+export function pickHlsStart(levels: readonly Rung[], preferred: number, decodes: Decodes = () => true): { start: number; floorBitrate: number } {
+  const sized = levels.map((l, i) => ({ i, q: normalizeVideoResolution(l.width, l.height) ?? l.height ?? 0, rate: l.maxBitrate || l.bitrate || 0 })).filter((l) => l.q > 0 && decodes(levels[l.i].videoCodec, l.q));
   const hd = sized.filter((l) => l.q >= MIN_HD_QUALITY);
   const pool = hd.length ? hd : sized;
   if (levels.length < 2 || !pool.length) return { start: -1, floorBitrate: 0 };

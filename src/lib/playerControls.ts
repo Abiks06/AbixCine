@@ -176,12 +176,15 @@ export function loadingStage(s: {
   preparingTorrent: boolean;
   preparingLocal: boolean;
   localPreparePct?: number | null;
+  /** What is being prepared comes from a server, not from a file on this PC. */
+  online?: boolean;
   hasStarted: boolean;
   server?: string;
 }): string {
   if (s.recovering) return "Finding another server";
   if (s.preparingTorrent) return "Starting torrent stream";
   if (s.preparingLocal) {
+    if (s.online) return "Preparing this video";
     if (s.localPreparePct != null && Number.isFinite(s.localPreparePct) && s.localPreparePct > 0) {
       return `Optimizing audio track (${Math.round(s.localPreparePct)}%)`;
     }

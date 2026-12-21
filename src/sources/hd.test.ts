@@ -18,6 +18,11 @@ describe("adaptive start", () => {
   it("knows a wide film's 720p by its width", () => {
     expect(pickHlsStart([rung(854, 358, 900), rung(1280, 536, 2500)], 1080)).toEqual({ start: 1, floorBitrate: 2500 });
   });
+  it("doesn't start on a 4K rung this PC can't decode", () => {
+    const uhd = [{ ...rung(1920, 1080, 6000), videoCodec: "avc1.640028" }, { ...rung(3840, 2160, 18000), videoCodec: "hvc1.2.4.L153.B0" }];
+    expect(pickHlsStart(uhd, 2160).start).toBe(1);
+    expect(pickHlsStart(uhd, 2160, (codec) => !codec?.startsWith("hvc1")).start).toBe(0);
+  });
   it("sets no floor when the stream has no HD, only HD, or no sizes", () => {
     expect(pickHlsStart(ladder.slice(0, 2), 1080)).toEqual({ start: 1, floorBitrate: 0 });
     expect(pickHlsStart(ladder.slice(2), 1080)).toEqual({ start: 1, floorBitrate: 0 });
