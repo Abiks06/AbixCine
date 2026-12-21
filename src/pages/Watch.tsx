@@ -49,7 +49,7 @@ import { audioFor, setAudioFor, useSettings, type Audio } from "../lib/settings"
 import { animeEpisodes } from "../lib/anilist";
 import { isFilm, reqKey, type PlaybackRequest } from "../lib/types";
 import { useAsync } from "../lib/useAsync";
-import { isUrlTokenExpired } from "../sources/native";
+import { initStreamGateway, isUrlTokenExpired } from "../sources/native";
 import { candKey } from "../sources/registry";
 import { isBelowHd } from "../sources/hd";
 import { acquireSession, type SourceSession } from "../sources/session";
@@ -83,6 +83,11 @@ export function Watch() {
   /** Set when the player flipped sub/dub or moved episode: skip the race showcase. */
   const quick = !!(loc.state as { quick?: boolean } | null)?.quick;
   const settings = useSettings();
+  // The player needs both whatever server wins: load them while the servers are being asked.
+  useEffect(() => {
+    void import("hls.js").catch(() => {});
+    void initStreamGateway();
+  }, []);
   const { season: rawSeason, episode: rawEpisode } = parseSeasonEpisodeParams(params);
   const rawAudio = params.get("a");
   const audioParam: Audio | undefined = rawAudio === "sub" || rawAudio === "dub" ? rawAudio : undefined;
