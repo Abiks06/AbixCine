@@ -1,6 +1,6 @@
 [package]
 name = "abixcine"
-version = "3.0.1"
+version = "3.0.2"
 description = "AbixCine: a desktop player for movies, series and anime"
 authors = ["Ayomide Abikoye"]
 edition = "2021"
