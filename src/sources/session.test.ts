@@ -187,6 +187,64 @@ describe("source session: picking", () => {
     expect(session.getSnapshot().pick?.providerId).toBe("a");
   });
 
+  it("waits for a 4K-capable provider still searching when 4K is preferred", async () => {
+    const { session } = make(
+      [
+        provider("a", "external", [{ ...direct("a"), quality: 1080 }]),
+        provider("stremio", "external", () => sleep(1200).then(() => [{ ...direct("stremio"), quality: 2160 }])),
+      ],
+      { a: { ms: 100 }, stremio: { ms: 100, quality: 2160 } },
+      { settings: { ...getSettings(), preferredQuality: 2160 } },
+    );
+    session.start(1);
+    await tick(1000);
+    expect(session.getSnapshot().pick).toBeUndefined();
+    await tick(1000);
+    expect(session.getSnapshot().pick?.providerId).toBe("stremio");
+  });
+
+  it("commits immediately once a 4K-capable searching lane finishes empty", async () => {
+    const { session } = make(
+      [
+        provider("a", "external", [{ ...direct("a"), quality: 1080 }]),
+        provider("stremio", "external", () => sleep(600).then(() => [])),
+      ],
+      { a: { ms: 100 } },
+      { settings: { ...getSettings(), preferredQuality: 2160 } },
+    );
+    session.start(1);
+    await tick(400);
+    expect(session.getSnapshot().pick).toBeUndefined();
+    await tick(350);
+    expect(session.getSnapshot().pick?.providerId).toBe("a");
+  });
+
+  it("does not wait the 4K grace window for non-4K searching lanes or when 1080p is preferred", async () => {
+    const nonUhd = make(
+      [
+        provider("a", "external", [{ ...direct("a"), quality: 1080 }]),
+        provider("other", "external", () => sleep(2000).then(() => [{ ...direct("other"), quality: 1080 }])),
+      ],
+      { a: { ms: 100 }, other: { ms: 100, quality: 1080 } },
+      { settings: { ...getSettings(), preferredQuality: 2160 } },
+    );
+    nonUhd.session.start(1);
+    await tick(800);
+    expect(nonUhd.session.getSnapshot().pick?.providerId).toBe("a");
+
+    const hdPref = make(
+      [
+        provider("a", "external", [{ ...direct("a"), quality: 1080 }]),
+        provider("stremio", "external", () => sleep(2000).then(() => [{ ...direct("stremio"), quality: 2160 }])),
+      ],
+      { a: { ms: 100 }, stremio: { ms: 100, quality: 2160 } },
+      { settings: { ...getSettings(), preferredQuality: 1080 } },
+    );
+    hdPref.session.start(1);
+    await tick(800);
+    expect(hdPref.session.getSnapshot().pick?.providerId).toBe("a");
+  });
+
   it("never commits to a stream whose first segment won't load", async () => {
     const confirm = vi.fn(async (c: StreamCandidate) => (c.providerId === "vidrock" ? { ok: false, error: "segment HTTP 403" } : { ok: true }));
     const { session } = make(

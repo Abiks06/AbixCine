@@ -201,6 +201,8 @@ const foundByExactId = (c: StreamCandidate) => EXACT_ID_PROVIDERS.has(c.provider
 const ANIME_FIRST_IDS = new Set([...ANIME_ONLY_DIRECT_IDS, "vidnest", "vidlink"]);
 /** The viewer's own files, server, addons and plugins are never held back. */
 const OWN_IDS = new Set(["jellyfin", "stremio", "plugins"]);
+/** Providers that routinely serve 4K and are worth waiting for when 4K was requested. */
+const UHD_CAPABLE_PROVIDERS = new Set(["jellyfin", "stremio", "flixnest"]);
 /** How long the anime servers get before the rest are asked as well. */
 const WAVE_MS = 4000;
 /** This many ready streams from the anime servers is enough: one to play, one to fall back on. */
@@ -1164,7 +1166,7 @@ export class SourceSession {
     return false;
   }
 
-  /** 4K was asked for, `best` isn't, and a stream that says it is 4K is being checked or next in line. */
+  /** 4K was asked for, `best` isn't, and a stream that says it is 4K (or a 4K-capable lane) is still coming. */
   private uhdPending(best: StreamCandidate) {
     if (this.s.preferredQuality < 2160 || isLocalProvider(best.providerId) || (best.probe?.quality ?? best.quality ?? 0) >= 2160) return false;
     const promising = (key: string) => {
@@ -1172,7 +1174,21 @@ export class SourceSession {
       return !!c && (c.quality ?? 0) >= 2160 && this.hopeOf(c) > (best.score ?? 0);
     };
     for (const key of this.inflight.keys()) if (promising(key)) return true;
-    return this.autoDirect < AUTO_DIRECT_CHECKS && this.directQueue.some(promising);
+    if (this.autoDirect < AUTO_DIRECT_CHECKS && this.directQueue.some(promising)) return true;
+    for (const lane of this.lanes.values()) {
+      if (lane.status !== "searching" || !UHD_CAPABLE_PROVIDERS.has(lane.providerId)) continue;
+      const ghost: StreamCandidate = {
+        providerId: lane.providerId,
+        providerName: lane.name,
+        label: lane.name,
+        url: "pending:",
+        kind: "hls",
+        via: "direct",
+        quality: 2160,
+      };
+      if (this.hopeOf(ghost) > (best.score ?? 0)) return true;
+    }
+    return false;
   }
 
   /** Local library or saved downloads are still scanning or probing on this PC: hold off before locking an online stream. */

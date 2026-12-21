@@ -12,6 +12,7 @@ import "./styles/sources.css";
 import "./styles/lumen.css";
 import { installPointerLight } from "./lib/pointerLight";
 import { installGamepad } from "./lib/gamepad";
+import { warmCodecSupport } from "./lib/hevcSupport";
 import { isTauri } from "@tauri-apps/api/core";
 import { hasLibraryCopyMark, startLibraryCopy } from "./lib/libraryCopy";
 import { kick as retryScrobbles } from "./lib/scrobble";
@@ -23,6 +24,7 @@ applyThemeToDom(resolveTheme(initialSettings.theme), initialSettings.dynamicLigh
 
 installPointerLight();
 installGamepad();
+warmCodecSupport();
 // Finishes that couldn't reach a tracker last time (offline) go up now.
 setTimeout(retryScrobbles, 8000);
 
