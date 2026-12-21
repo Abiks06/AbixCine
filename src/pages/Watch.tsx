@@ -636,16 +636,17 @@ export function Watch() {
           <button className="back" onClick={back}><Icon name="back" size={18} /> Back</button>
           <button className="back" onClick={openInfo}><Icon name="info" size={16} /> Details</button>
         </div>
-        {!hushOver && (
+        {!hushOver && d && (
           <p className="sr-only" role="status" aria-live="polite">
             {`Loading ${[d?.title, chip].filter(Boolean).join(" · ") || thing}`}
           </p>
         )}
-        {hushOver && (
+        {/* Before the title's details arrive there is no backdrop either: say so at once, not after a blank screen. */}
+        {(hushOver || !d) && (
           <div className="race-pill" role="status" aria-live="polite">
             <span className={`race-pill-dot ${pick ? "ok" : ""}`} aria-hidden />
             <span className="race-pill-msg">
-              <b>{pick ? `Starting ${pick.providerName}` : "Finding the fastest stream"}</b>
+              <b>{pick ? `Starting ${pick.providerName}` : d ? "Finding the fastest stream" : "Loading…"}</b>
               {d && <small>{[d.title, chip].filter(Boolean).join(" · ")}</small>}
             </span>
             {!pick && best && !bestSuspect && (

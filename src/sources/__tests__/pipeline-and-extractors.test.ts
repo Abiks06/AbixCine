@@ -385,10 +385,10 @@ describe("session stopBackground, holdMs, confirm, and failover regressions", ()
     expect(resumeHoldZero.calls).toContain("vidfast");
   });
 
-  it("skips confirm() for abxs-proxied sniffed streams and guards concurrent failover/commit", async () => {
+  it("confirms a captured stream's first segment and guards concurrent failover/commit", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
 
-    // 1. Proxied sniffed candidate bypasses duplicate confirm()
+    // 1. A capture only proves its playlist: the first segment is still fetched before it is picked
     const proxiedSniffUrl = proxyUrl("https://cdn.example/sniffed.m3u8", { referer: "https://vidfast.vc/" });
     const confirmSpy = vi.fn(async () => ({ ok: true }));
     const sniffSession = new SourceSession(request(), {
@@ -407,7 +407,7 @@ describe("session stopBackground, holdMs, confirm, and failover regressions", ()
     sniffSession.start(1);
     await vi.advanceTimersByTimeAsync(50);
     expect(sniffSession.getSnapshot().pick?.url).toBe(proxiedSniffUrl);
-    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
 
     // 2. Pending confirm() cancelled by report(false) + failover() never double-commits dead first stream
     let resolveConfirm!: (v: { ok: boolean }) => void;

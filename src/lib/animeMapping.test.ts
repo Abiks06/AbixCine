@@ -10,12 +10,16 @@ import {
   resolveAnimeIds,
   resolveAnimeIdsSync,
   resolveCourEpisodeMapping,
+  resolveTmdbEpisode,
   seedAnimeMappings,
+  sourceEpisodeFor,
   type RawAnibridgeMappings,
   type RawFribbEntry,
 } from "./animeMapping";
 import { animeDirectProvider, malIdFor } from "../sources/anime-direct";
+import { tmdbRequest } from "../sources/tmdbTarget";
 import { getSettings } from "./settings";
+import type { PlaybackRequest } from "./types";
 
 const SAMPLE_FRIBB: RawFribbEntry[] = [
   {
@@ -178,6 +182,42 @@ describe("animeMapping ID resolution, caching, and offline fallback", () => {
     expect(frFrierenS2).toMatchObject({ malId: 59978, anilistId: 182255, courEpisode: 2, source: "fribb" });
   });
 
+  it("reads an AniList page's season and episode back into TMDB's numbering", async () => {
+    const at = (id: number, season: number, episode: number, courEpisode?: number): PlaybackRequest => ({
+      media: { key: `anilist:${id}`, kind: "anime", title: "Show", overview: "", genres: [] },
+      season,
+      episode,
+      courEpisode,
+    });
+    for (const seed of [{ anibridge: SAMPLE_ANIBRIDGE }, { fribb: SAMPLE_FRIBB }, { fribb: SAMPLE_FRIBB, anibridge: SAMPLE_ANIBRIDGE }]) {
+      clearAnimeMappingCache();
+      vi.stubGlobal("fetch", vi.fn(async () => new Response("offline", { status: 503 })));
+      seedAnimeMappings(seed);
+      // Frieren's second season is TMDB's season 1, episode 29 on.
+      expect(await resolveTmdbEpisode(at(182255, 2, 2))).toEqual({ tmdbId: 209867, season: 1, episode: 30 });
+      // The second half of a season carries on from the first.
+      expect(await resolveTmdbEpisode(at(142838, 1, 15, 3))).toEqual({ tmdbId: 120089, season: 1, episode: 15 });
+      const sent = await tmdbRequest(at(182255, 2, 2));
+      expect([sent.season, sent.episode, sent.media.tmdbId, sent.media.key]).toEqual([1, 30, 209867, "anilist:182255"]);
+      const mapped = await resolveAnimeIds(at(182255, 2, 2));
+      expect(mapped).toMatchObject({ anilistId: 182255, tmdbId: 209867, tmdbSeason: 1 });
+    }
+    // Already TMDB's numbering, a film, or an entry nobody mapped: untouched.
+    const tv: PlaybackRequest = { ...at(1, 2, 2), media: { ...at(1, 2, 2).media, key: "tmdb:tv:209867" } };
+    expect(await tmdbRequest(tv)).toBe(tv);
+    const unknown = at(999999, 2, 2);
+    expect(await tmdbRequest(unknown)).toBe(unknown);
+  });
+
+  it("reads range tables backwards", () => {
+    expect(sourceEpisodeFor({}, 4)).toBe(4);
+    expect(sourceEpisodeFor({ "13-25": "1-13" }, 3)).toBe(15);
+    expect(sourceEpisodeFor({ "29-": "1-" }, 2)).toBe(30);
+    expect(sourceEpisodeFor({ "1-5": "1-2,4-6" }, 5)).toBe(4);
+    expect(sourceEpisodeFor({ "1-5": "1-2,4-6" }, 3)).toBeNull();
+    expect(sourceEpisodeFor({ "1-3": null, "4-6": "1-3" }, 2)).toBe(5);
+  });
+
   it("fetches, compacts into localStorage with TTL, and reuses cached data without refetching", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
@@ -287,6 +327,21 @@ describe("malIdFor and animeDirectProvider mapping integration", () => {
     });
     expect(fallbackMal).toBe(99999);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes a later season's MAL id only from that season's own entry", async () => {
+    seedAnimeMappings({ fribb: SAMPLE_FRIBB, anibridge: SAMPLE_ANIBRIDGE });
+    const first = { idMal: 1, format: "TV", seasonYear: 2020, episodes: 12, title: { romaji: "Unmapped Show" }, synonyms: [] };
+    const second = { idMal: 2, format: "TV", seasonYear: 2022, episodes: 12, title: { romaji: "Unmapped Show 2nd Season" }, synonyms: [] };
+    const answer = (media: unknown[]) =>
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ data: { Page: { media } } }), { status: 200 })));
+    const ask = (key: string) =>
+      malIdFor({ media: { key, kind: "anime", title: "Unmapped Show", overview: "", genres: [], year: 2020 }, season: 2, episode: 1 });
+    answer([first, second]);
+    expect(await ask("tmdb:tv:9999991")).toBe(2);
+    // Only season 1 turned up: no id is better than season 1's.
+    answer([first]);
+    expect(await ask("tmdb:tv:9999992").catch(() => null)).toBeNull();
   });
 
   it("returns null cleanly in animeDirectProvider when offline/aborted", async () => {

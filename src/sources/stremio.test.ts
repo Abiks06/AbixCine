@@ -209,7 +209,7 @@ describe("stremioProvider & resolveStremioStreams", () => {
     expect(unwrapProxyUrl(hls.subtitles![0].url).url).toBe("https://cdn.a.example/subs/en.vtt");
 
     expect(out[1].kind).toBe("dash");
-    expect(out[1].url).toBe("https://cdn.a.example/matrix/manifest.mpd");
+    expect(unwrapProxyUrl(out[1].url).url).toBe("https://cdn.a.example/matrix/manifest.mpd");
 
     expect(out[2].kind).toBe("file");
     expect(out[2].notWebReady).toBe(true);

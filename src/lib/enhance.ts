@@ -506,6 +506,15 @@ function cancelFrame(video: HTMLVideoElement, token: { id: number; rvfc: boolean
  * WebGL2 CAS fallback pipeline when WebGPU is unavailable on the user's GPU/driver.
  * Supports adaptive resolution sync, WebGL context loss detection, and CORS protection.
  */
+/**
+ * Size a canvas, only if it really changes: assigning even the same size wipes it, and the video
+ * underneath is hidden while the enhancer runs, so a wiped canvas is a black picture.
+ */
+function resizeCanvas(canvas: HTMLCanvasElement, width: number, height: number) {
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
+}
+
 async function startWebGL2Enhancer(
   video: HTMLVideoElement,
   canvas: HTMLCanvasElement,
@@ -586,6 +595,8 @@ async function startWebGL2Enhancer(
   let frameToken: { id: number; rvfc: boolean } | null = null;
   let consecutiveErrors = 0;
   let gpuEma = 0;
+  /** The size changed while there was no frame to paint: rebuild with the next one. */
+  let stale = false;
 
   const sharpnessFor = (m: Exclude<EnhanceMode, "off">) =>
     m === "aa" ? 1.0 : m === "a" ? 0.8 : m === "c" ? 0.7 : m === "b" ? 0.5 : 0.6;
@@ -600,8 +611,7 @@ async function startWebGL2Enhancer(
     w = vw;
     h = vh;
     const target = computeTargetSize(canvas, w, h, maxDim);
-    canvas.width = target.width;
-    canvas.height = target.height;
+    resizeCanvas(canvas, target.width, target.height);
     gl.viewport(0, 0, canvas.width, canvas.height);
     return true;
   };
@@ -645,8 +655,9 @@ async function startWebGL2Enhancer(
   const process = () => {
     if (!running || gl.isContextLost()) return;
     if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
-    if (video.videoWidth !== w || video.videoHeight !== h) {
-      if (!setup()) return;
+    if (stale || video.videoWidth !== w || video.videoHeight !== h) {
+      stale = false;
+      if (!setup()) return triggerFallback("Picture size not supported — switched to native video");
     }
     const t0 = performance.now();
     try {
@@ -676,6 +687,12 @@ async function startWebGL2Enhancer(
     gpuEma = gpuEma ? gpuEma * 0.85 + ms * 0.15 : ms;
   };
 
+  const resized = () => {
+    if (!running) return;
+    stale = true;
+    process();
+  };
+
   const frame: VideoFrameRequestCallback = () => {
     if (!running) return;
     if (!document.hidden) process();
@@ -688,17 +705,9 @@ async function startWebGL2Enhancer(
   let resizeTimer = 0;
   const ro = new ResizeObserver(() => {
     clearTimeout(resizeTimer);
-    resizeTimer = window.setTimeout(() => {
-      if (!running) return;
-      if (setup()) process();
-    }, 200);
+    resizeTimer = window.setTimeout(resized, 200);
   });
   if (canvas.parentElement) ro.observe(canvas.parentElement);
-
-  const onVideoResize = () => {
-    if (!running) return;
-    if (setup()) process();
-  };
   const onSeeked = () => {
     if (running) process();
   };
@@ -707,7 +716,7 @@ async function startWebGL2Enhancer(
     triggerFallback("WebGL context lost — switched to native video");
   };
 
-  video.addEventListener("resize", onVideoResize);
+  video.addEventListener("resize", resized);
   video.addEventListener("seeked", onSeeked);
   canvas.addEventListener("webglcontextlost", onContextLost);
 
@@ -716,7 +725,7 @@ async function startWebGL2Enhancer(
     running = false;
     cancelFrame(video, frameToken);
     frameToken = null;
-    video.removeEventListener("resize", onVideoResize);
+    video.removeEventListener("resize", resized);
     video.removeEventListener("seeked", onSeeked);
     canvas.removeEventListener("webglcontextlost", onContextLost);
     ro.disconnect();
@@ -832,6 +841,8 @@ export async function startEnhancer(
   let rawW = 0;
   let rawH = 0;
   let inflight = 0;
+  /** Something about the chain changed while there was no frame to paint: rebuild with the next one. */
+  let stale = false;
   const retired: { pipes: Pipe[]; input: GPUTexture | null }[] = [];
   const maxDim = device.limits?.maxTextureDimension2D ?? 4096;
 
@@ -874,8 +885,6 @@ export async function startEnhancer(
     w = Math.min(vw, maxDim);
     h = Math.min(vh, maxDim);
     const target = computeTargetSize(canvas, w, h, maxDim);
-    canvas.width = target.width;
-    canvas.height = target.height;
     const oldPipes = pipes;
     const oldInput = input;
     pipes = [];
@@ -907,10 +916,8 @@ export async function startEnhancer(
     // Draw at the chain's output size when that's smaller than the screen area: the compositor
     // scales the canvas for free, while a full-screen 4K render pass costs a real GPU slice.
     const out = pipes[pipes.length - 1].getOutputTexture();
-    if (out.width < canvas.width) {
-      canvas.width = out.width;
-      canvas.height = out.height;
-    }
+    const area = out.width < target.width ? out : target;
+    resizeCanvas(canvas, area.width, area.height);
     bind = device.createBindGroup({
       layout: render.getBindGroupLayout(0),
       entries: [
@@ -998,8 +1005,10 @@ export async function startEnhancer(
     // Sync immediately when stream resolution changes mid-playback (e.g., HLS/DASH ABR switch).
     // Compared against the unclamped size: with a source wider than the GPU limit, comparing to
     // the clamped one was true on every frame and rebuilt the whole shader chain 60 times a second.
-    if (vw !== rawW || vh !== rawH) {
-      if (!setup()) return;
+    if (stale || vw !== rawW || vh !== rawH) {
+      stale = false;
+      // Without a chain the canvas would sit over the hidden video with nothing on it.
+      if (!setup()) return triggerFallback("The picture enhancer couldn't restart — switched to native video");
     }
     try {
       device.queue.copyExternalImageToTexture({ source: video }, { texture: input! }, [w, h]);
@@ -1125,6 +1134,13 @@ export async function startEnhancer(
     return null;
   };
 
+  /** Rebuild the chain and paint straight away: resizing the canvas wipes it, even while paused. */
+  const rebuild = () => {
+    if (!running) return;
+    stale = true;
+    process();
+  };
+
   const govern = () => {
     if (!running) return;
     const mt = video.currentTime;
@@ -1183,7 +1199,7 @@ export async function startEnhancer(
       if (up === "boost") boost = true;
       else mode = up;
       lastUp = { to: mode, at: performance.now() };
-      setup();
+      rebuild();
       opts.onUpgrade?.(mode, why);
       return;
     }
@@ -1198,7 +1214,7 @@ export async function startEnhancer(
     if (boost) {
       boost = false;
       boostFailed = true;
-      setup();
+      rebuild();
       opts.onDowngrade?.(mode, `${why}; dropped the extra 2× upscale`);
       return;
     }
@@ -1213,7 +1229,7 @@ export async function startEnhancer(
       return;
     }
     mode = next;
-    setup();
+    rebuild();
     opts.onDowngrade?.(next, why);
   };
 
@@ -1277,24 +1293,17 @@ export async function startEnhancer(
   let resizeTimer = 0;
   const ro = new ResizeObserver(() => {
     clearTimeout(resizeTimer);
-    resizeTimer = window.setTimeout(() => {
-      if (!running) return;
-      if (setup() && inflight < MAX_INFLIGHT) process();
-    }, 250);
+    resizeTimer = window.setTimeout(rebuild, 250);
   });
   if (canvas.parentElement) ro.observe(canvas.parentElement);
 
-  // Stream intrinsic resolution change (e.g. HLS/DASH adaptive quality switch): rebuild immediately.
-  const onVideoResize = () => {
-    if (!running) return;
-    if (setup() && inflight < MAX_INFLIGHT) process();
-  };
   // Seeking while paused produces no new video frame callback on some sources: repaint.
   const onSeeked = () => {
     if (running && inflight < MAX_INFLIGHT) process();
   };
 
-  video.addEventListener("resize", onVideoResize);
+  // The stream's own resolution changed (an adaptive quality switch).
+  video.addEventListener("resize", rebuild);
   video.addEventListener("seeked", onSeeked);
 
   const stop = () => {
@@ -1302,7 +1311,7 @@ export async function startEnhancer(
     running = false;
     cancelFrame(video, frameToken);
     frameToken = null;
-    video.removeEventListener("resize", onVideoResize);
+    video.removeEventListener("resize", rebuild);
     video.removeEventListener("seeked", onSeeked);
     device?.removeEventListener?.("uncapturederror", onUncapturedError);
     document.removeEventListener?.("visibilitychange", onVisibility);

@@ -112,6 +112,8 @@ export interface AnimeMappingQuery {
   kind?: MediaKind;
   season?: number;
   episode?: number;
+  /** `season` and `episode` count the way an AniList page does, not TMDB's way. Read off `key` when it is given. */
+  anilistNumbering?: boolean;
 }
 
 export type AnimeMappingInput = AnimeMappingQuery | PlaybackRequest;
@@ -790,6 +792,7 @@ function extractQuery(input: AnimeMappingInput): {
   season?: number;
   episode?: number;
   courEpisode?: number;
+  anilistNumbering: boolean;
 } {
   if ("media" in input) {
     const m = input.media;
@@ -805,6 +808,7 @@ function extractQuery(input: AnimeMappingInput): {
       season: input.season,
       episode: input.episode,
       courEpisode: input.courEpisode,
+      anilistNumbering: anilistMatch != null,
     };
   }
 
@@ -818,7 +822,54 @@ function extractQuery(input: AnimeMappingInput): {
     imdbId: input.imdbId && /^tt\d+$/i.test(input.imdbId) ? input.imdbId : undefined,
     season: input.season,
     episode: input.episode,
+    anilistNumbering: input.key ? anilistMatch != null : Boolean(input.anilistNumbering),
   };
+}
+
+/** The first source episode an Anibridge range table sends to `targetEp` (the table read backwards). */
+export function sourceEpisodeFor(ranges: Record<string, string | null>, targetEp: number): number | null {
+  if (Object.keys(ranges).length === 0) return targetEp;
+  for (const spec of Object.keys(ranges)) {
+    const src = parseSourceRange(spec);
+    if (!src) continue;
+    // Open-ended ranges ("29-") go on as long as the target could.
+    const last = Math.min(src.end, src.start + targetEp * 2 + 1);
+    for (let ep = src.start; ep <= last; ep++) {
+      if (mapEpisodeByAnibridgeRanges({ [spec]: ranges[spec] }, ep) === targetEp) return ep;
+    }
+  }
+  return null;
+}
+
+export interface TmdbEpisode {
+  tmdbId: number;
+  season: number;
+  episode: number;
+}
+
+/** Where TMDB files episode `ep` of an AniList entry, or null when neither mapping says. */
+function tmdbEpisodeOf(idx: MappingIndex, anilistId: number, ep: number): TmdbEpisode | null {
+  for (const t of idx.abByAnilist.get(anilistId)?.tmdb ?? []) {
+    if (t.kind !== "tv" || t.season == null) continue;
+    const link = idx.abBySource
+      .get(`tmdb_show:${t.id}:s${t.season}`)
+      ?.find((x) => x.provider === "anilist" && Number(x.id) === anilistId);
+    const episode = link ? sourceEpisodeFor(link.ranges, ep) : null;
+    if (episode != null) return { tmdbId: t.id, season: t.season, episode };
+  }
+  const fr = idx.fribbByAnilist.get(anilistId);
+  if (fr?.tmdbId && fr.tmdbKind === "tv" && fr.tmdbSeason != null && fr.tmdbSeason > 0) {
+    return { tmdbId: fr.tmdbId, season: fr.tmdbSeason, episode: ep + fr.tmdbOffset };
+  }
+  return null;
+}
+
+/** An AniList request's episode in TMDB's numbering. */
+export async function resolveTmdbEpisode(req: PlaybackRequest, signal?: AbortSignal): Promise<TmdbEpisode | null> {
+  const q = extractQuery(req);
+  const ep = q.courEpisode ?? q.episode ?? 1;
+  if (!q.anilistId || signal?.aborted) return null;
+  return tmdbEpisodeOf(await loadAnimeMappings(signal), q.anilistId, ep);
 }
 
 function resolveWithIndex(idx: MappingIndex, input: AnimeMappingInput): ResolvedAnimeIds {
@@ -830,15 +881,17 @@ function resolveWithIndex(idx: MappingIndex, input: AnimeMappingInput): Resolved
     tmdbKind: q.tmdbKind,
     imdbId: q.imdbId,
     courEpisode: q.courEpisode,
-    tmdbSeason: q.season,
+    // An AniList page counts its seasons its own way: only a TMDB season number is one already.
+    tmdbSeason: q.anilistNumbering ? undefined : q.season,
   };
 
   if (q.malId || q.anilistId) {
     out.source = "request";
   }
 
-  // 1. TMDB -> AniList / MAL / IMDB (+ cour episode mapping)
-  if (q.tmdbId) {
+  // 1. TMDB -> AniList / MAL / IMDB (+ cour episode mapping). Looking an AniList season number up
+  // as a TMDB one would land on another season; those requests carry their AniList id already.
+  if (q.tmdbId && !(q.anilistNumbering && q.anilistId && q.tmdbKind !== "movie")) {
     if (q.tmdbKind === "movie") {
       const abTargets = idx.abBySource.get(`tmdb_movie:${q.tmdbId}`) ?? [];
       for (const t of abTargets) {
@@ -1053,6 +1106,12 @@ function resolveWithIndex(idx: MappingIndex, input: AnimeMappingInput): Resolved
     }
   }
 
+  if (q.anilistNumbering) {
+    if (out.tmdbSeason == null && out.tmdbKind !== "movie" && lookupAnilistId) {
+      out.tmdbSeason = tmdbEpisodeOf(idx, lookupAnilistId, q.courEpisode ?? q.episode ?? 1)?.season;
+    }
+    out.tmdbSeason ??= q.season;
+  }
   return out;
 }
 

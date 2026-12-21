@@ -1,6 +1,7 @@
 import type { Settings } from "../../lib/settings";
 import type { PlaybackRequest } from "../../lib/types";
 import { DEFAULT_UA, proxyUrl } from "../native";
+import { tmdbRequest } from "../tmdbTarget";
 import type { SourceProvider, StreamCandidate } from "../types";
 import {
   buildStreamHeaders,
@@ -135,6 +136,7 @@ export const vidlinkProvider: SourceProvider = {
     if (anime && audio === "dub") return [];
 
     try {
+      req = await tmdbRequest(req, signal);
       const meta = await resolveMediaIds(req, signal);
       if (signal.aborted || !meta.tmdbId) return [];
 

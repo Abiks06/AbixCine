@@ -221,11 +221,10 @@ async fn route(req: Request<Incoming>) -> Result<Response<Body>, Infallible> {
             let first = (!prefix.is_empty()).then(|| Ok::<_, std::io::Error>(Frame::data(Bytes::from(prefix))));
             let tail = futures_util::stream::unfold(Some(rest), |state| async move {
                 let mut res = state?;
-                match res.chunk().await {
+                match stream::next_chunk(&mut res, stream::BODY_IDLE).await {
                     Ok(Some(c)) => Some((Ok(Frame::data(c)), Some(res))),
                     Ok(None) => None,
-                    Err(e) => {
-                        let msg = stream::net_error_text(e);
+                    Err(msg) => {
                         crate::diagnostics::log(format!("gateway upstream body error: {msg}"));
                         Some((Err(std::io::Error::other(msg)), None))
                     }

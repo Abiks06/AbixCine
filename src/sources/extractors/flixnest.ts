@@ -1,8 +1,9 @@
 import { namesHevc } from "../../lib/hevcSupport";
 import type { Settings } from "../../lib/settings";
 import type { PlaybackRequest } from "../../lib/types";
-import { DEFAULT_UA, normalizeHeaders, proxyUrl, type StreamHeaders } from "../native";
+import { addonStreamUrl, DEFAULT_UA, normalizeHeaders, type StreamHeaders } from "../native";
 import { pickTitleMatch, matchTargetFor } from "../titleMatch";
+import { tmdbRequest } from "../tmdbTarget";
 import type { SourceProvider, StreamCandidate, StreamKind } from "../types";
 import {
   buildSubtitleTracks,
@@ -166,6 +167,8 @@ export const flixnestProvider: SourceProvider = {
     if (signal.aborted) return [];
 
     try {
+      // IMDb numbers seasons the way TMDB does.
+      req = await tmdbRequest(req, signal);
       const isMovie = isMovieRequest(req);
       const imdbId = await resolveFlixnestImdbId(req, isMovie, signal);
       if (signal.aborted || !imdbId) return [];
@@ -200,7 +203,7 @@ export const flixnestProvider: SourceProvider = {
 
         const headers = extractStandardProxyHeaders(stream.behaviorHints?.proxyHeaders?.request);
         const hasHeaders = Boolean(headers.referer || headers.origin || headers.ua);
-        const finalUrl = hasHeaders ? proxyUrl(rawUrl, headers) : rawUrl;
+        const finalUrl = addonStreamUrl(rawUrl, headers);
         if (seen.has(finalUrl)) continue;
         seen.add(finalUrl);
 

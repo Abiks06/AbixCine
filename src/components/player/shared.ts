@@ -81,6 +81,8 @@ export const TIME_LEFT_KEY = "abx.timeLeft";
 export const IDLE_MS = 2800;
 /** A connect or rebuffer that runs this long offers the next server instead of only spinning. */
 export const SLOW_MS = 8000;
+/** How long a web player may stay silent about its position before the next server is offered. */
+export const EMBED_HELP_MS = 8000;
 export const SHORTCUTS: [string, string][] = [
   ["Space / K", "Play or pause"],
   ["← / →", "Back or forward 5s (Shift: 30s)"],

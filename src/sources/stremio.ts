@@ -12,7 +12,8 @@ import type { Settings } from "../lib/settings";
 import { langLabel, normalizeSubLang } from "../lib/subtitles";
 import type { MediaDetail, PlaybackRequest } from "../lib/types";
 import { normalizeQuality, resolveMediaIds } from "./extractors/common";
-import { httpFetch, normalizeHeaders, proxyUrl, type FetchResult, type StreamHeaders } from "./native";
+import { addonStreamUrl, httpFetch, normalizeHeaders, type FetchResult, type StreamHeaders } from "./native";
+import { tmdbRequest } from "./tmdbTarget";
 import {
   inferSubtitleMeta,
   isThumbnailSubtitleUrl,
@@ -644,7 +645,6 @@ function parseStreamSubtitles(
   if (!Array.isArray(entries) || entries.length === 0) return undefined;
   const seen = new Set<string>();
   const tracks: SubtitleTrack[] = [];
-  const wrapWithProxy = hasAnyHeader(headers);
 
   for (const entry of entries) {
     if (!entry || !isValidHttpUrl(entry.url)) continue;
@@ -660,7 +660,7 @@ function parseStreamSubtitles(
     tracks.push({
       lang,
       label: meta.label !== "Subtitles" ? meta.label : langLabel(lang),
-      url: wrapWithProxy ? proxyUrl(rawUrl, headers) : rawUrl,
+      url: addonStreamUrl(rawUrl, headers),
       ...(meta.format ? { format: meta.format } : {}),
       isDefault: meta.isDefault,
       isForced: meta.isForced,
@@ -886,7 +886,10 @@ export async function resolveStremioStreams(
   }
   if (!imdbId || signal?.aborted) return [];
 
-  const { stremioType, stremioId } = buildStremioTarget(req.media.kind, imdbId, req.season, req.episode);
+  // IMDb numbers seasons the way TMDB does, not the way an AniList page counts them.
+  const numbered = await tmdbRequest(req, signal);
+  if (signal?.aborted) return [];
+  const { stremioType, stremioId } = buildStremioTarget(req.media.kind, imdbId, numbered.season, numbered.episode);
 
   const settled = await Promise.allSettled(
     addons.map((addon) => queryAddonStreams(addon, req.media.kind, stremioType, stremioId, signal)),
@@ -916,7 +919,7 @@ export async function resolveStremioStreams(
           providerName: addon.name,
           addonId: addon.id,
           label: formatStreamLabel(addon.name, stream, hintFilename),
-          url: hasHeaders ? proxyUrl(rawUrl, headers) : rawUrl,
+          url: addonStreamUrl(rawUrl, headers),
           kind,
           via: "direct",
           ...(quality ? { quality } : {}),
@@ -1037,7 +1040,7 @@ export async function resolveStremioStreams(
           providerName: item.addon.name,
           addonId: item.addon.id,
           label: formatStreamLabel(item.addon.name, item.stream, filename, DEBRID_BADGES[debrid.provider]),
-          url: res.url,
+          url: addonStreamUrl(res.url),
           kind,
           via: "direct",
           debridProvider: debrid.provider,

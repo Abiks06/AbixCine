@@ -269,6 +269,32 @@ describe("video upscaler lifecycle & hardware fallback", () => {
     expect(canvas.height).toBe(0);
   });
 
+  it("never leaves a wiped canvas over the video: a size change repaints, or waits for a frame", async () => {
+    const video = makeFakeVideo({ readyState: 4, width: 1280, height: 720 });
+    const canvas = makeWebGL2Canvas();
+    const onFallback = vi.fn();
+    const enh = await startEnhancer(video, canvas, "a", { onFallback });
+    const before = [canvas.width, canvas.height];
+    const draws = canvas.gl.drawArrays.mock.calls.length;
+
+    // The new size is known before its first frame is: the old picture has to stay up.
+    Object.assign(video, { videoWidth: 1920, videoHeight: 1080, readyState: 1 });
+    video.dispatchEvent({ type: "resize" });
+    expect([canvas.width, canvas.height]).toEqual(before);
+    expect(canvas.gl.drawArrays.mock.calls.length).toBe(draws);
+
+    Object.assign(video, { readyState: 4 });
+    video.stepFrame(10.1);
+    expect(canvas.width).toBeGreaterThanOrEqual(1920);
+    expect(canvas.gl.drawArrays.mock.calls.length).toBeGreaterThan(draws);
+
+    // A size this GPU can't take: hand the picture back instead of covering it.
+    Object.assign(video, { videoWidth: 99_999, videoHeight: 99_999 });
+    video.stepFrame(10.2);
+    expect(onFallback).toHaveBeenCalledTimes(1);
+    enh.stop();
+  });
+
   it("rejects immediately on CORS-tainted video frames so native video stays visible", async () => {
     const video = makeFakeVideo({ readyState: 4, width: 1280, height: 720 });
     const canvas = makeWebGL2Canvas({ throwSecurityOnUpload: true });

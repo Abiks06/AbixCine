@@ -1285,6 +1285,9 @@ pub(crate) async fn handle_with(req: Request<Vec<u8>>, base: &str, streaming: bo
     }
 
     let ctype_lower = ctype.to_ascii_lowercase();
+    // The response is the file from its first byte. A slice out of the middle of a .ts file also
+    // starts between packets, and trimming that would corrupt it.
+    let whole_body = status == StatusCode::OK && raw_range.is_none();
     let is_manifest_hint = looks_playlist
         || looks_dash
         || ctype_lower.contains("mpegurl")
@@ -1314,9 +1317,9 @@ pub(crate) async fn handle_with(req: Request<Vec<u8>>, base: &str, streaming: bo
             return fail(StatusCode::BAD_GATEWAY, "upstream ignored Range for large offset").into();
         }
         let mut window = RangeWindow::new(start, max_len as usize);
-        while let Some(chunk) = match res.chunk().await {
+        while let Some(chunk) = match next_chunk(&mut res, BODY_IDLE).await {
             Ok(c) => c,
-            Err(e) => return fail(StatusCode::BAD_GATEWAY, &net_error_text(e)).into(),
+            Err(e) => return fail(StatusCode::BAD_GATEWAY, &e).into(),
         } {
             if window.push_chunk(&chunk) {
                 break;
@@ -1357,17 +1360,18 @@ pub(crate) async fn handle_with(req: Request<Vec<u8>>, base: &str, streaming: bo
         // media bytes, then hand the rest of the upstream body straight to the player.
         if streaming && status.is_success() {
             while buf.len() < MPD_SNIFF_WINDOW {
-                match res.chunk().await {
+                match next_chunk(&mut res, BODY_IDLE).await {
                     Ok(Some(c)) => buf.extend_from_slice(&c),
                     Ok(None) => {
                         eof = true;
                         break;
                     }
-                    Err(e) => return fail(StatusCode::BAD_GATEWAY, &net_error_text(e)).into(),
+                    Err(e) => return fail(StatusCode::BAD_GATEWAY, &e).into(),
                 }
             }
-            // Image-disguised TS segments are small and need up to 64 KiB scanned: buffered path.
-            if !eof && !looks_disguised(&buf) && !body_is_manifest(&buf, &target, &ctype_lower, looks_playlist, looks_dash) {
+            // Disguised TS segments are small and need up to 64 KiB scanned: buffered path.
+            let disguised = looks_disguised(&buf) || (whole_body && has_junk_before_ts(&buf));
+            if !eof && !disguised && !body_is_manifest(&buf, &target, &ctype_lower, looks_playlist, looks_dash) {
                 let resolved_ctype = resolve_proxy_content_type(&target, &final_url, &ctype)
                     .map(|ct| if is_active_document_type(&ct) { "application/octet-stream".to_string() } else { ct });
                 let head = media_head(
@@ -1394,7 +1398,7 @@ pub(crate) async fn handle_with(req: Request<Vec<u8>>, base: &str, streaming: bo
             }
         }
         while !eof {
-            match res.chunk().await {
+            match next_chunk(&mut res, BODY_IDLE).await {
                 Ok(Some(c)) => {
                     if buf.len() + c.len() > MAX_BUFFERED_BODY {
                         let take = MAX_BUFFERED_BODY - buf.len();
@@ -1405,7 +1409,7 @@ pub(crate) async fn handle_with(req: Request<Vec<u8>>, base: &str, streaming: bo
                     buf.extend_from_slice(&c);
                 }
                 Ok(None) => eof = true,
-                Err(e) => return fail(StatusCode::BAD_GATEWAY, &net_error_text(e)).into(),
+                Err(e) => return fail(StatusCode::BAD_GATEWAY, &e).into(),
             }
         }
         drop(res);
@@ -1460,8 +1464,8 @@ pub(crate) async fn handle_with(req: Request<Vec<u8>>, base: &str, streaming: bo
         }
     }
 
-    // Some hosts disguise MPEG-TS segments as images: strip a PNG/WebP header before the TS sync byte.
-    let (body, was_unwrapped) = unwrap_disguised_segment(body);
+    // Some hosts disguise MPEG-TS segments: strip the image header or padding before the first packet.
+    let (body, was_unwrapped) = unwrap_disguised_segment(body, whole_body && !synthetically_chunked);
     let resolved_ctype = if status.is_success() {
         resolve_proxy_content_type(&target, &final_url, &ctype)
     } else {
@@ -1482,22 +1486,58 @@ pub(crate) async fn handle_with(req: Request<Vec<u8>>, base: &str, streaming: bo
     ).into()
 }
 
-fn looks_disguised(body: &[u8]) -> bool {
-    body.starts_with(&[0x89, 0x50, 0x4e, 0x47]) || (body.len() > 12 && &body[0..4] == b"RIFF" && &body[8..12] == b"WEBP")
+/// Longest silence allowed between two pieces of a media body. A CDN that goes quiet mid-segment
+/// rarely comes back, and the player asks again as soon as the request fails.
+pub(crate) const BODY_IDLE: Duration = Duration::from_secs(8);
+
+/// The next piece of an upstream body, or an error once nothing has arrived for `idle`. The wait
+/// only counts while we are asking: a paused player that stops reading never trips it.
+pub(crate) async fn next_chunk(res: &mut reqwest::Response, idle: Duration) -> Result<Option<bytes::Bytes>, String> {
+    match tokio::time::timeout(idle, res.chunk()).await {
+        Ok(r) => r.map_err(net_error_text),
+        Err(_) => Err("upstream stopped sending".into()),
+    }
 }
 
-fn unwrap_disguised_segment(body: Vec<u8>) -> (Vec<u8>, bool) {
-    if !looks_disguised(&body) {
+/// Does the body open like a picture (PNG, WebP, JPEG, GIF, BMP or ICO)?
+fn looks_disguised(body: &[u8]) -> bool {
+    body.starts_with(&[0x89, 0x50, 0x4e, 0x47])
+        || body.starts_with(&[0xff, 0xd8, 0xff])
+        || body.starts_with(b"GIF8")
+        || (body.len() > 12 && &body[0..4] == b"RIFF" && &body[8..12] == b"WEBP")
+        // "BM" alone is two letters of anything: a real header also has four reserved zero bytes.
+        || (body.len() > 14 && body.starts_with(b"BM") && body[6..10] == [0; 4])
+        // An MP4 box of 256 bytes starts with the same four bytes, followed by its name in letters.
+        || (body.len() > 8 && body.starts_with(&[0, 0, 1, 0]) && !body[4..8].iter().all(u8::is_ascii_alphanumeric))
+}
+
+const TS_PACKET: usize = 188;
+/// How many packets in a row have to line up before the start of a stream is believed.
+const TS_RUN: usize = 5;
+
+/// Where MPEG-TS starts: the first sync byte that repeats every packet. Fewer than `TS_RUN` packets
+/// are accepted only when the body ends there, and never fewer than three.
+fn ts_start(body: &[u8]) -> Option<usize> {
+    let limit = body.len().saturating_sub(TS_PACKET * 2).min(64 * 1024);
+    (0..limit).find(|&i| (0..TS_RUN).all(|k| body.get(i + k * TS_PACKET).map_or(k >= 3, |b| *b == 0x47)))
+}
+
+/// Filler in front of a TS stream with no picture header to give it away.
+fn has_junk_before_ts(body: &[u8]) -> bool {
+    body.first().is_some_and(|b| *b != 0x47)
+        && ts_start(body).is_some_and(|i| i > 0 && body.len() > i + TS_PACKET * (TS_RUN - 1))
+}
+
+/// Drop whatever a host put in front of a TS segment. `whole`: the body starts at the file's first
+/// byte, so plain filler may be trimmed too.
+fn unwrap_disguised_segment(body: Vec<u8>, whole: bool) -> (Vec<u8>, bool) {
+    if !looks_disguised(&body) && !(whole && has_junk_before_ts(&body)) {
         return (body, false);
     }
-    // Find the first MPEG-TS sync byte that repeats every 188 bytes.
-    let limit = body.len().saturating_sub(188 * 3).min(64 * 1024);
-    for i in 0..limit {
-        if body[i] == 0x47 && body[i + 188] == 0x47 && body[i + 376] == 0x47 {
-            return (body[i..].to_vec(), i > 0);
-        }
+    match ts_start(&body) {
+        Some(i) if i > 0 => (body[i..].to_vec(), true),
+        _ => (body, false),
     }
-    (body, false)
 }
 
 const MAX_FETCH_BYTES: usize = 20 * 1024 * 1024;
@@ -2126,9 +2166,85 @@ mod tests {
             ts[k * 188] = 0x47;
         }
         b.extend(&ts);
-        let (unwrapped, stripped) = unwrap_disguised_segment(b);
+        let (unwrapped, stripped) = unwrap_disguised_segment(b, true);
         assert!(stripped);
         assert_eq!(unwrapped[0], 0x47);
+    }
+
+    fn ts_packets(n: usize) -> Vec<u8> {
+        let mut ts = vec![0u8; TS_PACKET * n];
+        for k in 0..n {
+            ts[k * TS_PACKET] = 0x47;
+        }
+        ts
+    }
+
+    #[test]
+    fn strips_every_picture_header_used_to_disguise_ts() {
+        let mut bmp = b"BM\x36\x10\0\0\0\0\0\0\x36\0\0\0\x28".to_vec();
+        bmp.extend([7u8; 40]);
+        for header in [
+            vec![0xff, 0xd8, 0xff, 0xe0, 0, 16, b'J', b'F', b'I', b'F', 0, 1],
+            b"GIF89a\x01\0\x01\0\x80\0\0".to_vec(),
+            bmp,
+            vec![0, 0, 1, 0, 1, 0, 16, 16, 0, 0, 1, 0],
+            b"RIFF\x24\0\0\0WEBPVP8 ".to_vec(),
+        ] {
+            let mut b = header.clone();
+            b.extend(ts_packets(6));
+            // A range answer too: these openings can't be the middle of a video.
+            for whole in [true, false] {
+                let (out, stripped) = unwrap_disguised_segment(b.clone(), whole);
+                assert!(stripped, "{header:?}");
+                assert_eq!(out, ts_packets(6));
+            }
+        }
+    }
+
+    #[test]
+    fn trims_plain_filler_only_from_a_whole_segment() {
+        let mut padded = vec![0u8; 300];
+        padded.extend(ts_packets(8));
+        assert_eq!(unwrap_disguised_segment(padded.clone(), true), (ts_packets(8), true));
+        // The same bytes as a slice of a bigger file belong exactly where they are.
+        assert_eq!(unwrap_disguised_segment(padded.clone(), false), (padded, false));
+    }
+
+    #[test]
+    fn leaves_real_pictures_and_other_media_alone() {
+        let mut jpeg = vec![0xff, 0xd8, 0xff, 0xe0];
+        jpeg.extend((0..9000u32).map(|i| (i % 251) as u8));
+        let mut fmp4 = vec![0, 0, 1, 0];
+        fmp4.extend(b"moof");
+        fmp4.extend((0..9000u32).map(|i| (i % 251) as u8));
+        for body in [jpeg, fmp4.clone(), ts_packets(8), b"WEBVTT\n\n".to_vec(), vec![]] {
+            assert_eq!(unwrap_disguised_segment(body.clone(), true), (body, false));
+        }
+        assert!(!looks_disguised(&fmp4));
+    }
+
+    #[test]
+    fn gives_up_on_a_body_that_goes_quiet() {
+        tauri::async_runtime::block_on(async {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tauri::async_runtime::spawn(async move {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut b = [0u8; 2048];
+                let _ = sock.read(&mut b).await;
+                let _ = sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\nfirst").await;
+                // The connection stays open and silent, as a half-dead CDN socket does.
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            });
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let mut res = reqwest::Client::builder().no_proxy().build().unwrap().get(format!("http://{addr}/seg.ts")).send().await.unwrap();
+            let idle = Duration::from_millis(300);
+            assert_eq!(next_chunk(&mut res, idle).await.unwrap().unwrap().as_ref(), b"first");
+            let t0 = std::time::Instant::now();
+            assert_eq!(next_chunk(&mut res, idle).await.unwrap_err(), "upstream stopped sending");
+            assert!(t0.elapsed() < Duration::from_secs(5));
+        });
     }
 
     #[test]

@@ -111,6 +111,25 @@ export function proxyUrl(url: string, headers: StreamHeaders = {}, fallbackPageU
   return `${PROXY_BASE}/p?u=${b64(unwrapped.url)}&h=${b64(JSON.stringify(h))}`;
 }
 
+const LOOPBACK_HOST_RX = /^(?:localhost|.*\.localhost|127(?:\.\d{1,3}){3}|\[::1\])$/i;
+
+/**
+ * The URL for a stream or subtitle file an addon handed over as a plain link. The player loads
+ * media with crossOrigin="anonymous", so a host that sends no CORS headers only plays through the
+ * local proxy, whether or not the addon asked for special headers. A server on this PC stays as it
+ * is: the proxy refuses loopback targets.
+ */
+export function addonStreamUrl(url: string, headers: StreamHeaders = {}): string {
+  try {
+    const u = new URL(url);
+    if (!/^https?:$/.test(u.protocol) || LOOPBACK_HOST_RX.test(u.hostname)) return url;
+  } catch {
+    return url;
+  }
+  const custom = Object.values(headers).some(Boolean);
+  return native || custom ? proxyUrl(url, headers) : url;
+}
+
 /* --------------------------------------------------------- streaming gateway */
 
 const ABXS_PREFIX_RX = /^(?:https?:\/\/abxs\.localhost|abxs:\/\/localhost)(?=\/p\?)/i;

@@ -49,7 +49,7 @@ import { Icon } from "./Icon";
 import { loadShowSpeed, saveShowSpeed, showKeyFor } from "../lib/showSpeed";
 import { SubtitleOverlay } from "./SubtitleOverlay";
 import { SubtitleSheet } from "./SubtitleSheet";
-import { MAX_VOL, SLOW_MS, SPEEDS, TIME_LEFT_KEY, bufferedAhead, candKey, revealIn, readEmbedMessage, volMeter, withStart, type Sheet, type EpisodeNav, type PlayerMedia, type SleepTimer, type VideoFit } from "./player/shared";
+import { EMBED_HELP_MS, MAX_VOL, SLOW_MS, SPEEDS, TIME_LEFT_KEY, bufferedAhead, candKey, revealIn, readEmbedMessage, volMeter, withStart, type Sheet, type EpisodeNav, type PlayerMedia, type SleepTimer, type VideoFit } from "./player/shared";
 import { EpisodeSheet, ServerSheet, UpNext, CaughtUpCard, StillWatchingCard, FinaleCard } from "./player/sheets";
 import { QuickMenu, type QuickKind } from "./player/QuickMenu";
 import { useDownloadPace } from "../lib/downloadPace";
@@ -1449,6 +1449,17 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     return () => clearTimeout(t);
   }, [spinner, activeKey, hasStarted]);
 
+  // A web player's page loading says nothing about its video: a dead or ad-only page looks the same
+  // from here. Unless it reports a position, offer the way out where it can't be missed.
+  const [embedHelp, setEmbedHelp] = useState(false);
+  useEffect(() => {
+    setEmbedHelp(false);
+    if (!isEmbed || !hasStarted) return;
+    const t = window.setTimeout(() => setEmbedHelp(true), EMBED_HELP_MS);
+    return () => clearTimeout(t);
+  }, [isEmbed, hasStarted, activeKey, retrySeq]);
+  const showEmbedHelp = isEmbed && embedHelp && !(embedClock.time > 0) && !sheet;
+
   return (
     <div
       ref={wrap}
@@ -1707,6 +1718,19 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
           </div>
         )}
       </div>
+
+      {showEmbedHelp && (
+        <div className="embed-help" role="status">
+          <span>Not playing?</span>
+          <button type="button" className="pload-next" onClick={() => (hasOtherServer ? void nextServer() : openSheet("servers"))}>
+            <Icon name={hasOtherServer ? "refresh" : "layers"} size={14} />
+            {hasOtherServer ? "Try next server" : "Choose a server"}
+          </button>
+          <button type="button" className="embed-help-x" onClick={() => setEmbedHelp(false)} aria-label="Dismiss" title="Dismiss">
+            <Icon name="x" size={14} />
+          </button>
+        </div>
+      )}
 
       {/* Sits under the chrome but over the iframe, so moving to the top edge wakes the controls. */}
       <div className="ptop-hover-zone" aria-hidden />

@@ -1,6 +1,7 @@
 import type { Settings } from "../../lib/settings";
 import type { PlaybackRequest } from "../../lib/types";
 import { proxyUrl } from "../native";
+import { tmdbRequest } from "../tmdbTarget";
 import type { SourceProvider, StreamCandidate } from "../types";
 import {
   aesCbcDecrypt,
@@ -295,6 +296,7 @@ export const castleProvider: SourceProvider = {
     if (anime && audio === "dub") return [];
 
     try {
+      req = await tmdbRequest(req, signal);
       const meta = await resolveMediaIds(req, signal);
       if (signal.aborted) return [];
 

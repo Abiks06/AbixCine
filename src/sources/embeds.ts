@@ -3,6 +3,7 @@ import type { Settings } from "../lib/settings";
 import { isFilm, type PlaybackRequest } from "../lib/types";
 import { DEFAULT_UA, normalizeHeaders, type StreamHeaders } from "./native";
 import { matchTargetFor, pickTitleMatch, type MatchTarget } from "./titleMatch";
+import { tmdbRequest } from "./tmdbTarget";
 import type { SourceProvider, StreamCandidate, VideoSource } from "./types";
 
 const serverHeaders = (origin: string): StreamHeaders => ({
@@ -436,6 +437,7 @@ export function createEmbedProvider(src: VideoSource, index: number): SourceProv
       // original track, so it is only a fallback for "sub", never a stand-in for a dub.
       if (anime && audio === "dub") return [];
 
+      req = await tmdbRequest(req, signal);
       const tmdbId = await resolveTmdbId(req, signal);
       if (!tmdbId || signal.aborted) return [];
       const isMovie = isFilm(req.media) || Boolean((req as { isAnimeMovie?: boolean }).isAnimeMovie);

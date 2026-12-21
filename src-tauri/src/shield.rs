@@ -2100,6 +2100,12 @@ pub(crate) fn sort_candidates(candidates: &mut [Sniffed]) {
 const VERIFY_EACH: std::time::Duration = std::time::Duration::from_secs(6);
 const VERIFY_TOTAL: std::time::Duration = std::time::Duration::from_secs(8);
 
+/// The lowest height that counts as HD. Anything known to be below it is only a fallback.
+const MIN_HD_HEIGHT: u32 = 720;
+
+/// The page's best stream: the first one known to be HD. A playlist whose best picture is below HD
+/// doesn't end the search, but it is what plays when the page has nothing better. It also beats a
+/// playlist that states no size, which on such a page is usually one of its own variants.
 async fn select_verified_candidate<F, Fut>(
     mut candidates: Vec<Sniffed>,
     subs: Vec<String>,
@@ -2114,24 +2120,32 @@ where
     }
     sort_candidates(&mut candidates);
     let mut best_hls: Option<(bool, Sniffed)> = None;
+    let mut best_sd: Option<(bool, Sniffed)> = None;
     let mut fallback: Option<Sniffed> = None;
     let started = std::time::Instant::now();
     for mut f in candidates {
         // Out of time: settle for the best found so far instead of timing the whole sniff out.
-        if started.elapsed() >= VERIFY_TOTAL && (best_hls.is_some() || fallback.is_some()) {
+        if started.elapsed() >= VERIFY_TOTAL && (best_hls.is_some() || best_sd.is_some() || fallback.is_some()) {
             break;
         }
         let deprio = is_preview_or_ad_url(&f.url);
-        if matches!(best_hls, Some((false, _))) && deprio {
+        if deprio && (matches!(best_hls, Some((false, _))) || matches!(best_sd, Some((false, _)))) {
             break;
         }
         f.subtitles = subs.clone();
         if f.kind == "hls" {
             match verify(f.url.clone(), f.headers.clone()).await {
-                Some(q) if q > 0 => {
+                Some(q) if q >= MIN_HD_HEIGHT => {
                     f.verified = Some(true);
                     f.quality = Some(q);
                     return Some(f);
+                }
+                Some(q) if q > 0 => {
+                    f.verified = Some(true);
+                    f.quality = Some(q);
+                    if best_sd.as_ref().is_none_or(|(d, s)| *d == deprio && s.quality < Some(q)) {
+                        best_sd = Some((deprio, f));
+                    }
                 }
                 Some(_) => {
                     f.verified = Some(true);
@@ -2148,13 +2162,10 @@ where
                 }
             }
         } else {
-            if let Some((_, best)) = best_hls {
-                return Some(best);
-            }
-            return Some(f);
+            return best_sd.or(best_hls).map(|(_, best)| best).or(Some(f));
         }
     }
-    best_hls.map(|(_, best)| best).or(fallback)
+    best_sd.or(best_hls).map(|(_, best)| best).or(fallback)
 }
 
 #[cfg(test)]
@@ -2344,6 +2355,30 @@ mod tests {
         .unwrap();
         assert_eq!(hls_fallback.url, "https://cdn.example.com/v/bad.m3u8");
         assert_eq!(hls_fallback.verified, Some(false));
+    }
+
+    #[test]
+    fn keeps_looking_past_sd_for_an_hd_playlist() {
+        let pick = |names: &[&str]| {
+            let list = names.iter().map(|n| make_sniffed(&format!("https://cdn.example.com/v/{n}"), "hls")).collect();
+            tauri::async_runtime::block_on(select_verified_candidate(list, vec![], |u, _h| async move {
+                Some(if u.contains("low") {
+                    360
+                } else if u.contains("mid") {
+                    480
+                } else if u.contains("full") {
+                    1080
+                } else {
+                    0
+                })
+            }))
+            .unwrap()
+        };
+        let hd = pick(&["low/master.m3u8", "mid/playlist.m3u8", "full.m3u8"]);
+        assert_eq!((hd.url.as_str(), hd.quality), ("https://cdn.example.com/v/full.m3u8", Some(1080)));
+        // Nothing better on the page: its best SD stream, said to be SD, not its unlabelled variant.
+        let sd = pick(&["low/master.m3u8", "mid/playlist.m3u8", "chunks.m3u8"]);
+        assert_eq!((sd.url.as_str(), sd.quality), ("https://cdn.example.com/v/mid/playlist.m3u8", Some(480)));
     }
 
     #[test]

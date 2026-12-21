@@ -140,6 +140,11 @@ const LOCAL_GRACE_MS = 2500;
 const CHOICE_GRACE_MS = 9000;
 /** The pick's first-segment check may not hold playback up longer than this. */
 const CONFIRM_MS = 3500;
+/**
+ * A stream whose first segment didn't arrive in time may still play, but anything that proved
+ * itself goes first. This is how long the others get before the slow one is given its chance.
+ */
+const SLOW_WAIT_MS = 4000;
 /** A session's stream links are trusted this long before a fresh session replaces it. */
 const SESSION_FRESH_MS = 4 * 60_000;
 /** Nobody watching: stop background captures after this, keep the results. */
@@ -166,7 +171,6 @@ const isSuspect = (c: StreamCandidate) => c.identity?.status === "mismatch";
 const isUsable = (c: StreamCandidate) => !!c.probe?.ok && !isSuspect(c) && (isLocalProvider(c.providerId) || !isUrlTokenExpired(c.url));
 /** The stream behind the proxy: two servers capturing the same CDN playlist are one stream. */
 const streamOf = (c: StreamCandidate) => (c.kind === "embed" ? c.pageUrl ?? c.url : unwrapProxyUrl(c.url).url);
-const isAbxsProxied = (url: string) => /^(?:https?:\/\/abxs\.localhost(?:[/:?]|$)|abxs:\/\/)/i.test(url);
 
 const ANIME_ONLY_DIRECT_IDS = new Set(["hianime", "megaplay", "anizone", "kickassanime", "anikoto", "animeheaven"]);
 /** TMDB-keyed movie/TV extractors that only carry the original audio, so never an anime dub. */
@@ -175,6 +179,9 @@ const NO_ANIME_DUB_DIRECT_IDS = new Set([
 ]);
 const ASIAN_DRAMA_DIRECT_IDS = new Set(["kisskh", "onetouchtv"]);
 const ASIAN_DRAMA_LANGS = new Set(["ko", "zh", "cn", "ja", "th", "tw", "tl", "id", "vi"]);
+
+const TIER_SLOW = 1;
+const TIER_READY = 2;
 
 type Inflight = {
   ctl: AbortController;
@@ -223,6 +230,10 @@ export class SourceSession {
   private commitGen = 0;
   private failoverToken = 0;
   private confirmed = new Set<string>();
+  /** Ready streams whose first segment didn't arrive in time: not proof either way. */
+  private slow = new Set<string>();
+  /** When the first of them turned up. */
+  private slowAt?: number;
   private recorded = new Set<string>();
   /** Keys the viewer chose by hand, so a successful play is remembered as their choice. */
   private manual = new Set<string>();
@@ -691,13 +702,25 @@ export class SourceSession {
 
   /* ----------------------------------------------------------- scheduler */
 
-  /** Distinct ready streams that count: duplicate CDN mirrors or wrong titles do not inflate backups. */
+  /** Distinct ready streams that count: duplicate mirrors, wrong titles and unproven streams are no backups. */
   private readyCount() {
     const seen = new Set<string>();
     for (const c of this.cands.values()) {
-      if (isUsable(c)) seen.add(streamOf(c));
+      if (isUsable(c) && this.tier(c) === TIER_READY) seen.add(streamOf(c));
     }
     return seen.size;
+  }
+
+  /** How far a ready stream can be trusted to be what the viewer wants; a higher tier always goes first. */
+  private tier(c: StreamCandidate) {
+    return this.slow.has(candKey(c)) ? TIER_SLOW : TIER_READY;
+  }
+
+  /** Every server has answered and every check has run: what is ready now is all there is. */
+  private nothingLeft() {
+    if (!this.started || this.lookupsPending > 0 || this.inflight.size > 0) return false;
+    if (this.directQueue.length > 0 && this.autoDirect < AUTO_DIRECT_CHECKS) return false;
+    return this.captureQueue.length === 0;
   }
 
   /** Order for checking: what has worked lately for this kind of title, and for this show. */
@@ -978,12 +1001,30 @@ export class SourceSession {
   /** Best ready stream. A probable different title only with `any` (the viewer said "play now"). */
   private bestReady(except?: string, any = false) {
     let best: StreamCandidate | undefined;
+    let bestTier = -Infinity;
+    const lowest = any ? -Infinity : this.lowestTier();
     for (const c of this.cands.values()) {
       if (!c.probe?.ok || candKey(c) === except) continue;
       if (!any && isSuspect(c)) continue;
-      if (!best || (c.score ?? 0) > (best.score ?? 0)) best = c;
+      const tier = isSuspect(c) ? -1 : this.tier(c);
+      if (tier < lowest) continue;
+      if (tier > bestTier || (tier === bestTier && (c.score ?? 0) > (best?.score ?? 0))) {
+        best = c;
+        bestTier = tier;
+      }
     }
     return best;
+  }
+
+  /** The least trusted tier that may be picked by itself right now. */
+  private lowestTier() {
+    if (this.nothingLeft()) return TIER_SLOW;
+    return this.slowLeft() <= 0 ? TIER_SLOW : TIER_READY;
+  }
+
+  /** How much longer an unproven stream waits for a proven one. */
+  private slowLeft() {
+    return this.slowAt == null ? Infinity : SLOW_WAIT_MS - (performance.now() - this.slowAt);
   }
 
   /** Could anything still running plausibly outrank `best`? Then it's worth a short wait. */
@@ -1050,7 +1091,14 @@ export class SourceSession {
     if (this.pickKey && !this.cands.get(this.pickKey)?.probe?.ok) this.pickKey = undefined;
     if (this.pickKey || this.confirming) return;
     const best = this.bestReady();
-    if (!best) return;
+    if (!best) {
+      const left = this.slowLeft();
+      if (left > 0 && left < Infinity) {
+        clearTimeout(this.graceTimer);
+        this.graceTimer = setTimeout(() => this.evaluate(), left);
+      }
+      return;
+    }
     this.firstReadyAt ??= performance.now();
     const waited = performance.now() - this.firstReadyAt;
     const left = this.localPending(best)
@@ -1083,8 +1131,8 @@ export class SourceSession {
   private needsConfirm(c: StreamCandidate) {
     if (this.confirmed.has(candKey(c))) return false;
     if (isLocalProvider(c.providerId) || c.providerId === "manual" || isEmbed(c) || isMagnet(c)) return false;
-    if (c.kind === "file") return false;
-    if (c.via === "sniffed" && isAbxsProxied(c.url) && !isUrlTokenExpired(c.url)) return false;
+    // Files had their first bytes read when they were checked. A captured page only proved its
+    // playlist, so it needs this as much as any other.
     return c.kind === "hls";
   }
 
@@ -1121,8 +1169,17 @@ export class SourceSession {
         if (this.pickKey) return;
         const cur = this.cands.get(key);
         if (!cur?.probe?.ok || (isSuspect(cur) && !this.pickAny)) return this.evaluate();
-        // Too slow to say is not a no: the player's own watchdog is the last word.
-        if (res.ok || SOFT_CONFIRM_ERRORS.test(res.error ?? "") || ctl.signal.aborted) {
+        // Too slow to say is not a no, but it isn't a yes either: proven streams go first.
+        const unsure = !res.ok && (SOFT_CONFIRM_ERRORS.test(res.error ?? "") || ctl.signal.aborted);
+        if (unsure && !this.pickAny) {
+          this.slow.add(key);
+          this.slowAt ??= performance.now();
+          this.pump();
+          this.evaluate();
+          this.changed();
+          return;
+        }
+        if (res.ok || unsure) {
           if (res.ok && res.quality && !cur.probe.quality) this.put({ ...cur, quality: res.quality, probe: { ...cur.probe, quality: res.quality } });
           if (identityPending()) {
             this.changed();
@@ -1228,6 +1285,7 @@ export class SourceSession {
       // re-fetched. Only captured ones: a direct extractor's `pageUrl` is just its site address.
       const recapture = !isEmbed(c) && c.via === "sniffed" && !!c.pageUrl && !!c.probe && !c.probe.ok;
       if (c.probe && !c.probe.ok) this.put({ ...c, probe: undefined });
+      this.unproven(key);
       void this.launch(key, true, recapture);
       f = this.inflight.get(key)!;
     }
@@ -1275,12 +1333,18 @@ export class SourceSession {
     try {
       const r = await this.deps.capture(c, ctl.signal);
       if (ctl.signal.aborted || this.disposed) return null;
-      this.confirmed.delete(key);
+      this.unproven(key);
       return this.put({ ...r, lookupMs: c.lookupMs });
     } finally {
       cleanup();
       this.changed();
     }
+  }
+
+  /** Its link is new: nothing learned from the old one's first segment applies. */
+  private unproven(key: string) {
+    this.confirmed.delete(key);
+    this.slow.delete(key);
   }
 
   /** The viewer chose this server by hand: if it plays, it becomes this show's server. */
@@ -1310,6 +1374,7 @@ export class SourceSession {
         });
       }
       this.confirmed.add(key);
+      this.slow.delete(key);
       this.playedKey = key;
       if (!this.pickKey) {
         this.cancelPendingCommit();
@@ -1346,7 +1411,7 @@ export class SourceSession {
     const usable = () =>
       [...this.cands.values()]
         .filter((c) => candKey(c) !== deadKey && isUsable(c) && !isEmbed(c) && (!deadStream || streamOf(c) !== deadStream))
-        .sort((a, b) => (b.score ?? 0) - (a.score ?? 0))[0];
+        .sort((a, b) => this.tier(b) - this.tier(a) || (b.score ?? 0) - (a.score ?? 0))[0];
     const accept = (winner: StreamCandidate) => {
       this.cancelPendingCommit();
       const winKey = candKey(winner);

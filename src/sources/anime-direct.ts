@@ -2,7 +2,9 @@ import { resolveAnimeIds, resolveCourEpisodeMapping } from "../lib/animeMapping"
 import { cached } from "../lib/cache";
 import { langBase } from "../lib/subtitles";
 import type { PlaybackRequest } from "../lib/types";
-import { DEFAULT_UA, httpFetch, native, normalizeHeaders, proxyUrl, type StreamHeaders } from "./native";
+import { animeEntryFor, pickEntryCard, type EntryCard } from "./animeEntry";
+import { fetchWithAbort } from "./extractors/common";
+import { DEFAULT_UA, native, normalizeHeaders, proxyUrl, type StreamHeaders } from "./native";
 import { inferSubtitleMeta, isThumbnailSubtitleUrl, type SourceProvider, type StreamCandidate, type SubtitleTrack } from "./types";
 
 /**
@@ -48,6 +50,15 @@ function decodeConfig(blob: string): DecodedConfig | null {
 }
 
 const ANILIST = "https://graphql.anilist.co";
+interface AnilistHit {
+  idMal: number | null;
+  format: string;
+  seasonYear?: number;
+  episodes?: number | null;
+  title?: { romaji?: string | null; english?: string | null; native?: string | null };
+  synonyms?: string[];
+}
+
 function wantsAnimeMovie(req: PlaybackRequest): boolean {
   return (
     req.media.kind === "movie"
@@ -89,25 +100,39 @@ export async function malIdFor(req: PlaybackRequest, signal?: AbortSignal): Prom
         headers: { "content-type": "application/json", accept: "application/json" },
         signal,
         body: JSON.stringify({
-          query: `query($q:String){ Page(perPage:6){ media(type:ANIME,search:$q,sort:SEARCH_MATCH){ idMal format seasonYear } } }`,
+          query: `query($q:String){ Page(perPage:6){ media(type:ANIME,search:$q,sort:SEARCH_MATCH){ idMal format seasonYear episodes title{ romaji english native } synonyms } } }`,
           variables: { q },
         }),
       });
       if (!res.ok) throw new Error(`AniList ${res.status}`);
-      const list: { idMal: number | null; format: string; seasonYear?: number }[] = (await res.json())?.data?.Page?.media ?? [];
+      const list: AnilistHit[] = (await res.json())?.data?.Page?.media ?? [];
       const wantMovie = wantsAnimeMovie(req);
       const filtered = list.filter((m) =>
         Boolean(m.idMal)
         && m.format !== "MUSIC"
         && (wantMovie ? m.format === "MOVIE" || m.format === "OVA" || m.format === "SPECIAL" : m.format !== "MOVIE"),
       );
+      if (season > 1) {
+        // A later season's search also brings the first one, and often nothing else: take only the
+        // entry that is this season by name, number and year.
+        const cards = filtered.map((m): EntryCard & { idMal: number | null } => ({
+          idMal: m.idMal,
+          titles: [m.title?.romaji, m.title?.english, m.title?.native, ...(m.synonyms ?? [])].filter((t): t is string => !!t),
+          type: m.format,
+          year: m.seasonYear ?? 0,
+          eps: m.episodes ?? 0,
+        }));
+        const idMal = pickEntryCard(cards, await animeEntryFor(req, signal))?.card.idMal;
+        if (!idMal) throw new Error("no MAL match");
+        return idMal;
+      }
       const pool = filtered.length ? filtered : list.filter((m) => Boolean(m.idMal) && m.format !== "MUSIC");
       const mediaYear = req.media.year;
-      const byYear = season === 1 && mediaYear != null ? pool.find((m) => m.seasonYear && Math.abs(m.seasonYear - mediaYear) <= 1) : undefined;
+      const byYear = mediaYear != null ? pool.find((m) => m.seasonYear && Math.abs(m.seasonYear - mediaYear) <= 1) : undefined;
       // The top search hit is only a fallback when nothing says it is another release: one with a
       // known, different year is a remake or another entry of the same name, not this title.
       const top = pool[0];
-      const topIsOther = season === 1 && mediaYear != null && !!top?.seasonYear && Math.abs(top.seasonYear - mediaYear) > 1;
+      const topIsOther = mediaYear != null && !!top?.seasonYear && Math.abs(top.seasonYear - mediaYear) > 1;
       const idMal = (byYear ?? (topIsOther ? undefined : top))?.idMal ?? null;
       if (!idMal) throw new Error("no MAL match");
       return idMal;
@@ -144,8 +169,10 @@ export const animeDirectProvider: SourceProvider = {
     ep = ep ?? req.episode ?? 1;
     const audio = req.audio ?? "sub";
     const page = `${HOST}/stream/mal/${mal}/${ep}/${audio}`;
-    const res = await httpFetch(page, { Referer: `${HOST}/`, Origin: HOST, "User-Agent": DEFAULT_UA });
-    if (res.status < 200 || res.status >= 300) return [];
+    const res = await fetchWithAbort(page, { Referer: `${HOST}/`, Origin: HOST, "User-Agent": DEFAULT_UA }, undefined, signal, 10_000);
+    if (signal.aborted || res.status === 404 || res.status === 410) return [];
+    // Down or refusing us is a failure, not "no such episode": the server's record has to see it.
+    if (res.status < 200 || res.status >= 300) throw new Error(`HTTP ${res.status}`);
     const blob = res.body.match(/window\.__P="([^"]*)"/)?.[1];
     if (!blob) return [];
     const cfg = decodeConfig(blob);

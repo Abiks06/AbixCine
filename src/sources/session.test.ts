@@ -182,6 +182,35 @@ describe("source session: picking", () => {
     expect(session.getSnapshot().pick?.providerId).toBe("vidrock");
   });
 
+  it("prefers a stream that proved itself over one whose first segment timed out", async () => {
+    const confirm = vi.fn((c: StreamCandidate, signal: AbortSignal) =>
+      c.providerId === "vidrock" ? sleep(60_000, signal).then(() => ({ ok: true })) : Promise.resolve({ ok: true }));
+    const { session } = make(
+      [provider("vidrock", "external", [direct("vidrock")], 30), provider("castle", "external", [direct("castle")], 10)],
+      { vidrock: { ms: 50 }, castle: { ms: 60 } },
+      { confirm },
+    );
+    session.start(1);
+    await tick(3400);
+    expect(session.getSnapshot().pick).toBeUndefined();
+    await tick(400);
+    expect(session.getSnapshot().pick?.providerId).toBe("castle");
+  });
+
+  it("gives an unproven stream its chance after a few seconds when the others are still busy", async () => {
+    const confirm = vi.fn((_c: StreamCandidate, signal: AbortSignal) => sleep(60_000, signal).then(() => ({ ok: true })));
+    const { session } = make(
+      [provider("vidrock", "external", [direct("vidrock")]), provider("vidfast", "embed", [embed("vidfast")])],
+      { vidrock: { ms: 50 }, vidfast: { ms: 30_000 } },
+      { confirm },
+    );
+    session.start(1);
+    await tick(6000);
+    expect(session.getSnapshot().pick).toBeUndefined();
+    await tick(2500);
+    expect(session.getSnapshot().pick?.providerId).toBe("vidrock");
+  });
+
   it("reports empty with each provider's outcome when nothing is found", async () => {
     const { session } = make([
       provider("a", "external", []),
