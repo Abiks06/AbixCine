@@ -40,6 +40,26 @@ export { pool };
 
 export const q = (text, params) => pool.query(text, params);
 
+/** Run `fn(query)` in one transaction: all of it happens or none. */
+export async function tx(fn) {
+  if (embedded) return embedded.transaction((t) => fn((text, params) => t.query(text, params)));
+  const client = await pool.connect();
+  let failed;
+  try {
+    await client.query("BEGIN");
+    const result = await fn((text, params) => client.query(text, params));
+    await client.query("COMMIT");
+    return result;
+  } catch (err) {
+    failed = err;
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    // A connection that failed midway isn't handed to the next request.
+    client.release(failed);
+  }
+}
+
 /** Idempotent schema setup, run on boot. Small enough not to need a migration tool yet. */
 export async function migrate() {
   const run = embedded ? (sql) => embedded.exec(sql) : (sql) => q(sql);
@@ -99,8 +119,9 @@ export async function migrate() {
     ALTER TABLE progress ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
     ALTER TABLE watchlist ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
 
-    -- v4: which token took over from a spent one, so a lost refresh answer can be given again
+    -- v4: which token took over from a spent one, and who asked for it, so a lost refresh answer can be given again
     ALTER TABLE refresh_tokens ADD COLUMN IF NOT EXISTS replaced_by uuid;
+    ALTER TABLE refresh_tokens ADD COLUMN IF NOT EXISTS retry_hash text;
   `);
   // Hosted Postgres with a public data API (Supabase): row-level security with no policies keeps
   // that API out of every table. The server logs in as the tables' owner, which RLS doesn't limit.

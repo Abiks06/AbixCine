@@ -664,48 +664,45 @@ export function mergeProgressEntry(local: ProgressEntry | undefined, remote: Pro
   };
 }
 
-/** The server lists this many of an account's newest titles; an older one can be there and not be listed. */
-const SERVER_WINDOW = 500;
-/** The account whose titles older than that have been sent up from this PC once. */
-const BACKFILL_KEY = "abx.progressBackfill.v1";
+/** The account last synced on this PC, and when: `{ account, at }`. */
+const SYNCED_KEY = "abx.progressSynced.v1";
 /** What the server accepts as a key. Files that only exist on this PC (`local:...`) stay on it. */
 const SYNCABLE_KEY = /^(?!local:)[a-z]+:[a-z0-9:]+$/i;
 
-function backfilled(account: string): boolean {
+function lastSyncedAt(account: string | undefined): number {
   try {
-    return localStorage.getItem(BACKFILL_KEY) === account;
+    const v = JSON.parse(localStorage.getItem(SYNCED_KEY) || "null") as { account?: string; at?: number } | null;
+    return v?.account === account && typeof v?.at === "number" ? v.at : 0;
   } catch {
-    return true;
+    return 0;
   }
 }
 
-/** Titles saved here that the server doesn't have: watched as a guest, or before it lost them. */
-function pushLocalOnly(local: Record<string, ProgressEntry>, remote: ProgressEntry[]) {
-  const listed = new Set(remote.map((r) => r?.media?.key));
-  const missing = Object.entries(local).filter(([k, e]) => !listed.has(k) && SYNCABLE_KEY.test(k) && e?.media?.title);
+/**
+ * Send up titles the server doesn't list, if they were watched since this PC last synced the
+ * account (all of them the first time): as a guest, or while signed out. The server already had
+ * the older ones. If it no longer lists those, they are past the 500 it returns, or another device
+ * deleted them so long ago that it forgot, and sending them again would bring them back.
+ */
+function pushLocalOnly(local: Record<string, ProgressEntry>, remote: ProgressEntry[], startedAt: number) {
   const account = getAuth().user?.id;
-  let send = missing;
-  if (remote.length >= SERVER_WINDOW && account) {
-    // The list is full, so an older title is probably on the server and just not in it. Sending
-    // those again is harmless (the server merges), but once is enough.
-    const oldest = Math.min(...remote.map((r) => r.updatedAt));
-    if (backfilled(account)) send = missing.filter(([, e]) => e.updatedAt > oldest);
-  }
-  pushAll(send.map(([k, e]) => ({ path: `/progress/${encodeURIComponent(k)}`, method: "PUT", body: e })));
-  if (account && remote.length >= SERVER_WINDOW) {
-    try {
-      localStorage.setItem(BACKFILL_KEY, account);
-    } catch {
-      /* storage full: they go up again next time */
-    }
+  const since = lastSyncedAt(account);
+  const listed = new Set(remote.map((r) => r?.media?.key));
+  const missing = Object.entries(local).filter(([k, e]) => !listed.has(k) && SYNCABLE_KEY.test(k) && e?.media?.title && e.updatedAt >= since);
+  pushAll(missing.map(([k, e]) => ({ path: `/progress/${encodeURIComponent(k)}`, method: "PUT", body: e })));
+  try {
+    if (account) localStorage.setItem(SYNCED_KEY, JSON.stringify({ account, at: startedAt }));
+  } catch {
+    /* storage full: they go up again next time, which is harmless */
   }
 }
 
 registerSync({
   flush: () => flushProgressSync(),
   // Merge per-episode timestamps across devices rather than letting latest series write destroy older episodes.
-  pull: () =>
-    fetchSync()
+  pull: () => {
+    const startedAt = Date.now();
+    return fetchSync()
       .then((s) => {
         const next = { ...store };
         const remote = (Array.isArray(s.progress) ? s.progress : []) as ProgressEntry[];
@@ -727,11 +724,12 @@ registerSync({
           const mine = next[t.key];
           if (mine && mine.updatedAt <= t.deletedAt) delete next[t.key];
         }
-        pushLocalOnly(next, remote);
+        pushLocalOnly(next, remote, startedAt);
         store = next;
         save(true);
       })
-      .catch(() => {}),
+      .catch(() => {});
+  },
   clear: () => {
     pendingSync.forEach((t) => clearTimeout(t));
     pendingSync.clear();

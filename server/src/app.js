@@ -271,7 +271,7 @@ export async function buildApp({ logger = true } = {}) {
   });
 
   app.post("/auth/refresh", authLimit, async (req, reply) => {
-    const r = await rotateRefresh(String(req.body?.refreshToken ?? ""), req.headers["user-agent"]);
+    const r = await rotateRefresh(String(req.body?.refreshToken ?? ""), req.headers["user-agent"], req.body?.retryId);
     if (!r) return reply.code(401).send({ error: "invalid_refresh" });
     return r;
   });

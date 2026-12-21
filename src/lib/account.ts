@@ -118,6 +118,8 @@ function adopt(next: Partial<AuthState> | null) {
   state = { ...state, user: next?.user ?? null, accessToken: next?.accessToken ?? null, refreshToken: next?.refreshToken ?? null, guest: next?.guest, owner };
   if (stale) {
     syncCache = null;
+    // What is stored by now is the other account's queue; ours was only still in memory.
+    outboxMem = null;
     syncHooks.forEach((h) => h.clear?.());
   }
   listeners.forEach((l) => l());
@@ -222,6 +224,13 @@ function withAuthLock<T>(fn: () => Promise<T>): Promise<T> {
   return locks?.request ? (locks.request("abx.auth.refresh", fn) as Promise<T>) : fn();
 }
 
+/** Sent with every attempt to renew one token: it shows the server that a repeat comes from the same device. */
+let attempt = { token: "", id: "" };
+function retryIdFor(token: string) {
+  if (attempt.token !== token) attempt = { token, id: crypto.randomUUID() };
+  return attempt.id;
+}
+
 let refreshing: Promise<boolean> | null = null;
 /**
  * Refresh tokens are single-use. Two windows refreshing at once used to mean the slower one
@@ -238,15 +247,17 @@ async function refresh(failedToken?: string | null): Promise<boolean> {
     const sent = state.refreshToken;
     if (!sent) return false;
     try {
-      const ask = () => raw("/auth/refresh", { method: "POST", body: JSON.stringify({ refreshToken: sent }) });
+      const ask = () => raw("/auth/refresh", { method: "POST", body: JSON.stringify({ refreshToken: sent, retryId: retryIdFor(sent) }) });
       // The server may have spent the token and only its answer got lost. It honours the same token
       // again for a short while, so ask once more right away rather than at the next request.
       const r = await ask().catch((e) => {
         if (e instanceof ApiError && e.status === 0) return ask();
         throw e;
       });
-      // Signed out (or in as someone else) while this was on its way: it must not undo that.
       if (state.refreshToken !== sent) {
+        // Another window renewed it meanwhile: that token stands, and signing this one out would end both.
+        if (state.user?.id === r.user.id) return true;
+        // Signed out (or in as someone else) while this was on its way: it must not undo that.
         raw("/auth/logout", { method: "POST", body: JSON.stringify({ refreshToken: r.refreshToken }) }).catch(() => {});
         return false;
       }
@@ -366,11 +377,14 @@ export const unsentCount = () => Object.keys(readOutbox()).length;
  * Resolves false, with everything still here, when they can't be sent; `discard` signs out regardless.
  */
 export async function signOut(opts: { discard?: boolean } = {}): Promise<boolean> {
+  const owner = state.owner;
   if (!opts.discard) {
     syncHooks.forEach((h) => h.flush?.());
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([flushOutbox(), new Promise<void>((r) => (timer = setTimeout(r, SIGN_OUT_WAIT_MS)))]);
     clearTimeout(timer);
+    // Another account took over in another window meanwhile: this one is signed out already.
+    if (state.owner !== owner) return true;
     if (unsentCount()) return false;
   }
   // Read after the wait: sending may have renewed the sign-in.
@@ -443,10 +457,13 @@ let syncCache: Promise<any> | null = null;
 /** One /sync request shared by all stores that pull at the same moment. */
 export function fetchSync() {
   if (!syncCache) {
+    const who = state.user?.id;
     const p = api("/sync").then(
       (res) => {
         // Shared only by stores pulling in the same tick; never held past the answer.
         if (syncCache === p) syncCache = null;
+        // Signed out, or someone else signed in, while it was on its way: not theirs to have.
+        if (state.user?.id !== who) throw new ApiError(0, "aborted");
         return res;
       },
       (err) => {
@@ -463,18 +480,20 @@ export function fetchSync() {
 // Writes that fail (offline, server asleep) wait here and are replayed before the next pull,
 // so a watchlist removal made offline isn't undone by the server's older copy.
 const OUTBOX = "abx.outbox.v1";
-type Pending = { method: "PUT" | "DELETE"; body?: unknown; at: number };
+/** `by`: the account that made the change, the only one it may be sent as. */
+type Pending = { method: "PUT" | "DELETE"; body?: unknown; at: number; by?: string };
+const ownWrites = (o: Record<string, Pending>) => Object.fromEntries(Object.entries(o).filter(([, p]) => !p?.by || !state.owner || p.by === state.owner));
 /** Held in memory too, so a full disk doesn't silently drop writes for the rest of the session. */
 let outboxMem: Record<string, Pending> | null = null;
 const readOutbox = (): Record<string, Pending> => {
-  if (outboxMem) return { ...outboxMem };
+  if (outboxMem) return ownWrites(outboxMem);
   try {
     const parsed = JSON.parse(localStorage.getItem(OUTBOX) || "{}");
     outboxMem = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
   } catch {
     outboxMem = {};
   }
-  return { ...outboxMem };
+  return ownWrites(outboxMem ?? {});
 };
 const writeOutbox = (o: Record<string, Pending>) => {
   outboxMem = o;
@@ -488,7 +507,8 @@ function clearOutbox() {
   writeOutbox({});
 }
 /** Worth sending again later. That includes a sign-in that expired (401) and being told to slow down (429). */
-const retryable = (e: unknown) => e instanceof ApiError && (e.status === 0 || e.status >= 500 || e.status === 401 || e.status === 429);
+const retryStatus = (status: number) => status === 0 || status >= 500 || status === 401 || status === 429;
+const retryable = (e: unknown) => e instanceof ApiError && retryStatus(e.status);
 
 /** Each queued write gets a strictly increasing stamp, so a newer write to a path is never mistaken for an older one. */
 let lastStamp = 0;
@@ -518,7 +538,7 @@ export function pushAll(writes: { path: string; method: "PUT" | "DELETE"; body?:
     // Settings go up as the few keys that changed, so a newer change adds to a waiting one. Every
     // other path carries its whole value and simply replaces it.
     const merged = path === SETTINGS_PATH && o[path] ? { ...(o[path].body as object), ...(body as object) } : body;
-    o[path] = { method, body: merged, at: lastStamp };
+    o[path] = { method, body: merged, at: lastStamp, by: state.user.id };
   }
   writeOutbox(o);
   dirty = true;
@@ -585,8 +605,8 @@ async function sendQueued(entries: [string, Pending][]): Promise<boolean> {
     const results = Array.isArray(res?.results) ? res.results : [];
     for (let j = 0; j < chunk.length; j++) {
       const st = results[j]?.status;
-      // The server stopped here (its own error): keep this write and everything after it.
-      if (typeof st !== "number" || st >= 500) return true;
+      // The server stopped here (its own error, or too busy): keep this write and everything after it.
+      if (typeof st !== "number" || retryStatus(st)) return true;
       settle(chunk[j][0], chunk[j][1].at);
     }
   }

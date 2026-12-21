@@ -92,10 +92,11 @@ test("refresh rotation, retry grace and reuse detection", async () => {
   let r = await call("POST", "/auth/refresh", { refreshToken: tokens.refreshToken });
   assert.equal(r.statusCode, 200);
   const next = r.json();
-  // Once the new token has been used its answer clearly arrived: the old one is no retry any more.
+  // A retry of the old token right away (lost response) is refused but doesn't sign the user out.
+  r = await call("POST", "/auth/refresh", { refreshToken: tokens.refreshToken });
+  assert.equal(r.statusCode, 401);
   r = await call("POST", "/auth/refresh", { refreshToken: next.refreshToken });
   assert.equal(r.statusCode, 200);
-  assert.equal((await call("POST", "/auth/refresh", { refreshToken: tokens.refreshToken })).statusCode, 401);
   const third = r.json();
   // Reuse long after rotation is a theft signal: the whole family dies.
   await q(`UPDATE refresh_tokens SET replaced_at = now() - interval '5 minutes' WHERE replaced_at IS NOT NULL`);
@@ -110,42 +111,79 @@ const login = async () =>
   (await app.inject({ method: "POST", url: "/auth/login", payload: { email, password: "correct horse" }, remoteAddress: "10.0.1.1" })).json();
 /** Each from its own address: these tests are about the tokens, not the per-address limit. */
 let address = 0;
-const refresh = (refreshToken) => app.inject({ method: "POST", url: "/auth/refresh", payload: { refreshToken }, remoteAddress: `10.0.0.${++address}` });
+const refresh = (refreshToken, retryId) =>
+  app.inject({ method: "POST", url: "/auth/refresh", payload: { refreshToken, retryId }, remoteAddress: `10.0.0.${++address}` });
+const RETRY = "6f1c2f0e-9d0b-4a51-8f0e-1a2b3c4d5e6f";
+const logout = (refreshToken) => call("POST", "/auth/logout", { refreshToken });
 const minutesPass = () => q(`UPDATE refresh_tokens SET replaced_at = replaced_at - interval '5 minutes' WHERE replaced_at IS NOT NULL`);
 
 test("a refresh whose answer got lost can be asked for again", async () => {
   const start = await login();
-  assert.equal((await refresh(start.refreshToken)).statusCode, 200); // never reached the device
-  assert.equal((await refresh(start.refreshToken)).statusCode, 200); // nor did this one
-  const r = await refresh(start.refreshToken);
+  assert.equal((await refresh(start.refreshToken, RETRY)).statusCode, 200); // never reached the device
+  assert.equal((await refresh(start.refreshToken, RETRY)).statusCode, 200); // nor did this one
+  const r = await refresh(start.refreshToken, RETRY);
   assert.equal(r.statusCode, 200);
   assert.equal((await call("GET", "/me", null, r.json().accessToken)).statusCode, 200);
   // The device carries on as usual from there.
   assert.equal((await refresh(r.json().refreshToken)).statusCode, 200);
 });
 
-test("asking again leaves one live token, and a second holder is still caught", async () => {
+test("a spent token alone gets nobody in: only whoever asked first may ask again", async () => {
   const start = await login();
-  const owner = (await refresh(start.refreshToken)).json(); // the device did get this one
-  const thief = (await refresh(start.refreshToken)).json(); // someone replays the old token
-  assert.equal((await refresh(owner.refreshToken)).statusCode, 401);
+  const owner = (await refresh(start.refreshToken, RETRY)).json();
+  assert.equal((await refresh(start.refreshToken)).statusCode, 401);
+  assert.equal((await refresh(start.refreshToken, "00000000-0000-4000-8000-000000000000")).statusCode, 401);
+  // And trying it did the device no harm.
+  assert.equal((await refresh(owner.refreshToken)).statusCode, 200);
+});
+
+test("asking again leaves one live token", async () => {
+  const start = await login();
+  const first = (await refresh(start.refreshToken, RETRY)).json();
+  const second = (await refresh(start.refreshToken, RETRY)).json();
+  assert.equal((await refresh(first.refreshToken)).statusCode, 401);
   await minutesPass();
-  // The device comes back with a token that was replaced: the whole family dies, the thief's included.
-  assert.equal((await refresh(owner.refreshToken)).statusCode, 401);
-  assert.equal((await refresh(thief.refreshToken)).statusCode, 401);
+  // The replaced one turning up later means two holders: the whole family dies.
+  assert.equal((await refresh(first.refreshToken)).statusCode, 401);
+  assert.equal((await refresh(second.refreshToken)).statusCode, 401);
 });
 
 test("an old token is no retry after the window, or after signing out", async () => {
   let start = await login();
-  let next = (await refresh(start.refreshToken)).json();
+  let next = (await refresh(start.refreshToken, RETRY)).json();
   await minutesPass();
-  assert.equal((await refresh(start.refreshToken)).statusCode, 401);
+  assert.equal((await refresh(start.refreshToken, RETRY)).statusCode, 401);
   assert.equal((await refresh(next.refreshToken)).statusCode, 401);
 
   start = await login();
-  next = (await refresh(start.refreshToken)).json();
-  await call("POST", "/auth/logout", { refreshToken: next.refreshToken });
+  next = (await refresh(start.refreshToken, RETRY)).json();
+  await logout(next.refreshToken);
+  assert.equal((await refresh(start.refreshToken, RETRY)).statusCode, 401);
+});
+
+test("signing out with a token whose replacement never arrived ends that one too", async () => {
+  const start = await login();
+  const lost = (await refresh(start.refreshToken, RETRY)).json();
+  await logout(start.refreshToken);
+  assert.equal((await refresh(start.refreshToken, RETRY)).statusCode, 401);
+  assert.equal((await refresh(lost.refreshToken)).statusCode, 401);
+});
+
+test("signing out wins over renewals on their way at the same moment", async () => {
+  const start = await login();
+  const next = (await refresh(start.refreshToken, RETRY)).json();
+  const all = await Promise.all([refresh(start.refreshToken, RETRY), logout(next.refreshToken), refresh(start.refreshToken, RETRY)]);
+  for (const r of [all[0], all[2]]) if (r.statusCode === 200) assert.equal((await refresh(r.json().refreshToken)).statusCode, 401);
+});
+
+test("a token from before families is still guarded against reuse", async () => {
+  const start = await login();
+  await q(`UPDATE refresh_tokens SET family_id = NULL WHERE revoked_at IS NULL`);
+  await refresh(start.refreshToken, RETRY);
+  const next = (await refresh(start.refreshToken, RETRY)).json();
+  await minutesPass();
   assert.equal((await refresh(start.refreshToken)).statusCode, 401);
+  assert.equal((await refresh(next.refreshToken)).statusCode, 401);
 });
 
 test("skip intros automatically follows the account", async () => {

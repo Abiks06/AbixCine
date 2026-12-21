@@ -73,6 +73,16 @@ describe("sync outbox", () => {
     expect(Object.keys(outbox())).toEqual(["/progress/anilist:2", "/progress/anilist:3"]);
   });
 
+  it("keeps a write the server was too busy for", async () => {
+    answer = (c) => json({ results: (c.body as { ops: unknown[] }).ops.map((_, i) => ({ status: i ? 200 : 429 })) });
+    const a = await loadSignedIn();
+    a.push("/progress/anilist:1", "PUT", { x: 1 });
+    a.push("/progress/anilist:2", "PUT", { x: 2 });
+    await tick();
+    await a.flushOutbox();
+    expect(Object.keys(outbox())).toContain("/progress/anilist:1");
+  });
+
   it("falls back to one by one on a server without batches", async () => {
     answer = (c) => (new URL(c.url).pathname === "/sync/batch" ? json({ error: "not_found" }, 404) : json({ ok: true }));
     const a = await loadSignedIn();

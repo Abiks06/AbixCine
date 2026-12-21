@@ -519,7 +519,8 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
       onlySize:
         c.kind !== "embed" &&
         !!video.current?.videoWidth &&
-        (hlsRef.current ? hlsRef.current.levels.length === 1 : !shakaRef.current || dashHeightsRef.current.length === 1),
+        // A playlist the browser plays by itself doesn't say how many it has.
+        (hlsRef.current ? hlsRef.current.levels.length === 1 : shakaRef.current ? dashHeightsRef.current.length === 1 : c.kind === "file"),
       // The element's own length is the strongest evidence of which title is really playing.
       durationSec: video.current?.duration,
     });

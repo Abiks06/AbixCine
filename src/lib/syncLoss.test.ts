@@ -128,13 +128,48 @@ describe("history that only this PC has", () => {
     await account.bootAccount();
     await settleAll();
     expect(uploaded()).toEqual(["tmdb:movie:9001"]);
-    // Something newer than the window's end is missing on the server for certain.
-    progress.restoreProgress({ ...row("tmdb:movie:9002", now), schemaVersion: 2 });
+    // Watched since the last sync: the server can't have had it before.
+    progress.restoreProgress({ ...row("tmdb:movie:9002", Date.now() + 5), schemaVersion: 2 });
     await settleAll();
     writes = [];
     await account.bootAccount();
     await settleAll();
     expect(uploaded()).toEqual(["tmdb:movie:9002"]);
+  });
+});
+
+describe("history the server had before", () => {
+  it("isn't brought back when another device deleted it so long ago that the server forgot", async () => {
+    signedInAs("a");
+    const { account, progress } = await load();
+    progress.saveProgress({ media: media("tmdb:movie:1"), position: 900, duration: 7000 });
+    await settleAll();
+    await account.bootAccount(); // the server has it now
+    await settleAll();
+    await new Promise((r) => setTimeout(r, 5));
+    await account.bootAccount();
+    await settleAll();
+    writes = [];
+    await account.bootAccount(); // deleted elsewhere, its record pruned: simply not listed
+    await settleAll();
+    expect(uploaded()).toEqual([]);
+  });
+
+  it("goes up in full when it was watched as a guest between two sign-ins", async () => {
+    signedInAs("a");
+    const { account, progress } = await load();
+    await account.bootAccount();
+    await settleAll();
+    await account.signOut();
+    account.continueAsGuest();
+    progress.saveProgress({ media: media("tmdb:movie:7"), position: 900, duration: 7000 });
+    // Meanwhile the account's list filled up with newer titles from other devices.
+    const later = Date.now() + 60_000;
+    sync = { progress: Array.from({ length: 500 }, (_, i) => ({ media: media(`tmdb:movie:${i + 1000}`), position: 1, duration: 7000, updatedAt: later })) };
+    writes = [];
+    await account.signIn("a@x.y", "password");
+    await settleAll();
+    expect(uploaded()).toEqual(["tmdb:movie:7"]);
   });
 });
 
@@ -259,27 +294,97 @@ describe("a sign-in that expired", () => {
   });
 });
 
+describe("an account change while something is on its way", () => {
+  it("throws away the first account's sync answer", async () => {
+    signedInAs("a");
+    const { account, progress, settings } = await load();
+    const theirs = settings.getSettings().theme;
+    let answer!: (r: Response) => void;
+    onRequest = (path) => (path === "/sync" ? new Promise<Response>((r) => (answer = r)) : undefined);
+    void account.bootAccount();
+    await settleAll();
+    const late = answer;
+    onRequest = undefined;
+    await account.signOut({ discard: true });
+    await account.signIn("b@x.y", "password");
+    await settleAll();
+    late(json({ progress: [{ media: media("tmdb:movie:1"), position: 900, duration: 7000, updatedAt: Date.now() }], settings: { theme: theirs === "crimson" ? "noir" : "crimson" } }));
+    await settleAll();
+    expect(progress.getAllProgress()).toEqual([]);
+    expect(settings.getSettings().theme).toBe(theirs);
+    expect(uploaded()).toEqual([]);
+  });
+
+  it("doesn't sign out whoever signed in while the first account's changes were being sent", async () => {
+    signedInAs("a");
+    const { account, watchlist } = await load();
+    let answer!: (r: Response) => void;
+    onRequest = (path) => (path.startsWith("/watchlist") ? new Promise<Response>((r) => (answer = r)) : undefined);
+    watchlist.toggleList(media("tmdb:movie:1"));
+    await settleAll();
+    const leaving = account.signOut();
+    otherWindow({ user: user("b"), accessToken: "b-token", refreshToken: "b-refresh", owner: "b" });
+    answer(json({ ok: true }));
+    expect(await leaving).toBe(true);
+    expect(account.getAuth()).toMatchObject({ user: { id: "b" }, refreshToken: "b-refresh" });
+  });
+});
+
+/** Another window saved this sign-in state. */
+const otherWindow = (v: unknown) => {
+  localStorage.setItem("abx.auth.v1", JSON.stringify(v));
+  window.dispatchEvent(Object.assign(new Event("storage"), { key: "abx.auth.v1" }));
+};
+
 describe("another window", () => {
-  const stored = (v: unknown) => {
-    localStorage.setItem("abx.auth.v1", JSON.stringify(v));
-    window.dispatchEvent(Object.assign(new Event("storage"), { key: "abx.auth.v1" }));
-  };
+  it("switching accounts doesn't send the first one's queue as the second", async () => {
+    signedInAs("a");
+    const { account, watchlist } = await load();
+    up = false;
+    watchlist.toggleList(media("tmdb:movie:1"));
+    await settleAll();
+    up = true;
+    otherWindow({ user: user("b"), accessToken: "b-token", refreshToken: "b-refresh", owner: "b" });
+    await account.flushOutbox();
+    expect(writes).toEqual([]);
+    expect(account.unsentCount()).toBe(0);
+  });
 
   it("whose sign-in expired doesn't wipe this one's history, but another account's does", async () => {
     signedInAs("a");
     const { account, progress } = await load();
     progress.saveProgress({ media: media("tmdb:movie:1"), position: 900, duration: 7000 });
     await settleAll();
-    stored({ user: null, accessToken: null, refreshToken: null, owner: "a" });
+    otherWindow({ user: null, accessToken: null, refreshToken: null, owner: "a" });
     expect(account.getAuth().user).toBeNull();
     expect(progress.getAllProgress()).toHaveLength(1);
-    stored({ user: user("b"), accessToken: "b-token", refreshToken: "b-refresh", owner: "b" });
+    otherWindow({ user: user("b"), accessToken: "b-token", refreshToken: "b-refresh", owner: "b" });
     expect(account.getAuth().user?.id).toBe("b");
     expect(progress.getAllProgress()).toEqual([]);
   });
 });
 
 describe("renewing the sign-in", () => {
+  it("keeps the token another window got first, and ends neither", async () => {
+    signedInAs("a");
+    const { account } = await load();
+    let answer!: (r: Response) => void;
+    let loggedOut = 0;
+    onRequest = (path, init) => {
+      if (path === "/me") return (init.headers as Record<string, string>).authorization === "Bearer a-token-3" ? json({ user: user("a") }) : json({ error: "token_expired" }, 401);
+      if (path === "/auth/refresh") return new Promise<Response>((r) => (answer = r));
+      if (path === "/auth/logout") loggedOut++;
+      return undefined;
+    };
+    const asked = account.api("/me");
+    await settleAll();
+    otherWindow({ user: user("a"), accessToken: "a-token-3", refreshToken: "a-refresh-3", owner: "a" });
+    answer(json({ user: user("a"), accessToken: "a-token-2", refreshToken: "a-refresh-2" }));
+    await expect(asked).resolves.toMatchObject({ user: { id: "a" } });
+    expect(account.getAuth().refreshToken).toBe("a-refresh-3");
+    expect(loggedOut).toBe(0);
+  });
+
   it("doesn't sign back in when the viewer signed out meanwhile", async () => {
     signedInAs("a");
     const { account } = await load();
@@ -304,13 +409,19 @@ describe("renewing the sign-in", () => {
     signedInAs("a");
     const { account } = await load();
     let lost = 0;
+    const ids: string[] = [];
     onRequest = (path, init) => {
+      if (path === "/auth/refresh") ids.push(JSON.parse(String(init.body)).retryId);
       if (path === "/me") return (init.headers as Record<string, string>).authorization === "Bearer a-token-2" ? json({ user: user("a") }) : json({ error: "token_expired" }, 401);
       if (path === "/auth/refresh" && !lost++) throw new TypeError("connection reset");
       return undefined;
     };
     await expect(account.api("/me")).resolves.toMatchObject({ user: { id: "a" } });
     expect(refreshes).toBe(1);
+    // The same id both times: that is how the server knows it is the same device asking.
+    expect(ids).toHaveLength(2);
+    expect(ids[0]).toMatch(/^[0-9a-f-]{36}$/);
+    expect(ids[1]).toBe(ids[0]);
     expect(account.getAuth().refreshToken).toBe("a-refresh-2");
   });
 });

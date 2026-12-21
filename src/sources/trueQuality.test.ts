@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getSettings } from "../lib/settings";
 import type { PlaybackRequest } from "../lib/types";
 import { bitrateShortfall, hlsVariants, mp4Quality, STARVED, versionsToPlay } from "./hd";
-import { resetHealth } from "./health";
+import * as hevc from "../lib/hevcSupport";
+import { recordPlayback, resetHealth } from "./health";
 import { measureStreamDuration } from "./identity";
 import { candKey, playCheck, probeCandidate, score } from "./registry";
 import { SourceSession, type SessionDeps } from "./session";
@@ -71,6 +72,26 @@ describe("checking the version that will play", () => {
     expect(first(uhd, 2160)).toBe("2160.m3u8");
     expect(first(uhd, 2160, false)).toBe("1080.m3u8");
     expect(first("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nx.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2\ny.m3u8\n", 1080)).toBe("x.m3u8");
+  });
+});
+
+describe("versions this PC can't show", () => {
+  it("don't count towards a stream's quality", async () => {
+    vi.spyOn(hevc, "canDecodeHevc").mockReturnValue(false);
+    host(LADDER + row("2160", "3840x2160", 16_000_000, "hvc1.2.4.L153.B0"));
+    expect(await playCheck(cand("a"))).toMatchObject({ ok: true, quality: 1080 });
+    vi.mocked(hevc.canDecodeHevc).mockReturnValue(true);
+    expect(await playCheck(cand("a"))).toMatchObject({ ok: true, quality: 2160 });
+    vi.restoreAllMocks();
+  });
+});
+
+describe("a server chosen by hand", () => {
+  it("isn't marked down for its bitrate", () => {
+    const at = (thin?: number) => score({ ...cand("mine"), probe: { ok: true, latencyMs: 300, quality: 1080, ...(thin ? { thin } : {}) } }, 1080, 0, req).score!;
+    expect(at(0.9)).toBeLessThan(at());
+    recordPlayback(req, cand("mine"), true, { manual: true });
+    expect(at(0.9)).toBe(at());
   });
 });
 

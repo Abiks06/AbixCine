@@ -16,7 +16,7 @@ import {
   serverHealthScore,
 } from "./health";
 import { downloadsProvider } from "./downloads";
-import { bitrateShortfall, hlsVariants, isBelowWanted, mp4Quality, versionsToPlay } from "./hd";
+import { bitrateShortfall, decodesHere, hlsVariants, isBelowWanted, mp4Quality, versionsToPlay } from "./hd";
 import { kisskhProvider } from "./kisskh";
 import { localProvider } from "./local";
 import { DEFAULT_UA, httpFetch, isUrlTokenExpired, localFileUrl, native, normalizeHeaders, proxyUrl, sniff, unwrapProxyUrl } from "./native";
@@ -580,6 +580,9 @@ export async function playCheck(
     const variants = hlsVariants(text);
     const [wanted, ...lower] = versionsToPlay(variants);
     if (!wanted) return { ok: false, error: "empty playlist" };
+    // Versions this PC can't show don't count: a 1080p picture isn't 4K because the list has an HEVC one.
+    const shown = Math.max(0, ...variants.filter((v) => decodesHere(v.videoCodec, v.quality)).map((v) => v.quality));
+    const best = quality && shown ? Math.min(quality, shown) : quality;
     let dead: string | undefined;
     for (const v of [wanted, ...lower]) {
       const check = await checkVariant(new URL(v.uri, base).toString(), ctl.signal);
@@ -589,7 +592,7 @@ export async function playCheck(
       }
       const thin = bitrateShortfall(v, variants);
       const reduced = v.quality < wanted.quality;
-      return { ...check, quality: reduced ? v.quality : quality, ...(thin ? { thin } : {}), ...(reduced ? { worksUpTo: v.quality } : {}) };
+      return { ...check, quality: reduced ? v.quality : best, ...(thin ? { thin } : {}), ...(reduced ? { worksUpTo: v.quality } : {}) };
     }
     return { ok: false, error: dead };
   } catch (e: unknown) {
@@ -826,8 +829,9 @@ export function score(c: StreamCandidate, preferred: number, priority: number, r
   // An anime request with a player that can't honour sub/dub only wins when nothing else answers.
   const audioMiss = req.audio && c.audio === "unknown" ? 18 + BELOW_WANTED : 0;
   // A server chosen by hand for this show is what the viewer wants, whatever its quality.
-  const belowWanted = isBelowWanted(c, preferred) && !(memory && pick?.manual) ? BELOW_WANTED : 0;
-  const thinPicture = (c.probe.thin ?? 0) * THIN_PICTURE;
+  const chosen = memory > 0 && !!pick?.manual;
+  const belowWanted = isBelowWanted(c, preferred) && !chosen ? BELOW_WANTED : 0;
+  const thinPicture = chosen ? 0 : (c.probe.thin ?? 0) * THIN_PICTURE;
   // This exact URL failed to play or has an expired token.
   const broken = badUrl(c.url) || isUrlTokenExpired(c.url) ? 40 : 0;
   // An HEVC file on a PC without the decoder plays its sound over a black picture. The desktop app can
@@ -840,7 +844,7 @@ export function score(c: StreamCandidate, preferred: number, priority: number, r
   // "Not web ready" is only a maybe (MKV, Dolby audio). FlixNest: behind everyone's web-ready streams,
   // whatever their quality or speed. An addon's link: behind an equal or 720p one, because these are
   // the viewer's own addons and most of their MKVs play. Torrents carry the flag without meaning it.
-  const flagged = c.notWebReady && !/^magnet:/i.test(c.url) && !(memory && pick?.manual);
+  const flagged = c.notWebReady && !/^magnet:/i.test(c.url) && !chosen;
   const mayNotDecode = !flagged || (cantDecode && !converts) ? 0 : c.providerId === "flixnest" ? 60 + BELOW_WANTED : c.providerId === "stremio" ? 15 + (q < 2160 ? BELOW_WANTED : 0) : 0;
   // Plays, but nowhere near the catalog runtime: probably another title (or a trailer). Below every
   // stream that isn't, whatever its quality or record.
