@@ -62,7 +62,7 @@
   flex-direction: column;
   gap: 10px;
   min-width: 0;
-  animation: rise 620ms var(--ease-out) both;
+  animation: rise 620ms var(--ease-out) backwards;
 }
 .tp-poster {
   position: relative;
@@ -79,7 +79,7 @@
 .tp-info { display: flex; flex-direction: column; align-items: flex-start; gap: 14px; min-width: 0; max-width: 740px; }
 /* The action row may run past the text column so Servers doesn't wrap onto a line of its own. */
 .tp-info > .acts { max-width: min(980px, calc(100vw - 420px)); width: max-content; }
-.tp-info > * { animation: rise 680ms var(--ease-out) both; }
+.tp-info > * { animation: rise 680ms var(--ease-out) backwards; }
 .tp-info > :nth-child(2) { animation-delay: 50ms; }
 .tp-info > :nth-child(3) { animation-delay: 100ms; }
 .tp-info > :nth-child(4) { animation-delay: 140ms; }
@@ -141,7 +141,7 @@
   align-items: start;
   padding: 26px 0 30px;
   border-top: 1px solid var(--line);
-  animation: rise 560ms var(--ease-out) both;
+  animation: rise 560ms var(--ease-out) backwards;
 }
 .tp-story { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 .tp-synopsis {
@@ -277,7 +277,7 @@
 .view-pick { display: flex; gap: 2px; padding: 3px; border-radius: var(--r-md); background: var(--s0); border: 1px solid var(--line); }
 .view-pick button { width: 28px; height: 28px; border-radius: var(--r-sm); display: grid; place-items: center; color: var(--fg3); transition: background var(--base), color var(--base); }
 .view-pick button.on { background: var(--s3); color: var(--fg); }
-.tp-section { padding-top: 24px; animation: fade var(--emph) var(--ease) both; }
+.tp-section { padding-top: 24px; animation: fade var(--emph) var(--ease) backwards; }
 .swap { transition: opacity var(--base); }
 .swap.out { opacity: 0; }
 
@@ -297,7 +297,7 @@
 .ep-jump input { width: 130px; background: none; border: 0; outline: 0; color: var(--fg); font: 500 13px var(--f-ui); }
 .ep-jump .chip { height: 24px; padding: 0 9px; font-size: 11.5px; }
 .ep-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(268px, 1fr)); gap: 24px 16px; }
-.ep-slot { position: relative; min-width: 0; display: flex; flex-direction: column; gap: 10px; animation: rise 0.42s var(--ease-out) both; animation-delay: calc(var(--i, 0) * 20ms); }
+.ep-slot { position: relative; min-width: 0; display: flex; flex-direction: column; gap: 10px; animation: rise 0.42s var(--ease-out) backwards; animation-delay: calc(var(--i, 0) * 20ms); }
 .ep-slot.unaired { opacity: 0.62; cursor: default; }
 .ep-thumb-wrap { position: relative; }
 .ep-thumb-hit { display: block; width: 100%; text-align: left; border-radius: var(--r-md); }
@@ -413,7 +413,7 @@ button.ec-t:hover { color: var(--tone-ink); }
 
 /* cast & crew: sharp 3:4 editorial portraits */
 .people { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 22px 14px; }
-.person { text-align: left; animation: rise var(--emph) var(--ease-out) both; animation-delay: calc(var(--i, 0) * 20ms); min-width: 0; }
+.person { text-align: left; animation: rise var(--emph) var(--ease-out) backwards; animation-delay: calc(var(--i, 0) * 20ms); min-width: 0; }
 .person-img {
   width: 100%;
   aspect-ratio: 3 / 4;
@@ -444,7 +444,7 @@ button.ec-t:hover { color: var(--tone-ink); }
 /* Criterion-style technical colophon */
 .facts { max-width: 1120px; padding: 12px 24px 20px; border-radius: var(--r-md); }
 .facts dl { margin: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 0 32px; overflow: hidden; }
-.fact { padding: 14px 0; margin-top: -1px; border-top: 1px solid var(--line); animation: rise var(--emph) var(--ease-out) both; animation-delay: calc(var(--i, 0) * 14ms); min-width: 0; }
+.fact { padding: 14px 0; margin-top: -1px; border-top: 1px solid var(--line); animation: rise var(--emph) var(--ease-out) backwards; animation-delay: calc(var(--i, 0) * 14ms); min-width: 0; }
 .fact dt { font: 500 10px var(--f-mono); letter-spacing: 0.01em; color: var(--fg3); margin-bottom: 5px; }
 .fact dd { margin: 0; font-size: 14px; color: var(--fg); line-height: 1.4; overflow-wrap: anywhere; }
 .facts-foot { display: flex; gap: 10px; align-items: center; margin-top: 20px; flex-wrap: wrap; font-size: 12.5px; }

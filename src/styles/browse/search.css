@@ -9,7 +9,7 @@
   margin-bottom: 22px;
   color: var(--fg3);
   transition: box-shadow var(--base) var(--ease-ios), background-color var(--base) var(--ease), transform var(--base) var(--ease-ios), color var(--base);
-  animation: rise 0.45s var(--ease-out) both;
+  animation: rise 0.45s var(--ease-out) backwards;
 }
 .search-box:focus-within {
   color: var(--fg);
@@ -29,7 +29,7 @@
   min-height: clamp(230px, 32vh, 330px);
   border-radius: var(--r-lg);
   overflow: hidden;
-  animation: rise 0.45s var(--ease-out) both;
+  animation: rise 0.45s var(--ease-out) backwards;
   transition: box-shadow var(--base), border-color var(--base);
 }
 .top-hit:hover, .top-hit:focus-visible { box-shadow: var(--glass-rim-hi), var(--card-hover-shadow); }
@@ -53,7 +53,7 @@
   .th-copy { order: 2; border-right: 0; border-top: 1px solid var(--line); }
 }
 
-.history { display: flex; flex-direction: column; gap: 30px; animation: rise 0.45s var(--ease-out) both; }
+.history { display: flex; flex-direction: column; gap: 30px; animation: rise 0.45s var(--ease-out) backwards; }
 .history-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 12px; font: 500 10.5px var(--f-mono); letter-spacing: 0.01em; color: var(--fg3); }
 .history-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .history-chip { display: inline-flex; align-items: center; border-radius: var(--r-xs); background: var(--s0); border: 1px solid var(--line); transition: border-color var(--fast), background var(--fast); }
@@ -92,7 +92,7 @@
 .pal-preview { position: relative; border-left: 1px solid var(--line); overflow: hidden; display: flex; flex-direction: column; }
 .pp-art { position: relative; height: 46%; flex: none; overflow: hidden; border-bottom: 1px solid var(--line); }
 .pp-art .art { position: absolute; inset: 0; aspect-ratio: auto; height: 100%; }
-.pp-body { position: relative; flex: 1; min-height: 0; padding: 14px 18px 16px; display: flex; flex-direction: column; gap: 9px; animation: fade var(--base) var(--ease) both; }
+.pp-body { position: relative; flex: 1; min-height: 0; padding: 14px 18px 16px; display: flex; flex-direction: column; gap: 9px; animation: fade var(--base) var(--ease) backwards; }
 .pp-title { font: 750 20px/1.08 var(--f-disp);letter-spacing: -0.02em; text-wrap: balance; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
 .pp-body p { font-size: 12.5px; line-height: 1.5; color: var(--fg2); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; }
 .pp-body .specs { font-size: 11px; }

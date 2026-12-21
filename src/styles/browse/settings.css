@@ -3,7 +3,7 @@
 /* ---------- settings console ---------- */
 .settings { display: grid; grid-template-columns: 210px minmax(0, 860px); gap: 12px 48px; align-items: start; }
 .settings > .set-head { grid-column: 1 / -1; margin-bottom: 18px; }
-.set-nav { position: sticky; top: calc(24px + var(--top)); display: flex; flex-direction: column; gap: 2px; animation: rise 0.45s var(--ease-out) 60ms both; }
+.set-nav { position: sticky; top: calc(24px + var(--top)); display: flex; flex-direction: column; gap: 2px; animation: rise 0.45s var(--ease-out) 60ms backwards; }
 .set-nav-group { display: contents; }
 .set-nav-lbl { padding: 0 12px; margin: 18px 0 6px; font: 600 12px var(--f-ui); color: var(--fg3); }
 .set-nav-group:first-child .set-nav-lbl { margin-top: 0; }
@@ -16,7 +16,7 @@
 .set-nav button:hover { background: var(--ink-04); color: var(--fg); }
 .set-nav button.on { color: var(--fg); }
 .set-nav button.on svg { color: var(--tone-ink); }
-.set-body { min-width: 0; display: flex; flex-direction: column; gap: 14px; animation: rise 0.45s var(--ease-out) 90ms both; }
+.set-body { min-width: 0; display: flex; flex-direction: column; gap: 14px; animation: rise 0.45s var(--ease-out) 90ms backwards; }
 .panel { padding: 24px; scroll-margin-top: 24px; }
 .panel > h2 { font: 750 21px/1.08 var(--f-disp);letter-spacing: -0.02em; margin-bottom: 8px; }
 .panel h2 { font: 750 21px/1.08 var(--f-disp);letter-spacing: -0.02em; }
@@ -149,7 +149,7 @@
     linear-gradient(180deg, rgb(7 7 9 / 0.32) 0%, transparent 30%, rgb(7 7 9 / 0.88) 100%),
     linear-gradient(90deg, rgb(7 7 9 / 0.56) 0%, transparent 60%);
 }
-.auth-pitch { position: relative; z-index: 2; display: flex; flex-direction: column; gap: 18px; max-width: 600px; animation: rise 0.7s var(--ease-out) both; }
+.auth-pitch { position: relative; z-index: 2; display: flex; flex-direction: column; gap: 18px; max-width: 600px; animation: rise 0.7s var(--ease-out) backwards; }
 .auth-pitch h2 { font: 800 clamp(46px, 5.8vw, 92px)/0.86 var(--f-disp);letter-spacing: -0.03em; text-wrap: balance; }
 
 .auth-pitch ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }

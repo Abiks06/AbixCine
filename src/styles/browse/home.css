@@ -46,7 +46,7 @@
   align-items: flex-start;
   min-width: 0;
 }
-.hero-copy > * { animation: rise 620ms var(--ease-out) both; }
+.hero-copy > * { animation: rise 620ms var(--ease-out) backwards; }
 .hero-copy > :nth-child(2) { animation-delay: 50ms; }
 .hero-copy > :nth-child(3) { animation-delay: 100ms; }
 .hero-copy > :nth-child(4) { animation-delay: 140ms; }
@@ -504,7 +504,7 @@
 }
 
 /* ---------- cards (pure unobstructed frames + projection gate brackets) ---------- */
-.card { position: relative; flex: none; scroll-snap-align: start; width: clamp(244px, 20.5vw, 320px); contain: layout style; animation: rise var(--emph) var(--ease-out) both; animation-delay: calc(var(--i, 0) * 24ms); }
+.card { position: relative; flex: none; scroll-snap-align: start; width: clamp(244px, 20.5vw, 320px); contain: layout style; animation: rise var(--emph) var(--ease-out) backwards; animation-delay: calc(var(--i, 0) * 24ms); }
 .card.port { width: clamp(154px, 12.2vw, 198px); }
 .card-hit { display: flex; flex-direction: column; text-align: left; border-radius: var(--r-md); outline-offset: 4px; transition: opacity var(--base) var(--ease); }
 .card .art-wrap {

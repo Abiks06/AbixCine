@@ -119,7 +119,7 @@
   place-items: center;
   padding: clamp(16px, 3vw, 40px);
   background: rgb(5 5 10 / 0.72);
-  animation: fade 180ms var(--ease) both;
+  animation: fade 180ms var(--ease) backwards;
 }
 :root[data-mode="light"] .person-scrim { background: rgb(24 22 20 / 0.42); }
 .person-modal {

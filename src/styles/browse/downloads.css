@@ -23,10 +23,13 @@
   will-change: transform, opacity;
   animation: pop 250ms var(--spring-ios) both;
 }
+/* The drawer clips what sticks out of it: the panel spans the whole button row, not just its button. */
+.qd-acts { position: relative; }
+.qd-drawer .dl-wrap { position: static; }
 .qd-drawer .dl-pop {
-  left: auto;
+  left: 0;
   right: 0;
-  width: min(380px, calc(100vw - 48px));
+  width: auto;
 }
 .dl-saved-confirm {
   display: inline-flex;
@@ -803,7 +806,7 @@
   align-items: stretch;
   border-radius: var(--r-md);
 }
-.dl-split-main {
+.dl-split .btn.dl-split-main {
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
   gap: 8px;
@@ -816,11 +819,11 @@
   background: var(--ink-08);
   color: var(--fg2);
 }
-.dl-split-caret {
+.dl-split .btn.dl-split-caret {
   border-top-left-radius: 0;
   border-bottom-left-radius: 0;
   border-left: 1px solid var(--line-2);
-  padding: 0 9px;
+  padding: 0 14px 0 11px;
   min-width: 30px;
 }
 .dl-split.on .dl-split-main,

@@ -338,6 +338,9 @@ kbd { color: var(--fg2); padding: 1px 5px; }
 *::-webkit-scrollbar-track, *::-webkit-scrollbar-corner { background: transparent; }
 
 @keyframes spin { to { transform: rotate(360deg); } }
+/* `rise` and `fade` run with `backwards`, never `both`: a finished animation that still fills its
+   transform or opacity keeps its element a layer of its own, and a panel opened inside it can then
+   never get above whatever comes later on the page. */
 @keyframes rise { from { opacity: 0; transform: translateY(10px); } }
 @keyframes fade { from { opacity: 0; } }
 @keyframes fadeOut { to { opacity: 0; } }
@@ -690,7 +693,7 @@ button.chip:active:not(:disabled) { transform: scale(0.97); }
   --line-3: rgb(255 255 255 / 0.32);
   --frame-edge: rgb(255 255 255 / 0.14);
   --rim: inset 0 1px 0 rgb(255 255 255 / 0.1), inset 0 0 0 1px var(--line-2);
-  --tone-ink: color-mix(in oklab, var(--tone) 75%, #ffffff);
+  --tone-ink: color-mix(in oklab, var(--tone) 45%, #ffffff);
   --tone-deep: color-mix(in oklab, var(--tone) 22%, #141219);
   --brand: oklch(0.84 0.16 78);
   --ok: oklch(0.84 0.17 155);
@@ -698,7 +701,7 @@ button.chip:active:not(:disabled) { transform: scale(0.97); }
   --bad: oklch(0.71 0.19 22);
   --gold: oklch(0.87 0.13 88);
   --glass-bg: color-mix(in oklab, #1f1c25 36%, transparent);
-  --glass-bg-strong: color-mix(in oklab, #17151c 50%, transparent);
+  --glass-bg-strong: color-mix(in oklab, #17151c 88%, transparent);
   --glass-bg-subtle: color-mix(in oklab, #ffffff 9%, color-mix(in oklab, #1f1c25 24%, transparent));
   --glass-bg-pane: color-mix(in oklab, #1f1c25 30%, transparent);
   --glass-sheen:
@@ -730,7 +733,7 @@ button.chip:active:not(:disabled) { transform: scale(0.97); }
 .page-flush > .home-welcome,
 .page-flush > .browse-bar,
 .page-flush > .shelves { max-width: 1760px; margin-inline: auto; }
-.page-head { display: flex; align-items: flex-end; gap: 12px 16px; flex-wrap: wrap; animation: rise 0.45s var(--ease-out) both; }
+.page-head { display: flex; align-items: flex-end; gap: 12px 16px; flex-wrap: wrap; animation: rise 0.45s var(--ease-out) backwards; }
 .page-title { text-wrap: balance; }
 
 .overline, h5 { display: flex; align-items: center; gap: 10px; font: 500 10.5px var(--f-mono); letter-spacing: 0.01em; color: var(--fg3); margin-bottom: 8px; }
@@ -748,7 +751,7 @@ button.chip:active:not(:disabled) { transform: scale(0.97); }
 .notice:hover { border-color: color-mix(in oklab, var(--tone) 62%, transparent); }
 .notice span { flex: 1; }
 .notice svg:first-child { color: var(--tone-ink); }
-.empty { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 88px 0; color: var(--fg3); text-align: center; animation: rise 0.45s var(--ease-out) both; }
+.empty { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 88px 0; color: var(--fg3); text-align: center; animation: rise 0.45s var(--ease-out) backwards; }
 .empty p { max-width: 440px; line-height: 1.6; }
 .empty-ic {
   width: 68px; height: 68px; border-radius: var(--r-md); display: grid; place-items: center; color: var(--tone-ink);

@@ -31,7 +31,7 @@
   text-align: left;
   min-height: 108px;
   transition: border-color var(--fast), background var(--fast), transform var(--base) var(--ease-out);
-  animation: rise var(--emph) var(--ease-out) both;
+  animation: rise var(--emph) var(--ease-out) backwards;
   animation-delay: calc(var(--i, 0) * 24ms);
 }
 a.file:hover { transform: translateY(-2px); }
@@ -88,7 +88,7 @@ p.muted.drive-note { margin: 0; max-width: 64ch; line-height: 1.6; }
   z-index: 480;
   display: flex;
   justify-content: flex-end;
-  animation: fade var(--fast) var(--ease) both;
+  animation: fade var(--fast) var(--ease) backwards;
 }
 .qd-scrim::before {
   content: "";

@@ -1494,17 +1494,9 @@ function ServersPopover({
 
   const readyCount = snap?.ready ?? 0;
   const busy = Boolean(snap?.busy);
-  const statusText = req
-    ? open
-      ? readyCount > 0
-        ? `${readyCount} ready`
-        : busy
-          ? "Scanning…"
-          : `${snap?.waiting ?? 0} standby`
-      : "Pick source"
-    : !ready
-      ? "Loading"
-      : "Unavailable";
+  // How the search is going is the open panel's to say: a label that changes here would change the
+  // button's width and push it onto another line.
+  const statusText = req ? null : !ready ? "Loading" : "Unavailable";
 
   return (
     <div className={`tp-servers-wrap ${open ? "open" : ""}`} ref={wrapRef}>
@@ -1518,7 +1510,7 @@ function ServersPopover({
       >
         <i className={`tp-srv-dot ${readyCount > 0 ? "ok" : busy ? "busy" : ""}`} aria-hidden />
         <span>Servers</span>
-        {statusText !== "Pick source" && <small>{statusText}</small>}
+        {statusText && <small>{statusText}</small>}
       </button>
 
       {open && (

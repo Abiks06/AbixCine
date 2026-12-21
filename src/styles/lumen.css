@@ -269,8 +269,11 @@ a.file:hover,
 
 /* ---------- high-contrast & accessibility contracts ---------- */
 @media (prefers-reduced-transparency: reduce) {
-  :root,
-  :root[data-mode="light"] {
+  /* `:root:root` so this beats :root[data-theme="noir"], which sets the same tokens. The dark
+     sections of light themes redefine them too (base.css), so they are listed as well. */
+  :root:root,
+  :root[data-mode="light"],
+  :root[data-mode="light"] :is(.hero, .tp-top, .app.is-watching, .auth) {
     --glass-bg: var(--s1);
     --glass-bg-strong: var(--s0);
     --glass-bg-subtle: var(--s1);
@@ -535,6 +538,7 @@ code { font-family: var(--f-code); }
 /* ---------- popovers & menus: materialise from the trigger, no overshoot ---------- */
 @keyframes lumenPop { from { opacity: 0; transform: scale(0.96) translateY(-4px); } }
 .menu, .theme-popover, .dl-queue-pop, .col-pick-pop {
+  position: absolute;
   background-color: var(--mat-thick); background-image: none;
   backdrop-filter: var(--blur-thick); -webkit-backdrop-filter: var(--blur-thick);
   box-shadow: var(--edge-hi-strong), var(--glass-shadow);
@@ -889,7 +893,7 @@ input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.2); backgr
   min-height: 52px; max-width: min(620px, calc(100vw - 48px)); padding: 8px 8px 8px 18px; border-radius: 999px;
   background-color: var(--mat-thick); backdrop-filter: var(--blur-thick); -webkit-backdrop-filter: var(--blur-thick);
   box-shadow: var(--edge-hi-strong), var(--glass-shadow); color: var(--fg);
-  animation: fade 200ms var(--ease) both;
+  animation: fade 200ms var(--ease) backwards;
 }
 .race-pill-dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--tone); animation: breathe 1.6s ease-in-out infinite; }
 .race-pill-dot.ok { background: var(--ok); animation: none; }
