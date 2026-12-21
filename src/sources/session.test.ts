@@ -330,6 +330,110 @@ describe("source session: HD first, SD only when there is nothing else", () => {
   });
 });
 
+describe("source session: anime servers first", () => {
+  const anime: PlaybackRequest = { media: { key: "anilist:1", kind: "anime", title: "Anime", overview: "", genres: [] }, episode: 1, audio: "sub" };
+  /** Anime servers `first` (direct), plus one movie/TV server held for the second wave. */
+  function makeAnime(first: Record<string, { ms?: number; ok?: boolean; quality?: number }>, vixsrc: { ms?: number; ok?: boolean } = {}) {
+    const find = vi.fn(async () => [direct("vixsrc")]);
+    const plan = { ...first, vixsrc };
+    const check = checker(plan);
+    const session = new SourceSession(anime, {
+      providers: [
+        ...Object.keys(first).map((id) => provider(id, "external", [direct(id)])),
+        { ...provider("vixsrc", "external", []), find },
+      ],
+      settings: getSettings(),
+      probe: check.run,
+      capture: check.run,
+      confirm: async () => ({ ok: true }),
+    });
+    return { session, find };
+  }
+
+  it("never asks the movie and TV servers when the anime ones deliver", async () => {
+    const { session, find } = makeAnime({ hianime: { ms: 50 }, megaplay: { ms: 80 } });
+    session.start(3);
+    await tick(10_000);
+    const snap = session.getSnapshot();
+    expect(snap.pick).toBeDefined();
+    expect(snap.busy).toBe(false);
+    expect(find).not.toHaveBeenCalled();
+    // They are there to be asked, not reported as having nothing.
+    expect(snap.waiting).toBe(1);
+    expect(snap.lanes.map((l) => l.providerId)).toEqual(["hianime", "megaplay"]);
+  });
+
+  it("asks them at once when the anime servers have nothing", async () => {
+    const { session, find } = makeAnime({ hianime: { ms: 50, ok: false }, megaplay: { ms: 80, ok: false } });
+    session.start(1);
+    await tick(60);
+    expect(find).not.toHaveBeenCalled();
+    await tick(200);
+    expect(find).toHaveBeenCalledTimes(1);
+    expect(session.getSnapshot().pick?.providerId).toBe("vixsrc");
+  });
+
+  it("asks them after a few seconds when the anime servers are slow, without calling the title empty meanwhile", async () => {
+    const { session, find } = makeAnime({ hianime: { ms: 15_000 } });
+    session.start(1);
+    await tick(3900);
+    expect(find).not.toHaveBeenCalled();
+    expect(session.getSnapshot().phase).toBe("racing");
+    await tick(400);
+    expect(session.getSnapshot().pick?.providerId).toBe("vixsrc");
+  });
+
+  it("asks them before settling for SD", async () => {
+    const { session } = makeAnime({ hianime: { ms: 50, quality: 480 } });
+    session.start(1);
+    await tick(1000);
+    expect(session.getSnapshot().pick?.providerId).toBe("vixsrc");
+  });
+
+  it("asks them when the only stream dies", async () => {
+    const { session, find } = makeAnime({ hianime: { ms: 50 } });
+    session.start(1);
+    await tick(6000);
+    expect(find).not.toHaveBeenCalled();
+    const dead = candKey(session.getSnapshot().pick!);
+    session.report(dead, false, { error: "stalled" });
+    const next = session.failover(dead);
+    await tick(500);
+    expect((await next)?.providerId).toBe("vixsrc");
+  });
+
+  it("asks them when the viewer names one, wants every server, or wants backups after a preview", async () => {
+    const named = makeAnime({ hianime: { ms: 50 } });
+    named.session.start(1);
+    expect(named.session.ask("hianime")).toBe(false);
+    expect(named.session.ask("vixsrc")).toBe(true);
+    expect(named.find).toHaveBeenCalledTimes(1);
+
+    const every = makeAnime({ hianime: { ms: 50 } });
+    every.session.start(1).checkAll();
+    expect(every.find).toHaveBeenCalledTimes(1);
+
+    const played = makeAnime({ hianime: { ms: 50 } });
+    played.session.start(1);
+    await tick(6000);
+    expect(played.find).not.toHaveBeenCalled();
+    played.session.want(3);
+    expect(played.find).toHaveBeenCalledTimes(1);
+  });
+
+  it("doesn't start anything once nobody is watching, and carries on when a screen comes back", async () => {
+    const { session, find } = makeAnime({ hianime: { ms: 50, ok: false }, megaplay: { ms: 15_000 } });
+    session.start(1);
+    await tick(1000);
+    session.stopBackground();
+    await tick(20_000);
+    expect(find).not.toHaveBeenCalled();
+    session.retain();
+    await tick(500);
+    expect(session.getSnapshot().pick?.providerId).toBe("vixsrc");
+  });
+});
+
 describe("source session: backups and failover", () => {
   const embeds = ["e1", "e2", "e3", "e4", "e5"].map((id) => provider(id, "embed", [embed(id)]));
 

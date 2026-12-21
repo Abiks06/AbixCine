@@ -40,7 +40,8 @@ import type { SourceProvider, StreamCandidate, StreamIdentity } from "./types";
  * a server's state changes. (Previously each screen kept and reconciled its own copy.)
  *
  * How a session finds a stream:
- *  1. Every enabled provider is asked at once. Lookups are cheap.
+ *  1. Every enabled provider is asked at once. Lookups are cheap. For anime, the servers made for
+ *     it go first: the movie and TV ones are only asked when those come up short (see WAVE_MS).
  *  2. Direct streams (files, media servers, API extractors) are checked as they arrive.
  *  3. Embed servers need a hidden browser page each (4-10 s, four at most), so they are held back
  *     briefly: if a direct stream is ready first, none is captured until a backup is wanted.
@@ -86,7 +87,7 @@ export interface SessionSnapshot {
   ready: number;
   /** Streams that play but are probably a different title (far off the catalog runtime). Never auto-picked. */
   suspect: number;
-  /** Found but not checked yet. */
+  /** Found but not checked yet, or (anime) servers not asked yet. */
   waiting: number;
   failed: number;
   /** Lookups or checks still running. */
@@ -190,6 +191,17 @@ const EXACT_ID_PROVIDERS = new Set([
   "vidfast", "vidnest", "vidlink", "vidmario", "vidsrcsu", "vidcore",
 ]);
 const foundByExactId = (c: StreamCandidate) => EXACT_ID_PROVIDERS.has(c.providerId) && !c.matched;
+/**
+ * Asked first for anime: they number episodes the way anime is listed. The movie and TV servers go
+ * by TMDB numbering and rarely add anything once these have answered.
+ */
+const ANIME_FIRST_IDS = new Set([...ANIME_ONLY_DIRECT_IDS, "vidnest", "vidlink"]);
+/** The viewer's own files, server, addons and plugins are never held back. */
+const OWN_IDS = new Set(["jellyfin", "stremio", "plugins"]);
+/** How long the anime servers get before the rest are asked as well. */
+const WAVE_MS = 4000;
+/** This many ready streams from the anime servers is enough: one to play, one to fall back on. */
+const WAVE_ENOUGH = 2;
 const ASIAN_DRAMA_DIRECT_IDS = new Set(["kisskh", "onetouchtv"]);
 const ASIAN_DRAMA_LANGS = new Set(["ko", "zh", "cn", "ja", "th", "tw", "tl", "id", "vi"]);
 
@@ -240,6 +252,9 @@ export class SourceSession {
   private skippedCircuit = new Set<string>();
   /** Non-download providers held back when a local downloaded copy is already indexed for instant start. */
   private deferredRemote: SourceProvider[] = [];
+  /** `deferredRemote` is the second wave of an anime lookup: asked only if the first comes up short. */
+  private waveHeld = false;
+  private waveTimer?: ReturnType<typeof setTimeout>;
   private confirmCtl?: AbortController;
   private commitGen = 0;
   private failoverToken = 0;
@@ -352,11 +367,11 @@ export class SourceSession {
       candidates,
       checking,
       verifying: new Set(this.identityInflight.keys()),
-      lanes: [...this.lanes.values()],
+      lanes: this.waveHeld ? [...this.lanes.values()].filter((l) => !this.isHeld(l.providerId)) : [...this.lanes.values()],
       pick: pick?.probe?.ok ? pick : undefined,
       ready,
       suspect: all.filter((c) => c.probe?.ok && isSuspect(c)).length,
-      waiting: all.filter((c) => !c.probe && !checking.has(candKey(c))).length,
+      waiting: all.filter((c) => !c.probe && !checking.has(candKey(c))).length + (this.waveHeld ? this.deferredRemote.length : 0),
       failed: all.filter((c) => c.probe && !c.probe.ok).length,
       busy,
       pickMs: this.pickMs,
@@ -370,6 +385,7 @@ export class SourceSession {
     if (!this.started) return true;
     if (this.lookupsPending > 0 || this.inflight.size > 0 || this.confirming || this.identityInflight.size > 0) return true;
     if (this.backgroundStopped) return false;
+    if (this.waveTimer && this.waveShort()) return true;
     if (this.directQueue.length > 0 && this.autoDirect < AUTO_DIRECT_CHECKS && this.readyCount() < Math.max(this.target, 1)) return true;
     return this.captureQueue.length > 0 && this.readyCount() < this.target && !this.backupsHeld;
   }
@@ -395,6 +411,8 @@ export class SourceSession {
         else this.holdTimer = setTimeout(() => this.openCapture(), hold);
       }
       this.pump();
+      // Its time ran out while nobody was watching.
+      this.wakeWave();
     }
   }
 
@@ -429,7 +447,7 @@ export class SourceSession {
     this.disposed = true;
     this.cancelPendingCommit();
     this.root.abort();
-    for (const t of [this.holdTimer, this.graceTimer, this.hedgeTimer, this.backupTimer, this.idleTimer]) clearTimeout(t);
+    for (const t of [this.holdTimer, this.graceTimer, this.hedgeTimer, this.backupTimer, this.idleTimer, this.waveTimer]) clearTimeout(t);
     this.inflight.clear();
     this.identityInflight.clear();
     this.listeners.clear();
@@ -447,7 +465,7 @@ export class SourceSession {
 
     const pinned = lastPick(this.req);
     const offline = isOffline();
-    const runnable: SourceProvider[] = [];
+    let runnable: SourceProvider[] = [];
     this.skippedCircuit.clear();
     for (const p of this.providers) {
       if (offline && p.category !== "local" && p.id !== "jellyfin") {
@@ -465,8 +483,6 @@ export class SourceSession {
       }
       runnable.push(p);
     }
-
-    const direct = runnable.filter((p) => p.category !== "embed");
 
     // Fast-path: when an indexed downloaded file already matches this request and the caller
     // didn't explicitly ask to probe all online servers (e.g. DownloadMenu / checkAll), check
@@ -491,8 +507,29 @@ export class SourceSession {
     }
 
     this.deferredRemote = [];
+    if (this.isAnime() && want < 6 && runnable.some((p) => ANIME_FIRST_IDS.has(p.id))) {
+      const first = (p: SourceProvider) =>
+        ANIME_FIRST_IDS.has(p.id) || OWN_IDS.has(p.id) || p.category === "local" || p.id === pinned?.providerId;
+      this.deferredRemote = runnable.filter((p) => !first(p));
+      runnable = runnable.filter(first);
+      if (this.deferredRemote.length) {
+        this.waveHeld = true;
+        for (const p of this.deferredRemote) {
+          const lane = this.lanes.get(p.id);
+          if (lane) this.lanes.set(p.id, { ...lane, status: "empty" });
+        }
+        this.waveTimer = setTimeout(() => {
+          this.waveTimer = undefined;
+          this.wakeWave();
+          // Nothing more is coming by itself: whoever waits for "not busy" has to hear it.
+          this.evaluate();
+          this.changed();
+        }, WAVE_MS);
+      }
+    }
     this.lookupsPending = runnable.length;
 
+    const direct = runnable.filter((p) => p.category !== "embed");
     const hold = this.holdMs(direct);
     if (hold <= 0) this.captureOpen = true;
     else this.holdTimer = setTimeout(() => this.openCapture(), hold);
@@ -506,11 +543,39 @@ export class SourceSession {
     return this;
   }
 
-  /** Launch remote/library providers that were deferred because a local download was indexed. */
+  private isHeld(providerId: string) {
+    return this.waveHeld && this.deferredRemote.some((p) => p.id === providerId);
+  }
+
+  /** The anime servers haven't delivered what is wanted (a file on this PC is always enough). */
+  private waveShort() {
+    if (!this.waveHeld) return false;
+    if (this.pickKey && isLocalProvider(this.cands.get(this.pickKey)?.providerId)) return false;
+    return this.readyCount() < Math.max(1, Math.min(this.target, WAVE_ENOUGH));
+  }
+
+  /** Ask the servers held back for anime, once the first ones had their time or have nothing left to try. */
+  private wakeWave() {
+    if (!this.waveShort() || this.disposed || this.backgroundStopped) return;
+    if (this.waveTimer && !this.settled()) return;
+    this.launchDeferredRemote(this.target <= 1);
+  }
+
+  /** The viewer asked for this server by name: true when it was being held back and is asked now. */
+  ask(providerId: string): boolean {
+    if (!this.isHeld(providerId) || this.disposed) return false;
+    this.launchDeferredRemote(this.target <= 1);
+    return true;
+  }
+
+  /** Launch the providers that were deferred: a local download was indexed, or (anime) others went first. */
   private launchDeferredRemote(warm = false) {
     if (!this.deferredRemote.length || this.disposed) return;
     const pending = this.deferredRemote;
     this.deferredRemote = [];
+    this.waveHeld = false;
+    clearTimeout(this.waveTimer);
+    this.waveTimer = undefined;
     const direct = pending.filter((p) => p.category !== "embed");
     if (!this.captureOpen) {
       const hold = this.holdMs(direct);
@@ -557,6 +622,7 @@ export class SourceSession {
             }, BACKUP_DELAY_MS);
           }
           this.pump();
+          this.wakeWave();
         }
         this.changed();
       }
@@ -594,7 +660,8 @@ export class SourceSession {
     // relaunched it at once, forever.
     this.backgroundStopped = true;
     this.target = this.readyCount();
-    for (const t of [this.holdTimer, this.hedgeTimer, this.backupTimer]) clearTimeout(t);
+    for (const t of [this.holdTimer, this.hedgeTimer, this.backupTimer, this.waveTimer]) clearTimeout(t);
+    this.waveTimer = undefined;
     this.holdTimer = undefined;
     this.hedgeTimer = undefined;
     this.backupTimer = undefined;
@@ -608,9 +675,13 @@ export class SourceSession {
     return this.isApplicableDirect(p);
   }
 
+  private isAnime() {
+    return this.req.media.kind === "anime" || this.req.media.key.startsWith("anilist:");
+  }
+
   private isApplicableDirect(p: SourceProvider): boolean {
     if (p.category === "embed") return false;
-    const isAnime = this.req.media.kind === "anime" || this.req.media.key.startsWith("anilist:");
+    const isAnime = this.isAnime();
     if (ANIME_ONLY_DIRECT_IDS.has(p.id)) return isAnime;
     if (ASIAN_DRAMA_DIRECT_IDS.has(p.id)) {
       if (isAnime) return false;
@@ -704,6 +775,7 @@ export class SourceSession {
     this.lookupsPending--;
     if (
       this.deferredRemote.length &&
+      !this.waveHeld &&
       this.lookupsPending === 0 &&
       this.inflight.size === 0 &&
       this.directQueue.length === 0 &&
@@ -741,6 +813,11 @@ export class SourceSession {
 
   /** Every server has answered and every check has run: what is ready now is all there is. */
   private nothingLeft() {
+    return !this.waveHeld && this.settled();
+  }
+
+  /** Every server asked so far has answered, and every check has run. */
+  private settled() {
     if (!this.started || this.lookupsPending > 0 || this.inflight.size > 0 || this.confirming) return false;
     if (this.directQueue.length > 0 && this.autoDirect < AUTO_DIRECT_CHECKS) return false;
     return this.captureQueue.length === 0;
@@ -920,6 +997,7 @@ export class SourceSession {
         // or deleted on disk), automatically wake deferred online/library providers right away.
         if (
           this.deferredRemote.length &&
+          !this.waveHeld &&
           this.lookupsPending === 0 &&
           this.inflight.size === 0 &&
           this.directQueue.length === 0 &&
@@ -1117,6 +1195,7 @@ export class SourceSession {
 
   private evaluate() {
     if (this.disposed || !this.started) return;
+    this.wakeWave();
     if (this.pickKey && !this.cands.get(this.pickKey)?.probe?.ok) this.pickKey = undefined;
     if (this.pickKey || this.confirming) return;
     const best = this.bestReady();
