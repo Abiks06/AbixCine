@@ -1,4 +1,4 @@
-const ALLOWED = /^(trending\/(all|movie|tv)\/(day|week)|movie\/(popular|top_rated|now_playing|upcoming|\d+)|tv\/(popular|top_rated|on_the_air|airing_today|\d+)|tv\/\d+\/season\/\d+|collection\/\d+|person\/\d+|discover\/(movie|tv)|search\/(multi|movie|tv))$/;
+const ALLOWED = /^(trending\/(all|movie|tv)\/(day|week)|movie\/(popular|top_rated|now_playing|upcoming|\d+)|tv\/(popular|top_rated|on_the_air|airing_today|\d+)|tv\/\d+\/season\/\d+|collection\/\d+|person\/\d+|discover\/(movie|tv)|watch\/providers\/(movie|tv)|search\/(multi|movie|tv))$/;
 /** Only parameters the app actually sends. Anything else would just be a cache-buster. */
 const PARAMS = new Set([
   "page", "language", "query", "region", "include_adult", "with_genres", "sort_by", "year", "first_air_date_year",
@@ -9,6 +9,8 @@ const PARAMS = new Set([
   "primary_release_date.gte", "primary_release_date.lte", "first_air_date.gte", "first_air_date.lte",
   "release_date.gte", "release_date.lte", "air_date.gte", "air_date.lte", "with_release_type", "without_genres",
   "vote_average.gte", "with_runtime.gte", "with_runtime.lte", "with_status", "with_type", "timezone",
+  // Streaming service shelves, and the vote ceiling behind "Hidden gems".
+  "with_watch_providers", "watch_region", "with_watch_monetization_types", "vote_count.lte",
 ]);
 /** Identical requests arriving together share one upstream call instead of each paying for it. */
 const inflight = new Map();

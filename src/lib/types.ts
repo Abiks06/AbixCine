@@ -172,7 +172,10 @@ export interface MediaDetail extends Media {
 }
 
 export interface PersonCredit extends Media {
+  /** Everything they did on it, to show: "Director · Screenplay", or the character's name. */
   role?: string;
+  /** Their crew jobs on it, exactly as credited; missing for someone who only appears in it. */
+  jobs?: string[];
 }
 
 export interface PersonDetail {

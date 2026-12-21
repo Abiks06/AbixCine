@@ -2,6 +2,7 @@ import type { Settings } from "../../lib/settings";
 import type { PlaybackRequest } from "../../lib/types";
 import { DEFAULT_UA, proxyUrl } from "../native";
 import type { SourceProvider, StreamCandidate } from "../types";
+import { animeEntryFor, entryQueries, findEntryCard } from "../animeEntry";
 import {
   buildStreamHeaders,
   buildSubtitleTracks,
@@ -10,10 +11,8 @@ import {
   isAbortError,
   isAnimeRequest,
   isDirectExtractorEnabled,
-  titleSimilarity,
   unescapeJsString,
   type RawSubtitleInput,
-  isMovieRequest,
 } from "./common";
 
 const BASE_URL = "https://anizone.to";
@@ -129,54 +128,6 @@ export function hasEnglishAudioTrack(manifest: string): boolean {
   return false;
 }
 
-function pickBestAnizoneCard(cards: AnizoneCard[], req: PlaybackRequest): AnizoneCard | null {
-  if (cards.length === 0) return null;
-  const targets = [req.media.title, req.media.originalTitle].filter((t): t is string => Boolean(t?.trim()));
-  const year = req.media.year ?? 0;
-  const season = req.season ?? 1;
-  const isMovie = isMovieRequest(req);
-
-  let best: AnizoneCard | null = null;
-  let bestScore = -1;
-
-  for (const card of cards) {
-    let sim = 0;
-    for (const ct of card.titles) {
-      for (const target of targets) {
-        sim = Math.max(sim, titleSimilarity(ct, target));
-        const stripped = target.split(/[:,;~]/)[0].trim();
-        if (stripped) sim = Math.max(sim, titleSimilarity(ct, stripped) * 0.9);
-      }
-    }
-
-    if (year > 0 && card.year > 0) {
-      const diff = Math.abs(card.year - year);
-      // A film is one release: the same name from another year is another film (series cards are
-      // left to scoring, since a later season's card carries that season's year).
-      if (isMovie && diff > 1) continue;
-      if (diff === 0) sim += 0.1;
-      else if (diff === 2) sim -= 0.1;
-      else if (diff > 2) sim -= 0.35;
-    }
-
-    const cardType = card.type.toLowerCase();
-    if (isMovie && cardType.includes("tv series")) sim -= 0.25;
-    if (!isMovie && cardType.includes("movie")) sim -= 0.25;
-
-    if (season >= 2) {
-      const hasSeason = card.titles.some((t) => new RegExp(`\\b(?:season\\s*${season}|${season}(?:nd|rd|th)\\s+season)\\b`, "i").test(t));
-      if (hasSeason) sim += 0.15;
-    }
-
-    if (sim > bestScore) {
-      bestScore = sim;
-      best = card;
-    }
-  }
-
-  return bestScore >= 0.5 ? best : null;
-}
-
 /**
  * Direct AniZone anime extractor (`anizone.to`, ported from `aquaryuo/seanime` MIT).
  * Returns direct `.m3u8` + multi-language softsubs + dual-audio English dub verification.
@@ -192,49 +143,18 @@ export const anizoneProvider: SourceProvider = {
     if (!isAnimeRequest(req) || signal.aborted) return [];
 
     try {
-      const ep = req.courEpisode ?? req.episode ?? 1;
+      const entry = await animeEntryFor(req, signal);
+      if (signal.aborted) return [];
       const wantAudio = req.audio ?? "sub";
       const headers = { Referer: `${BASE_URL}/`, Origin: BASE_URL, "User-Agent": DEFAULT_UA };
 
-      const queries = Array.from(
-        new Set(
-          [
-            req.media.originalTitle,
-            req.media.title,
-            req.media.title?.replace(/\s*\b(?:\d+(?:st|nd|rd|th)\s+season|season\s*\d+|part\s*\d+|cour\s*\d+)\b.*$/i, "").trim(),
-          ].filter((q): q is string => Boolean(q?.trim())),
-        ),
-      ).slice(0, 3);
-
-      let card: AnizoneCard | null = null;
-      let lastErr: unknown;
-      for (const q of queries) {
-        if (signal.aborted) return [];
-        try {
-          const res = await fetchWithAbort(
-            `${BASE_URL}/anime?search=${encodeURIComponent(q)}`,
-            headers,
-            undefined,
-            signal,
-            8_000,
-          );
-          if (res.status < 200 || res.status >= 300) continue;
-          const cards = parseAnizoneCards(res.body);
-          const match = pickBestAnizoneCard(cards, req);
-          if (match) {
-            card = match;
-            break;
-          }
-        } catch (err) {
-          if (isAbortError(err) || signal.aborted) return [];
-          lastErr = err;
-        }
-      }
-
-      if (!card) {
-        if (lastErr) throw lastErr;
-        return [];
-      }
+      const picked = await findEntryCard(entry, entryQueries(entry, req), async (query) => {
+        const res = await fetchWithAbort(`${BASE_URL}/anime?search=${encodeURIComponent(query)}`, headers, undefined, signal, 8_000);
+        if (res.status < 200 || res.status >= 300) throw new Error(`AniZone search answered ${res.status}`);
+        return parseAnizoneCards(res.body);
+      });
+      if (!picked) return [];
+      const { card, episode: ep } = picked;
       if (signal.aborted) return [];
 
       const pageUrl = `${BASE_URL}/anime/${card.sid}/${ep}`;

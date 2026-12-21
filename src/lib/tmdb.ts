@@ -575,7 +575,7 @@ export async function tmdbPerson(id: number, fallbackName?: string): Promise<Per
     return fallbackName ? { id, source: "tmdb", name: fallbackName, credits: [] } : null;
   }
   try {
-    return await cached(`tmdb:person:v2:${id}`, 6 * HOUR, async () => {
+    return await cached(`tmdb:person:v3:${id}`, 6 * HOUR, async () => {
       const r = await get<{
         id?: number;
         name?: string;

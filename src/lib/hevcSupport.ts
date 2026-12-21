@@ -18,6 +18,11 @@ export function canDecodeHevc(): boolean {
   return cached;
 }
 
+/** Whether a release name says the video is HEVC ("Show.S01E02.1080p.x265-GRP.mkv"). */
+export function namesHevc(...names: (string | null | undefined)[]): boolean {
+  return names.some((n) => !!n && /(?:^|[^a-z0-9])(?:hevc|[hx][ ._-]?265)(?![0-9])/i.test(n));
+}
+
 export function isHevcCodec(codec: string | null | undefined): boolean {
   return Boolean(codec && /hevc|h\.?265|hvc1|hev1/i.test(codec));
 }

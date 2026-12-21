@@ -11,6 +11,7 @@ export function useMediaSession(opts: {
   artwork?: string;
   hasNext: boolean;
   seek: (d: number) => void;
+  pause: () => void;
   goNext: () => void;
 }) {
   const { video, title, subtitle, artwork, hasNext } = opts;
@@ -32,7 +33,7 @@ export function useMediaSession(opts: {
       }
     };
     set("play", () => void video.current?.play().catch(() => {}));
-    set("pause", () => video.current?.pause());
+    set("pause", () => latest.current.pause());
     set("seekbackward", () => latest.current.seek(-10));
     set("seekforward", () => latest.current.seek(10));
     set("nexttrack", hasNext ? () => latest.current.goNext() : null);

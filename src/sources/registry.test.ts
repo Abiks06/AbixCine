@@ -51,6 +51,11 @@ const { mockSniff, mockHttpFetch, mockInvoke, mockIsTauri } = vi.hoisted(() => (
   mockInvoke: vi.fn(),
   mockIsTauri: vi.fn(() => false),
 }));
+const hevc = vi.hoisted(() => ({ can: true }));
+vi.mock("../lib/hevcSupport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../lib/hevcSupport")>()),
+  canDecodeHevc: () => hevc.can,
+}));
 vi.mock("./native", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./native")>()),
   native: true,
@@ -121,6 +126,40 @@ describe("source ranking", () => {
     const slow = score({ ...candidate("slow"), lookupMs: 3000, probe: { ok: true, latencyMs: 500 } }, 1080, 0, req);
 
     expect(fast.score).toBeGreaterThan(slow.score!);
+  });
+
+  describe("files this PC may not be able to show", () => {
+    const req = request("test:not-web-ready");
+    const at = (quality: number, latencyMs = 200) => ({ ok: true, latencyMs, quality });
+    // Real priorities: FlixNest's own is the higher one.
+    const flixnest = (over: Partial<StreamCandidate> = {}) => score({ ...candidate("flixnest"), kind: "file", notWebReady: true, probe: at(1080), ...over }, 1080, 26, req);
+
+    it("puts a fast 1080p FlixNest MKV behind a slow 720p web-ready stream", () => {
+      const slow720 = score({ ...candidate("other"), probe: at(720, 12_000) }, 1080, 21, req);
+      const mkv = flixnest();
+      expect(mkv.score).toBeLessThan(slow720.score!);
+      expect(mkv.why).toContain("format may not play");
+      expect(flixnest({ notWebReady: undefined }).score).toBeGreaterThan(slow720.score!);
+    });
+
+    it("lets an addon's flagged link lose to an equal stream, and leaves torrents alone", () => {
+      const addon = (over: Partial<StreamCandidate> = {}) => score({ ...candidate("stremio"), notWebReady: true, probe: at(1080), ...over }, 1080, 22, req);
+      const plain = score({ ...candidate("stremio"), probe: at(1080) }, 1080, 22, req);
+      expect(addon().score).toBeLessThan(plain.score!);
+      expect(addon().score).toBeLessThan(score({ ...candidate("other"), probe: at(720) }, 1080, 22, req).score!);
+      expect(addon({ url: "magnet:?xt=urn:btih:abc" }).score).toBe(plain.score);
+    });
+
+    it("keeps an HEVC file for last when there is no decoder for it, whoever offers it", () => {
+      hevc.can = false;
+      const worst = score({ ...candidate("other"), probe: at(720, 12_000) }, 1080, 15, req);
+      for (const c of [flixnest({ hevc: true }), score({ ...candidate("stremio"), url: "magnet:?xt=urn:btih:abc", hevc: true, probe: at(1080) }, 1080, 22, req)]) {
+        expect(c.score).toBeLessThan(worst.score!);
+        expect(c.why).toContain("needs HEVC, which this PC can't play");
+      }
+      hevc.can = true;
+      expect(score({ ...candidate("stremio"), hevc: true, probe: at(1080) }, 1080, 22, req).score).toBeGreaterThan(worst.score!);
+    });
   });
 
   it("ranks a known French source lower for a non-French original", () => {

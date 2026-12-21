@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import { anilistStaff } from "../lib/anilist";
+import { directedCredits } from "../lib/credits";
 import { fmtDate } from "../lib/format";
 import { tmdbPerson, type PersonDetail } from "../lib/tmdb";
 import { useAsync } from "../lib/useAsync";
@@ -19,10 +20,11 @@ export interface PersonTarget {
   role?: string;
 }
 
-type CreditFilter = "all" | MediaKind;
+type CreditFilter = "all" | "directed" | MediaKind;
 
 const FILTERS: { id: CreditFilter; label: string }[] = [
   { id: "all", label: "All" },
+  { id: "directed", label: "Directed" },
   { id: "movie", label: "Films" },
   { id: "tv", label: "Series" },
   { id: "anime", label: "Anime" },
@@ -70,16 +72,21 @@ function PersonModalBody({ person, onClose }: { person: PersonTarget; onClose: (
 
   const d = res.data;
   const credits = useMemo(() => d?.credits ?? [], [d]);
+  const directed = useMemo(() => {
+    const list = directedCredits(credits);
+    // Worth its own filter only when it sets some titles apart from the rest.
+    return list.length >= 2 && list.length < credits.length ? list : [];
+  }, [credits]);
   const counts = useMemo(() => {
-    const c: Record<CreditFilter, number> = { all: credits.length, movie: 0, tv: 0, anime: 0 };
+    const c: Record<CreditFilter, number> = { all: credits.length, directed: directed.length, movie: 0, tv: 0, anime: 0 };
     for (const item of credits) c[item.kind] += 1;
     return c;
-  }, [credits]);
+  }, [credits, directed]);
 
   const activeFilter: CreditFilter = filter !== "all" && counts[filter] === 0 ? "all" : filter;
   const shown = useMemo(
-    () => (activeFilter === "all" ? credits : credits.filter((c) => c.kind === activeFilter)),
-    [credits, activeFilter],
+    () => (activeFilter === "all" ? credits : activeFilter === "directed" ? directed : credits.filter((c) => c.kind === activeFilter)),
+    [credits, directed, activeFilter],
   );
 
   const displayName = d?.name || person.name;

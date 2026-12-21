@@ -97,6 +97,12 @@ ${extra}` : ""}`;
   void invoke("log_frontend_error", { message }).catch(() => {});
 }
 
+/** A line about how a stream did (lib/playbackWatch.ts), kept in startup.log to diagnose playback reports. */
+export function logPlayback(line: string) {
+  if (!isTauri()) return;
+  void invoke("log_frontend_error", { message: line }).catch(() => {});
+}
+
 /** A lazy screen's code is gone (the app updated underneath an open window, or went offline). */
 export function isChunkLoadError(error: unknown): boolean {
   const m = error instanceof Error ? error.message : typeof error === "string" ? error : "";

@@ -195,7 +195,7 @@ describe("kickassanimeProvider", () => {
     expect(parsed.subs[0].lang).toBe("en");
   });
 
-  it("resolves sub vs dub locales through kaa.lt API and cat-player", async () => {
+  it("resolves sub vs dub locales through kaa.al API and cat-player", async () => {
     const seenUrls: string[] = [];
     const propsJson = JSON.stringify({
       manifest: [0, "https://stream.kaa.example/master.m3u8"],
@@ -204,7 +204,7 @@ describe("kickassanimeProvider", () => {
 
     mockHttpFetch.mockImplementation(async (url: string) => {
       seenUrls.push(url);
-      if (url === "https://kaa.lt/api/fsearch") {
+      if (url === "https://kaa.al/api/fsearch") {
         return {
           status: 200,
           url,
@@ -223,10 +223,10 @@ describe("kickassanimeProvider", () => {
           }),
         };
       }
-      if (url.startsWith("https://kaa.lt/api/show/frieren-slug/episodes?")) {
+      if (url.startsWith("https://kaa.al/api/show/frieren-slug/episodes?")) {
         return { status: 200, url, body: JSON.stringify({ result: [{ episode_number: 3, slug: "ep3slug" }] }) };
       }
-      if (url === "https://kaa.lt/api/show/frieren-slug/episode/ep-3-ep3slug") {
+      if (url === "https://kaa.al/api/show/frieren-slug/episode/ep-3-ep3slug") {
         return {
           status: 200,
           url,
@@ -248,7 +248,7 @@ describe("kickassanimeProvider", () => {
       makeSettings(),
       new AbortController().signal,
     );
-    expect(seenUrls).toContain("https://kaa.lt/api/show/frieren-slug/episodes?ep=3&lang=en-US");
+    expect(seenUrls).toContain("https://kaa.al/api/show/frieren-slug/episodes?ep=3&lang=en-US");
     expect(out).toHaveLength(1);
     expect(out[0].audio).toBe("dub");
     expect(out[0].subtitles).toHaveLength(1);

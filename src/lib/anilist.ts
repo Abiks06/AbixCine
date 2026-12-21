@@ -404,6 +404,19 @@ export async function fetchAnilistAiringBatch(ids: number[]): Promise<AnilistAir
   return out;
 }
 
+/** What one AniList entry (a season, or half of one) is called, and its year. */
+export function anilistEntryNames(id: number): Promise<{ names: string[]; year?: number }> {
+  return cached(`anilist:names:v1:${id}`, 14 * 24 * HOUR, async () => {
+    const d = await gql<{ Media?: Pick<RawAnilistNode, "title" | "seasonYear" | "startDate"> | null }>(
+      `query($id:Int){ Media(id:$id,type:ANIME){ id title { romaji english } seasonYear startDate { year } } }`,
+      { id },
+    );
+    const m = d.Media;
+    const names = [m?.title?.romaji, m?.title?.english].filter((t): t is string => !!t);
+    return { names, year: m?.seasonYear ?? m?.startDate?.year ?? undefined };
+  });
+}
+
 /**
  * Reconcile an AniList franchise into canonical seasons (with cours folded, Specials separated,
  * and unaired/TBA entries excluded from the primary selector).
@@ -585,7 +598,7 @@ export async function animeEpisodes(key: string, seasonNumber = 1, expectedCount
 export async function anilistStaff(id: number, fallbackName?: string): Promise<PersonDetail | null> {
   if (!Number.isInteger(id) || id <= 0) return null;
   try {
-    return await cached(`anilist:staff:v1:${id}`, 6 * HOUR, async () => {
+    return await cached(`anilist:staff:v2:${id}`, 6 * HOUR, async () => {
       interface StaffRes {
         Staff?: {
           id?: number;
@@ -616,7 +629,7 @@ export async function anilistStaff(id: number, fallbackName?: string): Promise<P
       if (!s) return null;
 
       const byKey = new Map<string, { credit: PersonCredit; score: number }>();
-      const pushNode = (node: (AnilistMediaItem & { popularity?: number | null }) | null | undefined, roleText?: string | null) => {
+      const pushNode = (node: (AnilistMediaItem & { popularity?: number | null }) | null | undefined, roleText?: string | null, isJob = false) => {
         if (!node) return;
         const media = toMedia(node);
         const cleanRole = roleText?.trim() || undefined;
@@ -626,16 +639,17 @@ export async function anilistStaff(id: number, fallbackName?: string): Promise<P
           if (cleanRole && (!prev.credit.role || !prev.credit.role.includes(cleanRole))) {
             prev.credit.role = prev.credit.role ? `${prev.credit.role} · ${cleanRole}` : cleanRole;
           }
+          if (isJob && cleanRole && !prev.credit.jobs?.includes(cleanRole)) prev.credit.jobs = [...(prev.credit.jobs ?? []), cleanRole];
           prev.score = Math.max(prev.score, score);
         } else {
           byKey.set(media.key, {
-            credit: { ...media, ...(cleanRole ? { role: cleanRole } : {}) },
+            credit: { ...media, ...(cleanRole ? { role: cleanRole, ...(isJob ? { jobs: [cleanRole] } : {}) } : {}) },
             score,
           });
         }
       };
 
-      for (const e of s.staffMedia?.edges ?? []) pushNode(e?.node, e?.staffRole);
+      for (const e of s.staffMedia?.edges ?? []) pushNode(e?.node, e?.staffRole, true);
       for (const e of s.characterMedia?.edges ?? []) {
         const charNames = (e?.characters ?? []).map((c) => c?.name?.full).filter(Boolean).slice(0, 2).join(", ");
         pushNode(e?.node, charNames ? `Voice · ${charNames}` : "Voice");

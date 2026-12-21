@@ -1,3 +1,4 @@
+import { canDecodeHevc } from "../lib/hevcSupport";
 import { invoke } from "@tauri-apps/api/core";
 import type { PlaybackRequest } from "../lib/types";
 import { normalizeVideoResolution } from "../lib/downloadRank";
@@ -771,6 +772,13 @@ export function score(c: StreamCandidate, preferred: number, priority: number, r
   const audioMiss = req.audio && c.audio === "unknown" ? 18 : 0;
   // This exact URL failed to play or has an expired token.
   const broken = badUrl(c.url) || isUrlTokenExpired(c.url) ? 40 : 0;
+  // An HEVC file on a PC without the decoder plays its sound over a black picture: the last resort.
+  const cantDecode = c.hevc && !isLocal && !canDecodeHevc() ? 90 : 0;
+  // "Not web ready" is only a maybe (MKV, Dolby audio). FlixNest: behind everyone's web-ready streams,
+  // whatever their quality or speed. An addon's link: behind an equal or 720p one, because these are
+  // the viewer's own addons and most of their MKVs play. Torrents carry the flag without meaning it.
+  const flagged = c.notWebReady && !/^magnet:/i.test(c.url) && !(memory && pick?.manual);
+  const mayNotDecode = !flagged || cantDecode ? 0 : c.providerId === "flixnest" ? 60 : c.providerId === "stremio" ? 15 : 0;
   // Plays, but nowhere near the catalog runtime: probably another title (or a trailer). Below every
   // stream that isn't, whatever its quality or record.
   const otherTitle = c.identity?.status === "mismatch" ? 120 : 0;
@@ -789,10 +797,12 @@ export function score(c: StreamCandidate, preferred: number, priority: number, r
   if (rel > 0.8 && getHealth(c.providerId).ok > 3) why.push("reliable");
   if (shaky > 0 || circuitOpen) why.push("failed recently");
   if (broken) why.push("wouldn't play last time");
+  if (cantDecode) why.push("needs HEVC, which this PC can't play");
+  else if (mayNotDecode) why.push("format may not play");
   return {
     ...c,
     why,
-    score: own + localBonus + qScore * 40 - latency * 20 + (rel - 0.5) * 20 + memory - shaky - tripped - languageMiss - audioMiss - broken - otherTitle + priority * 0.5,
+    score: own + localBonus + qScore * 40 - latency * 20 + (rel - 0.5) * 20 + memory - shaky - tripped - languageMiss - audioMiss - broken - cantDecode - mayNotDecode - otherTitle + priority * 0.5,
   };
 }
 

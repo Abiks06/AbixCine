@@ -150,10 +150,16 @@ export interface TmdbPersonCreditRaw {
   vote_count?: number;
   vote_average?: number;
   genre_ids?: number[];
+  /** A DVD extra, making-of or concert rather than a released film. */
+  video?: boolean;
 }
 
 const PERSON_CREW_JOBS = ["Director", "Creator", "Screenplay", "Writer", "Story", "Novel", "Original Music Composer", "Director of Photography", "Producer"];
-const NOT_A_ROLE = /^(self|himself|herself|themselves|narrator \(voice\))$|archive footage|uncredited/i;
+/**
+ * Not a part they played: themselves in any wording ("Self - Director", "Himself (voice)",
+ * "Self / Host"), archive footage. A character called "Herself the Elf" is still a part.
+ */
+const NOT_A_ROLE = /^(?:self|himself|herself|themselves|themself)(?=$|\s+[-–—]|\s*[/(:,|])|^narrator \(voice\)$|archive footage|uncredited/i;
 const SELF_ROLE = /\b(self|himself|herself|themselves)\b/i;
 const CREW_DEPARTMENTS = new Set(["Directing", "Writing", "Production"]);
 
@@ -171,9 +177,10 @@ export function curatePersonCredits<R extends TmdbPersonCreditRaw>(
 ): PersonCredit[] {
   const dept = knownForDepartment?.trim() || "Acting";
   const crewLeads = CREW_DEPARTMENTS.has(dept);
-  const byKey = new Map<string, { media: Media; roles: { text: string; primary: boolean; rank: number }[]; score: number; primary: boolean }>();
+  const byKey = new Map<string, { media: Media; roles: { text: string; primary: boolean; rank: number; job?: boolean }[]; score: number; primary: boolean }>();
 
-  const push = (raw: R, text: string | undefined, primary: boolean, rank: number, billing: number) => {
+  const push = (raw: R, text: string | undefined, primary: boolean, rank: number, billing: number, job = false) => {
+    if (raw.video) return;
     if (raw.genre_ids?.some((g) => g === 10763 || g === 10767)) return; // News / Talk
     const media = toMedia(raw);
     if (!media || !(media.poster || media.backdrop)) return;
@@ -184,9 +191,9 @@ export function curatePersonCredits<R extends TmdbPersonCreditRaw>(
     if (prev) {
       prev.score = Math.max(prev.score, score);
       prev.primary ||= primary;
-      if (cleanText && !prev.roles.some((r) => r.text === cleanText)) prev.roles.push({ text: cleanText, primary, rank });
+      if (cleanText && !prev.roles.some((r) => r.text === cleanText)) prev.roles.push({ text: cleanText, primary, rank, job });
     } else {
-      byKey.set(media.key, { media, roles: cleanText ? [{ text: cleanText, primary, rank }] : [], score, primary });
+      byKey.set(media.key, { media, roles: cleanText ? [{ text: cleanText, primary, rank, job }] : [], score, primary });
     }
   };
 
@@ -208,7 +215,7 @@ export function curatePersonCredits<R extends TmdbPersonCreditRaw>(
     if (job === "Producer" && dept !== "Production") continue;
     if (c.media_type === "tv" && job === "Director" && (c.episode_count ?? 0) <= 1) continue;
     const primary = crewLeads && c.department === dept;
-    push(c, job, primary, primary ? rank : rank + 20, 0);
+    push(c, job, primary, primary ? rank : rank + 20, 0, true);
   }
 
   return [...byKey.values()]
@@ -217,8 +224,28 @@ export function curatePersonCredits<R extends TmdbPersonCreditRaw>(
     .map(({ media, roles }) => {
       const ordered = [...roles].sort((a, b) => Number(b.primary) - Number(a.primary) || a.rank - b.rank);
       const role = ordered.map((r) => r.text).join(" · ");
-      return { ...media, ...(role ? { role } : {}) };
+      const jobs = ordered.filter((r) => r.job).map((r) => r.text);
+      return { ...media, ...(role ? { role } : {}), ...(jobs.length ? { jobs } : {}) };
     });
+}
+
+const hasCredit = (c: PersonCredit, re: RegExp) => !!c.jobs?.some((j) => re.test(j));
+
+/** Films and series they directed. Exact jobs only: not "Director of Photography", not "Director (ep 5)". */
+export const directedCredits = (credits: readonly PersonCredit[]) => credits.filter((c) => hasCredit(c, /^(?:Chief )?Director$/));
+
+/** Titles they appear in, whatever else they did on them. */
+export const actingCredits = (credits: readonly PersonCredit[]) => credits.filter((c) => !c.jobs?.length || c.role !== c.jobs.join(" · "));
+
+/**
+ * What a "More from <director or creator>" row may hold (TMDB): films they directed and series they
+ * created. Someone followed for a series counts as its writer too when that leaves the row short.
+ */
+export function authoredCredits(credits: readonly PersonCredit[], creator = false): PersonCredit[] {
+  const film = (c: PersonCredit) => c.key.startsWith("tmdb:movie:");
+  const own = credits.filter((c) => hasCredit(c, film(c) ? /^Director$/ : /^Creator$/));
+  if (!creator || own.length >= 4) return own;
+  return credits.filter((c) => own.includes(c) || (!film(c) && hasCredit(c, /^(?:Writer|Screenplay)$/)));
 }
 
 // ---------------------------------------------------------------------------------------------

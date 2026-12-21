@@ -13,6 +13,7 @@ import {
   type TasteProfile,
 } from "./recommend";
 import { laneOf, useTaste, type Lane } from "./taste";
+import { actingCredits, authoredCredits } from "./credits";
 import { hasTmdb, tmdbCollection, tmdbDiscover, tmdbGenreId, tmdbPerson } from "./tmdb";
 import { isFilm, type Media, type MediaDetail } from "./types";
 import { useAsync } from "./useAsync";
@@ -24,7 +25,6 @@ const ANILIST_GENRES = new Set([
   "Action", "Adventure", "Comedy", "Drama", "Ecchi", "Fantasy", "Horror", "Mahou Shoujo", "Mecha", "Music", "Mystery",
   "Psychological", "Romance", "Sci-Fi", "Slice of Life", "Sports", "Supernatural", "Thriller",
 ]);
-const CREW_ROLE = /^(Director|Screenplay|Writer|Story|Novel|Creator|Original Music Composer|Director of Photography|Producer)( · |$)/;
 
 type Lookup =
   | { kind: "director" | "actor"; source: "tmdb" | "anilist"; id: number; name: string; role?: string; weight: number }
@@ -131,7 +131,7 @@ async function runLookup(l: Lookup | undefined): Promise<{ person?: PersonPool; 
       items = led.length >= 4 ? led : credits.filter((c) => !/^Voice/.test(c.role ?? "") && !/\((ep|eps|episode)/i.test(c.role ?? ""));
     }
   } else {
-    items = credits.filter((c) => (l.kind === "director" ? /\b(Director|Creator|Screenplay|Writer)\b/.test(c.role ?? "") : !CREW_ROLE.test(c.role ?? "")));
+    items = l.kind === "director" ? authoredCredits(credits, l.role === "Created by") : actingCredits(credits);
   }
   return { person: { kind: l.kind, name: l.name, role: l.role, weight: l.weight, items } };
 }

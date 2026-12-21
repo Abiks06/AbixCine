@@ -35,6 +35,8 @@ import {
   type WheelState,
 } from "../lib/playerControls";
 import { DashCueCollector } from "../lib/dashCues";
+import { playbackLogLine } from "../lib/playbackWatch";
+import { logPlayback } from "../lib/startup";
 import { langBase } from "../lib/subtitles";
 import { type Audio, useSettings } from "../lib/settings";
 import { isUrlTokenExpired } from "../sources/native";
@@ -386,11 +388,26 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
 
   // The current stream died: tell the session, and play whatever it hands back at the same spot.
   // Unless the viewer's own connection is what died: then nothing is blamed, and nothing is switched.
-  const failover = useCallback((why: string, forSession?: number) => {
+  const failover = useCallback((why: string, forSession?: number, detail?: string) => {
     if (!mountedRef.current) return;
     if (forSession != null && forSession !== activeSessionRef.current) return;
     if (failedSessionRef.current === activeSessionRef.current) return;
     failedSessionRef.current = activeSessionRef.current;
+
+    const el = video.current;
+    const hls = hlsRef.current;
+    logPlayback(
+      playbackLogLine("failed", curRef.current, {
+        why,
+        detail,
+        started: started.current,
+        width: el?.videoWidth,
+        height: el?.videoHeight,
+        readyState: el?.readyState,
+        codec: hls?.levels[hls.currentLevel]?.videoCodec,
+        afterMs: performance.now() - attachStartRef.current,
+      }),
+    );
 
     clearStall();
     saveNowRef.current();
@@ -488,6 +505,8 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     setFatal(null);
     if (reported.current.has(key)) return;
     reported.current.add(key);
+    // A web player can't be asked about its picture: all we know is that its page loaded.
+    if (c.kind === "embed") logPlayback(playbackLogLine("playing", c, { afterMs: performance.now() - attachStartRef.current }));
     session.report(key, true, {
       latencyMs: Math.max(1, Math.round(performance.now() - attachStartRef.current)),
       quality: video.current?.videoHeight || videoHeightRef.current,
@@ -577,7 +596,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   }, [cur?.url, retrySeq]);
 
   // Stream engine (player/useStreamEngine.ts): attach, audio tracks, watchdog. One block, same hook order.
-  const { armStall, chooseAudioTrack, onVideoError, clearIntentionalPause } = useStreamEngine({
+  const { armStall, chooseAudioTrack, onVideoError, clearIntentionalPause, holdStart } = useStreamEngine({
     activeCurUrlRef,
     activeSessionRef,
     activeTorrentIdRef,
@@ -753,10 +772,15 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
 
   const { idle, poke, onPointerActivity, overChromeRef } = useIdleChrome(wrap, playing);
 
+  /** The viewer's pause. Before the first frame it also holds the start timer, which would switch servers. */
+  const pause = () => {
+    holdStart();
+    video.current?.pause();
+  };
   const toggle = () => {
     const v = video.current;
     if (!v || curRef.current?.kind === "embed") return;
-    v.paused ? v.play().catch(() => {}) : v.pause();
+    v.paused ? v.play().catch(() => {}) : pause();
   };
   const seekTo = (t: number) => {
     const v = video.current;
@@ -848,7 +872,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     if (!sleepTimer || sleepTimer.kind !== "at") return;
     const check = () => {
       if (Date.now() >= sleepTimer.endsAt) {
-        video.current?.pause();
+        pause();
         setSleepTimer(null);
         flash("Sleep timer — playback paused");
       } else {
@@ -1150,7 +1174,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   });
 
   // Hardware media keys, headset buttons and the Windows media flyout (player/useMediaSession.ts).
-  useMediaSession({ video, title, subtitle, artwork: media?.backdrop, hasNext: !!onNext, seek, goNext: () => goNextRef.current() });
+  useMediaSession({ video, title, subtitle, artwork: media?.backdrop, hasNext: !!onNext, seek, pause, goNext: () => goNextRef.current() });
 
   // Stable callbacks for the side sheet, so its lists don't re-render with every playhead tick.
   const latest = useRef({ switchTo, saveNow, episodes });
@@ -1544,8 +1568,10 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
                 onPlaying();
               }}
               onCanPlay={() => {
+                // Before the first frame, being able to play isn't playing: `playing` ends the wait.
+                if (!started.current) return;
                 setWaiting(false);
-                if (started.current) clearStall();
+                clearStall();
               }}
               onTimeUpdate={(e) => {
                 const v = e.currentTarget;

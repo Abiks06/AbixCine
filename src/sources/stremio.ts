@@ -1,3 +1,4 @@
+import { namesHevc } from "../lib/hevcSupport";
 import { resolveAnimeIdsSync } from "../lib/animeMapping";
 import {
   checkDebridInstantCache,
@@ -922,6 +923,7 @@ export async function resolveStremioStreams(
           ...(hasHeaders ? { headers } : {}),
           ...(subtitles ? { subtitles } : {}),
           ...(notWebReady ? { notWebReady: true } : {}),
+          ...(namesHevc(stream.name, stream.title, stream.description, hintFilename) ? { hevc: true } : {}),
           ...(stream.behaviorHints?.videoSize ? { sizeBytes: stream.behaviorHints.videoSize } : {}),
         });
         continue;
@@ -1040,6 +1042,7 @@ export async function resolveStremioStreams(
           via: "direct",
           debridProvider: debrid.provider,
           infoHash: item.infoHash,
+          ...(namesHevc(item.stream.name, item.stream.title, item.stream.description, filename) ? { hevc: true } : {}),
           ...(item.stream.fileIdx != null ? { fileIdx: item.stream.fileIdx } : {}),
           ...(quality ? { quality } : {}),
           ...(res.sizeBytes ?? item.stream.behaviorHints?.videoSize
@@ -1071,6 +1074,7 @@ export async function resolveStremioStreams(
         ...(item.trackers.length ? { trackers: item.trackers } : {}),
         kind: "file",
         notWebReady: true,
+        ...(namesHevc(item.stream.name, item.stream.title, item.stream.description, hintFilename) ? { hevc: true } : {}),
         ...(item.quality ? { quality: item.quality } : {}),
         ...(item.stream.behaviorHints?.videoSize ? { sizeBytes: item.stream.behaviorHints.videoSize } : {}),
         ...(item.subtitles ? { subtitles: item.subtitles } : {}),

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildAnilistCrew, buildTmdbCast, buildTmdbCrew, curatePersonCredits, findCrew, hasJob, leadJob, type TmdbPersonCreditRaw } from "./credits";
+import { actingCredits, authoredCredits, buildAnilistCrew, buildTmdbCast, buildTmdbCrew, curatePersonCredits, directedCredits, findCrew, hasJob, leadJob, type TmdbPersonCreditRaw } from "./credits";
 import type { Media } from "./types";
 
 const img = (p: string | null | undefined) => (p ? `img${p}` : undefined);
@@ -103,6 +103,54 @@ describe("TMDB person filmography", () => {
     expect(keys).not.toContain("tmdb:movie:4");
     expect(keys).not.toContain("tmdb:tv:5");
     expect(keys).not.toContain("tmdb:movie:7");
+  });
+});
+
+describe("who made it", () => {
+  const toMedia = (r: TmdbPersonCreditRaw): Media => ({ key: `tmdb:${r.media_type}:${r.id}`, kind: r.media_type as "movie" | "tv", title: String(r.id), overview: "", genres: [], poster: "/p.jpg" });
+  const raw = (id: number, over: Partial<TmdbPersonCreditRaw>): TmdbPersonCreditRaw => ({ id, media_type: "movie", vote_count: 9000, vote_average: 8, ...over });
+  const keys = (list: { key: string }[]) => list.map((c) => c.key).sort();
+  const crew = (id: number, job: string, department = "Directing", over: Partial<TmdbPersonCreditRaw> = {}) => raw(id, { job, department, ...over });
+
+  it("gives a director only the films they directed", () => {
+    const credits = curatePersonCredits(
+      "Directing",
+      [
+        raw(20, { character: "Self - Director" }),
+        raw(21, { character: "Himself (voice)" }),
+        raw(22, { character: "Self / Interviewee" }),
+        raw(23, { character: "Barman", order: 30 }),
+        raw(24, { character: "Herself the Elf" }),
+      ],
+      [
+        crew(1, "Director"),
+        crew(1, "Writer", "Writing"),
+        crew(2, "Writer", "Writing"),
+        crew(3, "Director of Photography", "Camera"),
+        crew(4, "Director", "Directing", { video: true }),
+        crew(5, "Director", "Directing", { media_type: "tv", episode_count: 4 }),
+        crew(6, "Creator", "Creator", { media_type: "tv" }),
+      ],
+      toMedia,
+    );
+    expect(keys(credits)).toEqual(["tmdb:movie:1", "tmdb:movie:2", "tmdb:movie:23", "tmdb:movie:24", "tmdb:movie:3", "tmdb:tv:5", "tmdb:tv:6"]);
+    expect(keys(authoredCredits(credits))).toEqual(["tmdb:movie:1", "tmdb:tv:6"]);
+    expect(keys(directedCredits(credits))).toEqual(["tmdb:movie:1", "tmdb:tv:5"]);
+    expect(credits.find((c) => c.key === "tmdb:movie:1")).toMatchObject({ role: "Director · Writer", jobs: ["Director", "Writer"] });
+  });
+
+  it("adds series a creator wrote only when the row would be short", () => {
+    const wrote = [1, 2, 3].map((n) => crew(n, "Writer", "Writing", { media_type: "tv", episode_count: 9 }));
+    const made = (n: number) => Array.from({ length: n }, (_, i) => crew(10 + i, "Creator", "Creator", { media_type: "tv" }));
+    const of = (n: number) => curatePersonCredits("Writing", [], [...wrote, ...made(n)], toMedia);
+    expect(authoredCredits(of(1), true)).toHaveLength(4);
+    expect(authoredCredits(of(4), true)).toHaveLength(4);
+    expect(authoredCredits(of(1))).toHaveLength(1);
+  });
+
+  it("keeps an actor's own parts, including in films they also directed", () => {
+    const credits = curatePersonCredits("Acting", [raw(1, { character: "Jack" }), raw(2, { character: "Bill" })], [crew(1, "Director"), crew(3, "Director")], toMedia);
+    expect(keys(actingCredits(credits))).toEqual(["tmdb:movie:1", "tmdb:movie:2"]);
   });
 });
 

@@ -19,6 +19,8 @@ import type { SourceSession } from "../../sources/session";
 import { type UnifiedSubTrack } from "../SubtitleSheet";
 import { candKey, type TrackCueCache } from "./shared";
 import { canDecodeHevc, isHevcCodec } from "../../lib/hevcSupport";
+import { afterRefusedStart, bufferedTotal, createPictureWatch, createStartGuard, isStuck, playbackLogLine, START_CAP_MS } from "../../lib/playbackWatch";
+import { logPlayback } from "../../lib/startup";
 import type * as React from "react";
 
 export interface StreamEngineContext {
@@ -37,7 +39,7 @@ export interface StreamEngineContext {
   dashSubIdRef: React.MutableRefObject<string | null>;
   embedPos: React.MutableRefObject<{ time: number; duration: number; }>;
   evaluateCuesRef: React.MutableRefObject<() => void>;
-  failover: (why: string, forSession?: number) => void;
+  failover: (why: string, forSession?: number, detail?: string) => void;
   flash: (msg: string) => void;
   forceLocalRemuxRef: React.MutableRefObject<boolean>;
   hlsRef: React.MutableRefObject<Hls | null>;
@@ -376,6 +378,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
   const START_TIMEOUT = 20_000;
   const STALL_TIMEOUT = 15_000;
   const LOCAL_STALL_TIMEOUT = 30_000;
+  const startGuardRef = useRef(createStartGuard());
   const armStall = useCallback(() => {
     clearStall();
     const v = video.current;
@@ -384,21 +387,54 @@ export function useStreamEngine(ctx: StreamEngineContext) {
     stallTimer.current = window.setTimeout(() => {
       if (armedSession !== activeSessionRef.current || intentionallyPausedRef.current) return;
       const vv = video.current;
-      // Still not playing, not paused by the viewer, and no data arriving.
-      if (vv && !(vv.paused && started.current) && vv.readyState < 3) {
+      if (vv && isStuck({ started: started.current, paused: vv.paused, readyState: vv.readyState })) {
         failover(started.current ? "stalled" : "didn't start", armedSession);
       }
-    }, started.current ? (curRef.current?.localPath ? LOCAL_STALL_TIMEOUT : STALL_TIMEOUT) : START_TIMEOUT);
+    }, started.current ? (curRef.current?.localPath ? LOCAL_STALL_TIMEOUT : STALL_TIMEOUT) : startGuardRef.current.left(performance.now()));
   }, [clearStall, failover]);
   const armStallRef = useRef(armStall);
   armStallRef.current = armStall;
-  useEffect(() => {
-    if (!cur || cur.kind === "embed" || preparingLocal || preparingTorrent) return;
-    started.current = false;
-    setHasStarted(false);
-    armStall();
-    return clearStall;
-  }, [cur?.url, cur?.kind, preparingLocal, preparingTorrent, retrySeq, armStall, clearStall]);
+  /** A fresh attach gets the full start time again. */
+  const restartStartTimer = useCallback(() => {
+    // Finding a torrent's peers, or a new link for an expired one, takes longer than reaching a server.
+    const slow = /^magnet:/i.test(curRef.current?.url.trim() ?? "") || !!refreshCtlRef.current;
+    startGuardRef.current.reset(performance.now(), slow ? START_CAP_MS : START_TIMEOUT);
+    armStallRef.current();
+  }, [curRef, refreshCtlRef]);
+
+  /** Paused on purpose before anything played: no timer, no spinner, until the viewer presses play. */
+  const holdStart = useCallback(() => {
+    if (started.current) return;
+    intentionallyPausedRef.current = true;
+    clearStall();
+    setWaiting(false);
+  }, [clearStall, setWaiting, started]);
+
+  /** Start playing, and see to it when the browser refuses: its silence is a black screen. */
+  const startPlayback = useCallback(
+    (v: HTMLVideoElement) => {
+      const sessionNo = activeSessionRef.current;
+      const attempt = (tries: number) => {
+        v.play().catch((err: unknown) => {
+          const settled = () => sessionNo !== activeSessionRef.current || intentionallyPausedRef.current || !v.paused;
+          if (settled()) return;
+          const next = afterRefusedStart((err as { name?: string } | null)?.name, tries);
+          if (next === "hold") {
+            holdStart();
+            flash("Press play to start");
+          } else if (next === "retry") {
+            window.setTimeout(() => {
+              if (!settled()) attempt(tries + 1);
+            }, 400);
+          } else if (next === "switch") {
+            failover("couldn't start playing", sessionNo, (err as { name?: string } | null)?.name);
+          }
+        });
+      };
+      attempt(0);
+    },
+    [activeSessionRef, failover, flash, holdStart],
+  );
 
   /* ---------------------------------------------------------- attach source */
 
@@ -501,13 +537,13 @@ export function useStreamEngine(ctx: StreamEngineContext) {
         return;
       }
       intentionallyPausedRef.current = false;
-      v.play().catch(() => {});
+      startPlayback(v);
     };
     let cancelled = false;
     const isCurrentAttach = () => !cancelled && sessionNo === activeSessionRef.current;
-    const failCurrent = (why: string) => {
+    const failCurrent = (why: string, detail?: string) => {
       if (!isCurrentAttach()) return;
-      failover(why, sessionNo);
+      failover(why, sessionNo, detail);
     };
     const refreshExpiredStream = (
       target: StreamCandidate,
@@ -541,7 +577,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
           }
           if (refreshed.url === target.url) {
             attachStream(refreshed);
-            armStallRef.current();
+            restartStartTimer();
           }
         })
         .catch((err: unknown) => {
@@ -635,6 +671,8 @@ export function useStreamEngine(ctx: StreamEngineContext) {
             hls.startLevel = startIdx;
           }
         }
+        // The server answered: a slow line gets the full time for its first segment too.
+        if (!started.current && stallTimer.current && startGuardRef.current.loaded(performance.now())) armStallRef.current();
         setHlsReady(true);
         setLevels(d.levels.map((l) => ({ height: l.height })));
         seekAndPlay();
@@ -646,7 +684,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
         // Repairs are for a burst of trouble: after 15 s of healthy playback the budget is restored,
         // so three isolated hiccups across a long film don't add up to a failover.
         if (recoveries && performance.now() - lastRecoveryAt > 15_000) recoveries = 0;
-        if (!started.current && stallTimer.current) armStallRef.current();
+        if (!started.current && stallTimer.current && startGuardRef.current.loaded(performance.now())) armStallRef.current();
       });
       hls.on(H.Events.LEVEL_SWITCHED, (_, d) => {
         if (!isLiveHls()) return;
@@ -696,6 +734,15 @@ export function useStreamEngine(ctx: StreamEngineContext) {
         }
         if (!d.fatal) return;
 
+        // No version of this stream is in a format this PC can decode: repairing can't change that.
+        if (
+          d.details === H.ErrorDetails.MANIFEST_INCOMPATIBLE_CODECS_ERROR ||
+          d.details === H.ErrorDetails.BUFFER_INCOMPATIBLE_CODECS_ERROR
+        ) {
+          failCurrent("video format not supported", d.reason ?? d.details);
+          return;
+        }
+
         // Media errors get two local repair attempts (the second also swaps the audio codec), then the next source.
         if (d.type === H.ErrorTypes.MEDIA_ERROR && recoveries < 2) {
           lastRecoveryAt = performance.now();
@@ -727,7 +774,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
           if (hlsRef.current === hls) hlsRef.current = null;
           hls.destroy();
           attachHls(H, target.url, target);
-          armStallRef.current();
+          restartStartTimer();
           return;
         }
 
@@ -880,7 +927,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
             .then(() => {
               if (isCurrentAttach()) {
                 attachDash(shakaMod, rawProxyUrl, target, rawProxyUrl);
-                armStallRef.current();
+                restartStartTimer();
               }
             });
           return;
@@ -1240,6 +1287,78 @@ export function useStreamEngine(ctx: StreamEngineContext) {
     };
   }, [cur?.url, cur?.kind, cur?.localPath, retrySeq, failover, clearStall, stopActiveTorrent]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Arm the start timer. Declared after the attach effect, which begins a new playback session: armed
+  // any earlier, the timer belongs to the session before it and goes off without doing anything.
+  useEffect(() => {
+    if (!cur || cur.kind === "embed" || preparingLocal || preparingTorrent) return;
+    started.current = false;
+    setHasStarted(false);
+    restartStartTimer();
+    // More playable video arrived: the stream is slow, not dead, so its start timer begins again.
+    const v = video.current;
+    const onProgress = () => {
+      if (v && !started.current && stallTimer.current && startGuardRef.current.buffered(performance.now(), bufferedTotal(v.buffered))) armStall();
+    };
+    v?.addEventListener("progress", onProgress);
+    return () => {
+      v?.removeEventListener("progress", onProgress);
+      clearStall();
+    };
+  }, [cur?.url, cur?.kind, preparingLocal, preparingTorrent, retrySeq, armStall, clearStall, restartStartTimer]);
+
+  /* ---------------------------------------------------------------- picture */
+
+  // Sound with no picture never counts as an error to the browser: it plays on over a black screen.
+  // Declared after the attach effect, so `sessionNo` is the attach this picture belongs to.
+  useEffect(() => {
+    const v = video.current;
+    if (!v || !cur || cur.kind === "embed") return;
+    const sessionNo = activeSessionRef.current;
+    let watch = createPictureWatch();
+    let decided = false;
+    const onEmptied = () => {
+      if (!decided) watch = createPictureWatch();
+    };
+    const onTimeUpdate = () => {
+      const c = curRef.current;
+      if (decided || !c || sessionNo !== activeSessionRef.current) return;
+      const verdict = watch.sample({
+        currentTime: v.currentTime,
+        videoWidth: v.videoWidth,
+        frames: v.getVideoPlaybackQuality?.().totalVideoFrames,
+        readyState: v.readyState,
+        paused: v.paused,
+        seeking: v.seeking,
+        hidden: document.hidden,
+      });
+      if (verdict === "waiting") return;
+      decided = true;
+      if (verdict === "seen") {
+        const hls = hlsRef.current;
+        logPlayback(
+          playbackLogLine("playing", c, {
+            width: v.videoWidth,
+            height: v.videoHeight,
+            codec: hls?.levels[hls.currentLevel]?.videoCodec,
+            afterMs: performance.now() - attachStartRef.current,
+          }),
+        );
+        return;
+      }
+      // A link pasted by hand may well be audio only.
+      if (c.providerId === "manual") return;
+      // A saved file has no other server to move to: convert it instead of reopening it as it is.
+      if (c.localPath) forceLocalRemuxRef.current = true;
+      failover("no picture", sessionNo);
+    };
+    v.addEventListener("emptied", onEmptied);
+    v.addEventListener("timeupdate", onTimeUpdate);
+    return () => {
+      v.removeEventListener("emptied", onEmptied);
+      v.removeEventListener("timeupdate", onTimeUpdate);
+    };
+  }, [cur?.url, cur?.kind, cur?.localPath, retrySeq, failover]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const handleLocalMediaError = useCallback((): boolean => {
     if (
       !localDirectPathRef.current ||
@@ -1297,8 +1416,8 @@ export function useStreamEngine(ctx: StreamEngineContext) {
         v.crossOrigin = "anonymous";
         v.src = target.url;
         v.load();
-        v.play().catch(() => {});
-        armStallRef.current();
+        startPlayback(v);
+        restartStartTimer();
         return;
       }
       const code = v.error?.code;
@@ -1314,8 +1433,11 @@ export function useStreamEngine(ctx: StreamEngineContext) {
   );
 
   const clearIntentionalPause = useCallback(() => {
+    // Resumed after sitting paused on a refreshed link: its start time counts from now.
+    const held = intentionallyPausedRef.current;
     intentionallyPausedRef.current = false;
-  }, []);
+    if (held && !started.current) restartStartTimer();
+  }, [restartStartTimer, started]);
 
-  return { armStall, chooseAudioTrack, handleLocalMediaError, onVideoError, clearIntentionalPause };
+  return { armStall, chooseAudioTrack, handleLocalMediaError, onVideoError, clearIntentionalPause, holdStart };
 }

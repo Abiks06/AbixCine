@@ -672,6 +672,8 @@ export interface StreamCandidate {
   matched?: { title: string; year?: number };
   /** Stream container/codec may not play directly in HTML5 <video> (e.g. MKV/HEVC/TrueHD), though downloadable via FFmpeg. */
   notWebReady?: boolean;
+  /** Its release name says HEVC (H.265), which not every PC can decode. */
+  hevc?: boolean;
   /** Optional file size hint in bytes (from Stremio/HTTP stream metadata). */
   sizeBytes?: number;
   /**

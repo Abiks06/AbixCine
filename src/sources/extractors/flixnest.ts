@@ -1,3 +1,4 @@
+import { namesHevc } from "../../lib/hevcSupport";
 import type { Settings } from "../../lib/settings";
 import type { PlaybackRequest } from "../../lib/types";
 import { DEFAULT_UA, normalizeHeaders, proxyUrl, type StreamHeaders } from "../native";
@@ -224,6 +225,7 @@ export const flixnestProvider: SourceProvider = {
           ...(hasHeaders ? { headers } : {}),
           ...(quality ? { quality } : {}),
           ...(notWebReady ? { notWebReady: true } : {}),
+          ...(namesHevc(stream.name, stream.title, hintFilename, rawUrl) ? { hevc: true } : {}),
           ...(typeof stream.behaviorHints?.videoSize === "number" && stream.behaviorHints.videoSize > 0
             ? { sizeBytes: stream.behaviorHints.videoSize }
             : {}),
