@@ -1,5 +1,4 @@
 import type { SourceProvider } from "../types";
-import { animeheavenProvider } from "./animeheaven";
 import { anikotoProvider } from "./anikoto";
 import { anizoneProvider } from "./anizone";
 import { castleProvider } from "./castle";
@@ -15,7 +14,6 @@ import { vidrockProvider } from "./vidrock";
 import { vixsrcProvider } from "./vixsrc";
 import { zxcstreamsProvider } from "./zxcstreams";
 
-export { animeheavenProvider } from "./animeheaven";
 export { anikotoProvider } from "./anikoto";
 export { anizoneProvider } from "./anizone";
 export { castleProvider } from "./castle";
@@ -48,7 +46,6 @@ export const ANIME_EXTRACTORS: SourceProvider[] = [
   anizoneProvider,
   kickassanimeProvider,
   anikotoProvider,
-  animeheavenProvider,
 ];
 
 export const ASIAN_DRAMA_EXTRACTORS: SourceProvider[] = [

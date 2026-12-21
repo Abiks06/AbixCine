@@ -15,7 +15,6 @@ interface Row {
   name: string;
   note?: string;
   tags: string[];
-  extra: boolean;
 }
 
 const GROUPS: { key: string; title: string; hint: string; rows: Row[] }[] = [
@@ -23,28 +22,17 @@ const GROUPS: { key: string; title: string; hint: string; rows: Row[] }[] = [
     key: "direct",
     title: "Direct",
     hint: "Hand AbixCine the stream itself. Fastest to start.",
-    rows: DIRECT_SOURCES.map((s) => ({ id: s.id, name: s.name, note: s.note, tags: [], extra: false })),
+    rows: DIRECT_SOURCES.map((s) => ({ id: s.id, name: s.name, note: s.note, tags: [] })),
   },
   {
     key: "web",
     title: "Web players",
     hint: "Opened off-screen; their stream is captured and played here without ads.",
-    rows: availableSources
-      .filter((s) => !s.extra)
-      .map((s) => ({ id: s.id, name: s.name, tags: [...(s.urls.anime ? ["SUB/DUB"] : []), ...(s.isFrench ? ["FR"] : [])], extra: false })),
-  },
-  {
-    key: "extra",
-    title: "Extra",
-    hint: "Asked last. Slow or unreachable ones rest automatically.",
-    rows: availableSources
-      .filter((s) => s.extra)
-      .map((s) => ({ id: s.id, name: s.name, tags: s.isFrench ? ["FR"] : [], extra: true })),
+    rows: availableSources.map((s) => ({ id: s.id, name: s.name, tags: [...(s.urls.anime ? ["SUB/DUB"] : []), ...(s.isFrench ? ["FR"] : [])] })),
   },
 ];
 
 const ALL_IDS = GROUPS.flatMap((g) => g.rows.map((r) => r.id));
-const EXTRA_IDS = GROUPS.find((g) => g.key === "extra")!.rows.map((r) => r.id);
 
 const fmtCooldown = (ms: number) => (ms >= 60_000 ? `${Math.ceil(ms / 60_000)} min` : `${Math.max(1, Math.ceil(ms / 1000))} s`);
 const fmtMs = (ms: number) => (ms >= 1000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.round(ms)} ms`);
@@ -97,8 +85,8 @@ export function ServerTable() {
       <div className="srv-bar">
         <span className="srv-count"><b>{onCount}</b> of {ALL_IDS.length} on</span>
         <span className="srv-bar-acts">
-          <button type="button" className="btn btn-glass sm" onClick={() => updateSettings({ disabledSources: [], enabledExtras: EXTRA_IDS })}>All on</button>
-          <button type="button" className="btn btn-glass sm" onClick={() => updateSettings({ disabledSources: ALL_IDS, enabledExtras: [] })}>All off</button>
+          <button type="button" className="btn btn-glass sm" onClick={() => updateSettings({ disabledSources: [] })}>All on</button>
+          <button type="button" className="btn btn-glass sm" onClick={() => updateSettings({ disabledSources: ALL_IDS })}>All off</button>
           <button type="button" className="btn btn-glass sm" onClick={() => { resetHealth(); refresh(); }} title="Forget every server's reliability and speed history">Clear history</button>
         </span>
       </div>
@@ -120,7 +108,7 @@ export function ServerTable() {
               return (
                 <div key={r.id} className={`srv-row ${on ? "" : "off"}`} role="row">
                   <label className="srv-name" role="cell" title={r.note}>
-                    <input type="checkbox" className="switch sm" checked={on} onChange={(e) => toggleSource(r.id, e.target.checked, r.extra)} aria-label={`${r.name} ${on ? "on" : "off"}`} />
+                    <input type="checkbox" className="switch sm" checked={on} onChange={(e) => toggleSource(r.id, e.target.checked)} aria-label={`${r.name} ${on ? "on" : "off"}`} />
                     <span className="srv-label">
                       <span className="srv-title">{r.name}{r.tags.map((t) => <small key={t} className="srv-tag">{t}</small>)}</span>
                       {r.note && <span className="srv-note">{r.note}</span>}

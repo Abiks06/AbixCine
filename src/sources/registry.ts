@@ -55,7 +55,6 @@ export const DIRECT_SOURCES = [
   { id: "anizone", name: "AniZone", note: "Anime · direct stream with sub/dub and subtitles" },
   { id: "kickassanime", name: "KickAssAnime", note: "Anime · direct stream with sub/dub and subtitles" },
   { id: "anikoto", name: "Anikoto", note: "Anime · direct stream with sub/dub and subtitles" },
-  { id: "animeheaven", name: "AnimeHeaven", note: "Anime · direct MP4 streams" },
   { id: "onetouchtv", name: "OneTouchTV", note: "Asian dramas · direct stream with subtitles" },
   { id: "stremio", name: "Stremio Addons", note: "External addons · direct HTTP, Debrid & optional torrent streams" },
   { id: "plugins", name: "JS Plugins", note: "Sandboxed JS plugins · custom user-installed stream providers" },

@@ -33,7 +33,6 @@ function makeSettings(overrides: Partial<Settings> = {}): Settings {
     animeAudio: "sub",
     audioByTitle: {},
     disabledSources: [],
-    enabledExtras: [],
     ...overrides,
   };
 }
@@ -204,7 +203,7 @@ describe("hexaProvider", () => {
   });
 
   it("is disabled along with the Hexa embed and skips anime dubs", async () => {
-    expect(hexaProvider.isEnabled?.(makeSettings({ disabledSources: ["hexa"] }))).toBe(false);
+    expect(hexaProvider.isEnabled?.(makeSettings({ disabledSources: ["hexa-direct"] }))).toBe(false);
     const out = await hexaProvider.find(
       { media: makeMedia({ key: "anilist:1", kind: "anime" }), audio: "dub" },
       makeSettings(),

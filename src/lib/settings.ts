@@ -70,8 +70,6 @@ export interface Settings {
   audioByTitle: Record<string, Audio>;
   /** IDs of disabled source providers (e.g. from availableSources). */
   disabledSources: string[];
-  /** Extra servers (all enabled by default; circuit breaker manages health automatically). */
-  enabledExtras: string[];
   /** Synced subtitle appearance and language preferences (mirrored with abx.subs.v1). */
   subtitlePref?: SyncedSubtitlePref;
   /** Optional local-only SubDL API key for online subtitle search (never synced). */
@@ -98,13 +96,16 @@ const SYNCED: (keyof Settings)[] = [
   "animeAudio",
   "audioByTitle",
   "disabledSources",
-  "enabledExtras",
   "subtitlePref",
   "theme",
   "dynamicLight",
 ];
 
-const EXTRA_IDS = ["vidsrccc", "vidsrcto", "2embed", "multiembed", "vidsrcrip"];
+/** Servers AbixCine no longer has. Older versions and other devices may still list them as switched off. */
+const REMOVED_SOURCES = new Set([
+  "animeheaven", "vidsrccc", "vidsrcto", "2embed", "multiembed", "vidsrcrip",
+  "nontongo", "spencerdevs", "autoembedpro", "vidrock-embed", "zxcstream-embed", "hexa",
+]);
 
 const DEFAULTS: Settings = {
   tmdbKey: import.meta.env.VITE_TMDB_KEY ?? "",
@@ -118,7 +119,6 @@ const DEFAULTS: Settings = {
   animeAudio: "sub",
   audioByTitle: {},
   disabledSources: [],
-  enabledExtras: EXTRA_IDS,
   theme: "noir",
   dynamicLight: true,
 };
@@ -173,26 +173,12 @@ function mirrorSubtitlePref(incoming: unknown, preferExisting = false): SyncedSu
   return merged;
 }
 
-function normalizeSourceToggles(
-  partial: Partial<Settings>,
-  base: Settings,
-): Pick<Settings, "disabledSources" | "enabledExtras"> {
-  const disabled = new Set(partial.disabledSources ?? base.disabledSources ?? []);
-  if (Array.isArray(partial.enabledExtras)) {
-    if (partial.disabledSources == null) {
-      for (const id of EXTRA_IDS) {
-        if (partial.enabledExtras.includes(id)) disabled.delete(id);
-        else disabled.add(id);
-      }
-    } else {
-      for (const id of EXTRA_IDS) {
-        if (!partial.enabledExtras.includes(id)) disabled.add(id);
-      }
-    }
-  }
-  const disabledSources = [...disabled];
-  const enabledExtras = EXTRA_IDS.filter((id) => !disabled.has(id));
-  return { disabledSources, enabledExtras };
+function normalizeDisabledSources(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const ids = raw.filter((id): id is string => typeof id === "string");
+  // Switching the Hexa page off also switched off the direct Hexa server, which stays.
+  if (ids.includes("hexa")) ids.push("hexa-direct");
+  return [...new Set(ids)].filter((id) => !REMOVED_SOURCES.has(id));
 }
 
 function normalizeMaxGb(v: unknown): number {
@@ -212,7 +198,7 @@ function load(): Settings {
         downloadFormat: normalizeDownloadFormat(parsed.downloadFormat),
         downloadQualityPolicy: normalizeDownloadQualityPolicy(parsed.downloadQualityPolicy),
         ...(subtitlePref ? { subtitlePref } : { subtitlePref: undefined }),
-        ...normalizeSourceToggles(parsed, DEFAULTS),
+        disabledSources: normalizeDisabledSources(parsed.disabledSources),
       };
     }
   } catch {
@@ -227,10 +213,6 @@ export const getSettings = () => current;
 
 function apply(patch: Partial<Settings>) {
   const { subtitlePref: rawSubPref, ...rest } = patch;
-  const toggles =
-    patch.disabledSources !== undefined || patch.enabledExtras !== undefined
-      ? normalizeSourceToggles(patch, current)
-      : {};
   const subtitlePref = rawSubPref !== undefined ? mirrorSubtitlePref(rawSubPref, false) : undefined;
   current = {
     ...current,
@@ -239,7 +221,7 @@ function apply(patch: Partial<Settings>) {
     downloadFormat: normalizeDownloadFormat(rest.downloadFormat ?? current.downloadFormat),
     downloadQualityPolicy: normalizeDownloadQualityPolicy(rest.downloadQualityPolicy ?? current.downloadQualityPolicy),
     ...(subtitlePref !== undefined ? { subtitlePref } : {}),
-    ...toggles,
+    disabledSources: normalizeDisabledSources(rest.disabledSources ?? current.disabledSources),
   };
   try {
     localStorage.setItem(KEY, JSON.stringify(current));
@@ -285,20 +267,14 @@ export function setAudioFor(mediaKey: string, a: Audio, aliasKeys?: (string | un
   updateSettings({ audioByTitle: next });
 }
 
-export function toggleSource(id: string, enabled: boolean, extra = false) {
+export function toggleSource(id: string, enabled: boolean) {
   const disabled = current.disabledSources ?? [];
   const nextDisabled = enabled ? disabled.filter((x) => x !== id) : [...new Set([...disabled, id])];
-  if (extra) {
-    const list = current.enabledExtras ?? [];
-    const nextExtras = enabled ? [...new Set([...list, id])] : list.filter((x) => x !== id);
-    updateSettings({ disabledSources: nextDisabled, enabledExtras: nextExtras });
-    return;
-  }
   updateSettings({ disabledSources: nextDisabled });
 }
 
 export function isSourceEnabled(id: string): boolean {
-  return !(current.disabledSources ?? []).includes(id) && (!EXTRA_IDS.includes(id) || (current.enabledExtras ?? EXTRA_IDS).includes(id));
+  return !(current.disabledSources ?? []).includes(id);
 }
 
 registerSync({

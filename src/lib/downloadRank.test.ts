@@ -74,8 +74,8 @@ describe("rankDownloadOptions", () => {
       probe: { ok: true, latencyMs: 110, quality: 1080 },
     });
     const directFile = makeCand({
-      providerId: "animeheaven",
-      providerName: "AnimeHeaven",
+      providerId: "flixnest",
+      providerName: "FlixNest",
       url: "https://cdn.example/ep1.mp4",
       kind: "file",
       via: "direct",
@@ -92,7 +92,7 @@ describe("rankDownloadOptions", () => {
     });
 
     const ranked = rankDownloadOptions([sniffed, directHls, directFile, jellyfinOrig], 1080);
-    expect(ranked.map((c) => c.providerId)).toEqual(["jellyfin", "animeheaven", "vixsrc", "vidfast"]);
+    expect(ranked.map((c) => c.providerId)).toEqual(["jellyfin", "flixnest", "vixsrc", "vidfast"]);
     expect(downloadScore(jellyfinOrig, 1080)).toBeGreaterThan(downloadScore(directFile, 1080));
   });
 

@@ -48,7 +48,6 @@ function makeSettings(overrides: Partial<Settings> = {}): Settings {
     animeAudio: "sub",
     audioByTitle: {},
     disabledSources: [],
-    enabledExtras: [],
     ...overrides,
   };
 }

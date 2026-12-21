@@ -45,8 +45,6 @@ export interface VideoSource {
   startParam?: string;
   /** Set false for players whose stream can't be captured (they then only run as a web player). */
   sniff?: boolean;
-  /** Often offline: off unless switched on in Settings → Servers → Extra servers. */
-  extra?: boolean;
 }
 
 export type SubtitleFormat = "srt" | "vtt" | "ass" | "ssa";

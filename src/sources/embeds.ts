@@ -21,7 +21,9 @@ const serverHeaders = (origin: string): StreamHeaders => ({
  * Removed after testing: VidEasy (its new host player.videasy.to serves an invalid,
  * self-signed certificate that any browser refuses) and vsembed (its player chain loads from
  * a host that no longer exists, so the page never finishes loading). P-Stream's domain now
- * redirects into an ad network.
+ * redirects into an ad network. Eleven more went after the December 2026 audit (VidSrc and its mirrors, 2Embed,
+ * MultiEmbed, AutoEmbed, NontonGo, SpencerDevs, and the player pages of VidRock, ZXCStream and
+ * Hexa): they rarely delivered a stream and held up the servers that do.
  */
 export const availableSources: VideoSource[] = [
   {
@@ -59,36 +61,6 @@ export const availableSources: VideoSource[] = [
     },
   },
   {
-    id: "vidrock-embed",
-    name: "VidRock Player",
-    isFrench: false,
-    headers: serverHeaders("https://vidrock.net"),
-    urls: {
-      movie: "https://vidrock.net/movie/{id}",
-      tv: "https://vidrock.net/tv/{id}/{season}/{episode}",
-    },
-  },
-  {
-    id: "zxcstream-embed",
-    name: "ZXCStream Player",
-    isFrench: false,
-    headers: serverHeaders("https://zxcstream.cc"),
-    urls: {
-      movie: "https://zxcstream.cc/player/movie/{id}",
-      tv: "https://zxcstream.cc/player/tv/{id}/{season}/{episode}",
-    },
-  },
-  {
-    id: "hexa",
-    name: "Hexa",
-    isFrench: false,
-    headers: serverHeaders("https://hexa.su"),
-    urls: {
-      movie: "https://hexa.su/watch/movie/{id}",
-      tv: "https://hexa.su/watch/tv/{id}/{season}/{episode}",
-    },
-  },
-  {
     id: "vidmario",
     name: "VidMario",
     isFrench: false,
@@ -116,91 +88,6 @@ export const availableSources: VideoSource[] = [
     urls: {
       movie: "https://vidcore.io/movie/{id}",
       tv: "https://vidcore.io/tv/{id}/{season}/{episode}",
-    },
-  },
-  {
-    id: "autoembedpro",
-    name: "AutoEmbed",
-    isFrench: false,
-    headers: serverHeaders("https://autoembed.pro"),
-    urls: {
-      movie: "https://autoembed.pro/embed/movie/{id}",
-      tv: "https://autoembed.pro/embed/tv/{id}/{season}/{episode}",
-    },
-  },
-  {
-    id: "nontongo",
-    name: "NontonGo",
-    isFrench: false,
-    headers: serverHeaders("https://nontongo.win"),
-    urls: {
-      movie: "https://nontongo.win/embed/movie/{id}",
-      tv: "https://nontongo.win/embed/tv/{id}/{season}/{episode}",
-    },
-  },
-  {
-    id: "spencerdevs",
-    name: "SpencerDevs",
-    isFrench: false,
-    headers: serverHeaders("https://spencerdevs.xyz"),
-    urls: {
-      movie: "https://spencerdevs.xyz/movie/{id}",
-      tv: "https://spencerdevs.xyz/tv/{id}/{season}/{episode}",
-    },
-  },
-  {
-    id: "vidsrccc",
-    extra: true,
-    name: "VidSrc",
-    isFrench: false,
-    headers: serverHeaders("https://vidsrcme.ru"),
-    urls: {
-      movie: "https://vidsrcme.ru/embed/movie/{id}",
-      tv: "https://vidsrcme.ru/embed/tv/{id}/{season}/{episode}",
-    },
-  },
-  {
-    id: "vidsrcto",
-    extra: true,
-    name: "VidSrc.to",
-    isFrench: false,
-    headers: serverHeaders("https://vidsrc.to"),
-    urls: {
-      movie: "https://vidsrc.to/embed/movie/{id}",
-      tv: "https://vidsrc.to/embed/tv/{id}/{season}/{episode}",
-    },
-  },
-  {
-    id: "2embed",
-    extra: true,
-    name: "2Embed",
-    isFrench: false,
-    headers: serverHeaders("https://www.2embed.cc"),
-    urls: {
-      movie: "https://www.2embed.cc/embed/{id}",
-      tv: "https://www.2embed.cc/embedtv/{id}&s={season}&e={episode}",
-    },
-  },
-  {
-    id: "multiembed",
-    extra: true,
-    name: "MultiEmbed",
-    isFrench: false,
-    headers: serverHeaders("https://multiembed.mov"),
-    urls: {
-      movie: "https://multiembed.mov/?video_id={id}&tmdb=1",
-      tv: "https://multiembed.mov/?video_id={id}&tmdb=1&s={season}&e={episode}",
-    },
-  },
-  {
-    id: "vidsrcrip",
-    extra: true,
-    name: "VidSrc.rip",
-    isFrench: false,
-    headers: serverHeaders("https://vidsrc.rip"),
-    urls: {
-      movie: "https://vidsrc.rip/embed/movie/{id}",
-      tv: "https://vidsrc.rip/embed/tv/{id}/{season}/{episode}",
     },
   },
 ];
@@ -400,8 +287,7 @@ export function createEmbedProvider(src: VideoSource, index: number): SourceProv
     // Below local files (30) and Jellyfin (20); list order breaks ties.
     priority: 15 - index * 0.1,
     isFrench: src.isFrench,
-    isEnabled: (s: Settings) =>
-      !s.disabledSources?.includes(src.id) && (!src.extra || s.enabledExtras == null || s.enabledExtras.includes(src.id)),
+    isEnabled: (s: Settings) => !s.disabledSources?.includes(src.id),
     async find(req: PlaybackRequest, _s: Settings, signal: AbortSignal): Promise<StreamCandidate[]> {
       if (signal.aborted) return [];
       const base = {

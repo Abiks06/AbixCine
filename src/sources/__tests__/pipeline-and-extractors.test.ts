@@ -343,7 +343,7 @@ describe("session stopBackground, holdMs, confirm, and failover regressions", ()
     const nonApplicable = makeSession(
       [
         provider("anizone", "external", () => sleep(5000).then(() => [])),
-        provider("animeheaven", "external", () => sleep(5000).then(() => [])),
+        provider("anikoto", "external", () => sleep(5000).then(() => [])),
         provider("onetouchtv", "external", () => sleep(5000).then(() => [])),
         provider("vidfast", "embed", [embedCand("vidfast")]),
       ],

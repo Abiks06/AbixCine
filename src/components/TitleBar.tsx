@@ -46,10 +46,9 @@ function readCachedServerCount(sig: string): number | null {
  * embed list gives a close first answer. Settings shows the same number from the same rule.
  */
 function useServerCount(s: Settings) {
-  const quick = availableSources.filter((x) => !s.disabledSources?.includes(x.id) && (!x.extra || s.enabledExtras == null || s.enabledExtras.includes(x.id))).length;
+  const quick = availableSources.filter((x) => !s.disabledSources?.includes(x.id)).length;
   const sig = JSON.stringify([
     s.disabledSources ?? [],
-    s.enabledExtras ?? [],
     s.jellyfin?.enabled ?? false,
     Boolean(s.downloadsPath),
     s.libraryPaths.length > 0,

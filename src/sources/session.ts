@@ -172,7 +172,7 @@ const isUsable = (c: StreamCandidate) => !!c.probe?.ok && !isSuspect(c) && (isLo
 /** The stream behind the proxy: two servers capturing the same CDN playlist are one stream. */
 const streamOf = (c: StreamCandidate) => (c.kind === "embed" ? c.pageUrl ?? c.url : unwrapProxyUrl(c.url).url);
 
-const ANIME_ONLY_DIRECT_IDS = new Set(["hianime", "megaplay", "anizone", "kickassanime", "anikoto", "animeheaven"]);
+const ANIME_ONLY_DIRECT_IDS = new Set(["hianime", "megaplay", "anizone", "kickassanime", "anikoto"]);
 /** TMDB-keyed movie/TV extractors that only carry the original audio, so never an anime dub. */
 const NO_ANIME_DUB_DIRECT_IDS = new Set([
   "vixsrc", "castle", "flixnest", "hexa-direct", "cinejoy", "meowtv", "zxcstreams", "vidrock", "vidlink-direct",
@@ -1483,7 +1483,7 @@ let epoch = 0;
 export const sessionKey = (req: PlaybackRequest, s: Settings = getSettings()) =>
   // The resolved request (cour episode, absolute number, mapped ids) is part of the identity: a
   // session started from the provisional request must not be reused once the real one is known.
-  `${reqKey(req)}|${JSON.stringify([req.courEpisode ?? null, req.absolute ?? null, req.media.malId ?? null, req.media.anilistId ?? null, req.media.tmdbId ?? null])}|${JSON.stringify([s.downloadsPath ?? "", s.libraryPaths, s.jellyfin.enabled && s.jellyfin.url, s.disabledSources, s.enabledExtras, s.preferredQuality])}|${epoch}`;
+  `${reqKey(req)}|${JSON.stringify([req.courEpisode ?? null, req.absolute ?? null, req.media.malId ?? null, req.media.anilistId ?? null, req.media.tmdbId ?? null])}|${JSON.stringify([s.downloadsPath ?? "", s.libraryPaths, s.jellyfin.enabled && s.jellyfin.url, s.disabledSources, s.preferredQuality])}|${epoch}`;
 
 /** The live session for a request, or a new one when there is none or it has gone stale. */
 export function acquireSession(req: PlaybackRequest): SourceSession {

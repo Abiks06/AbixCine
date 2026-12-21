@@ -21,12 +21,6 @@ import { unwrapProxyUrl } from "../native";
 import { animeDirectProvider } from "../anime-direct";
 import { kisskhProvider } from "../kisskh";
 import {
-  animeheavenProvider,
-  parseAnimeHeavenPage,
-  parseAnimeHeavenSearch,
-  parseAnimeHeavenVideoUrls,
-} from "./animeheaven";
-import {
   anikotoProvider,
   decryptAnikotoEnc,
   parseAnikotoEpisodes,
@@ -64,7 +58,6 @@ function makeSettings(overrides: Partial<Settings> = {}): Settings {
     animeAudio: "sub",
     audioByTitle: {},
     disabledSources: [],
-    enabledExtras: [],
     ...overrides,
   };
 }
@@ -519,69 +512,6 @@ describe("onetouchtvProvider", () => {
   });
 });
 
-describe("animeheavenProvider", () => {
-  it("parses search cards, .infotitlejp aliases, spaced episode attributes, and uncommented gate.php sources", async () => {
-    const cards = parseAnimeHeavenSearch(`
-      <div class='similarimg'><div class='p1'>
-        <a href='anime.php?62reo'><img class='coverimg' src='image.php?a308n' alt='Sorcery Fight'></a>
-        <div class='similarname c'><a href='anime.php?62reo' class='c'>Sorcery Fight</a></div>
-      </div></div>
-    `);
-    expect(cards).toEqual([{ href: "https://animeheaven.me/anime.php?62reo", title: "Sorcery Fight" }]);
-
-    const page = parseAnimeHeavenPage(`
-      <div class='infotitle c'>Sorcery Fight</div>
-      <div class='infotitlejp c'>Jujutsu Kaisen, jjk</div>
-      <a class='c' id ="gate123"><div class='watch1 bc c'>Episode</div><div class= ' watch2 bc ' >1</div></a>
-    `);
-    expect(page.titles).toContain("Jujutsu Kaisen");
-    expect(page.episodes).toEqual([{ num: 1, key: "gate123" }]);
-
-    const srcs = parseAnimeHeavenVideoUrls(`
-      <!-- <source src='https://stale.example/old.mp4' type='video/mp4'> -->
-      <source src='https://cu.animeheaven.me/video.mp4?gate123' type='video/mp4'>
-    `);
-    expect(srcs).toEqual(["https://cu.animeheaven.me/video.mp4?gate123"]);
-
-    let gateCookie = "";
-    mockHttpFetch.mockImplementation(async (url: string, headers: Record<string, string> = {}) => {
-      if (url.startsWith("https://animeheaven.me/search.php?s=")) {
-        return {
-          status: 200,
-          url,
-          body: `<div class='similarname c'><a href='anime.php?62reo' class='c'>Sorcery Fight</a></div>`,
-        };
-      }
-      if (url === "https://animeheaven.me/anime.php?62reo") {
-        return {
-          status: 200,
-          url,
-          body: `<div class='infotitlejp c'>Jujutsu Kaisen</div><a id ="k1"><div class=' watch2 '>1</div></a>`,
-        };
-      }
-      if (url === "https://animeheaven.me/gate.php") {
-        gateCookie = headers.Cookie ?? "";
-        return {
-          status: 200,
-          url,
-          body: `<!-- <source src='https://old.example/1.mp4'> --><source src='https://cu.animeheaven.me/ep1.mp4'>`,
-        };
-      }
-      return { status: 404, url, body: "" };
-    });
-
-    const out = await animeheavenProvider.find(
-      { media: makeMedia({ title: "Jujutsu Kaisen", originalTitle: "Jujutsu Kaisen" }), episode: 1, audio: "sub" },
-      makeSettings(),
-      new AbortController().signal,
-    );
-    expect(gateCookie).toBe("key=k1");
-    expect(out).toHaveLength(1);
-    expect(out[0].kind).toBe("file");
-    expect(unwrapProxyUrl(out[0].url).url).toBe("https://cu.animeheaven.me/ep1.mp4");
-  });
-});
-
 describe("animeDirectProvider & kisskhProvider updates", () => {
   it("allows anime movies and sends zokoanime.video Referer", async () => {
     const payload = JSON.stringify({ src: "https://cdn.zoko.example/jjk0/master.m3u8", subtitles: [] });
@@ -704,17 +634,17 @@ describe("animeDirectProvider & kisskhProvider updates", () => {
 });
 
 describe("extractors barrel index", () => {
-  it("exports all 15 extractors with unique IDs and functional isEnabled hooks", () => {
+  it("exports all 14 extractors with unique IDs and functional isEnabled hooks", () => {
     expect(MOVIE_TV_EXTRACTORS).toHaveLength(9);
-    expect(ANIME_EXTRACTORS).toHaveLength(5);
+    expect(ANIME_EXTRACTORS).toHaveLength(4);
     expect(ASIAN_DRAMA_EXTRACTORS).toHaveLength(1);
-    expect(DIRECT_EXTRACTORS).toHaveLength(15);
+    expect(DIRECT_EXTRACTORS).toHaveLength(14);
 
     const ids = DIRECT_EXTRACTORS.map((p) => p.id);
-    for (const id of ["castle", "animeheaven", "flixnest", "hexa-direct", "cinejoy", "meowtv", "megaplay"]) {
+    for (const id of ["castle", "flixnest", "hexa-direct", "cinejoy", "meowtv", "megaplay"]) {
       expect(ids).toContain(id);
     }
-    expect(new Set(ids).size).toBe(15);
+    expect(new Set(ids).size).toBe(14);
 
     const settings = makeSettings();
     for (const p of DIRECT_EXTRACTORS) {

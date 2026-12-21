@@ -136,7 +136,7 @@ export const hexaProvider: SourceProvider = {
   category: "external",
   priority: 23,
   timeoutMs: 15_000,
-  isEnabled: (s: Settings) => isDirectExtractorEnabled("hexa-direct", s, ["hexa"]),
+  isEnabled: (s: Settings) => isDirectExtractorEnabled("hexa-direct", s),
   async find(req: PlaybackRequest, _s: Settings, signal: AbortSignal): Promise<StreamCandidate[]> {
     if (signal.aborted) return [];
     const anime = isAnimeRequest(req);
