@@ -256,6 +256,35 @@ fn plays_as_it_is(probe: &serde_json::Value) -> bool {
     !crate::media_needs_audio_conversion(Path::new(container), probe)
 }
 
+/// Let Windows end `child` when this app ends, however that happens. An online conversion waits for
+/// more of its film, so left alone after a crash it would sit there for good.
+#[cfg(windows)]
+fn end_with_app(child: &std::process::Child) {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    // Never closed by us: Windows closes it with the app, and that is what ends the children.
+    static JOB: std::sync::OnceLock<Option<isize>> = std::sync::OnceLock::new();
+    let job = JOB.get_or_init(|| unsafe {
+        let job = CreateJobObjectW(None, None).ok()?;
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let size = std::mem::size_of_val(&limits) as u32;
+        SetInformationJobObject(job, JobObjectExtendedLimitInformation, std::ptr::from_ref(&limits).cast(), size).ok()?;
+        Some(job.0 as isize)
+    });
+    if let Some(job) = job {
+        // Failing here only loses the safety net.
+        let _ = unsafe { AssignProcessToJobObject(HANDLE(*job as *mut _), HANDLE(child.as_raw_handle())) };
+    }
+}
+
+#[cfg(not(windows))]
+fn end_with_app(_child: &std::process::Child) {}
+
 fn stop_up_to(token: u64) {
     STOPPED_UP_TO.fetch_max(token, Ordering::SeqCst);
     let mut slot = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
@@ -328,6 +357,7 @@ fn start(job: Job) -> Result<(String, f64), String> {
         let _ = std::fs::remove_dir_all(&dir);
         format!("Could not start converting the stream: {e}")
     })?;
+    end_with_app(&child);
 
     let s = Arc::new(Session {
         token: job.token,

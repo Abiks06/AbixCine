@@ -170,3 +170,42 @@ fn real_online_file_plays_from_the_middle_within_the_window() {
     assert_eq!(std::fs::read_dir(&cache_dir).unwrap().count(), 0);
     let _ = std::fs::remove_dir_all(&cache_dir);
 }
+
+/// Run by the test below in a process of its own, which is then killed.
+#[cfg(windows)]
+#[test]
+#[ignore = "helper: started by a_conversion_ends_when_the_app_is_killed"]
+fn helper_starts_a_child_and_waits() {
+    let Ok(out) = std::env::var("ABX_CHILD_PID_FILE") else { return };
+    let child = std::process::Command::new("ping").args(["-n", "60", "127.0.0.1"]).stdout(Stdio::null()).spawn().unwrap();
+    end_with_app(&child);
+    std::fs::write(out, child.id().to_string()).unwrap();
+    std::thread::sleep(Duration::from_secs(60));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_conversion_ends_when_the_app_is_killed() {
+    let file = std::env::temp_dir().join(format!("abx-child-{}.txt", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    let mut app = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "remote_media::tests::helper_starts_a_child_and_waits"])
+        .env("ABX_CHILD_PID_FILE", &file)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let wait = |ok: &dyn Fn() -> bool| (0..100).any(|_| ok() || { std::thread::sleep(Duration::from_millis(100)); false });
+    let pid = || std::fs::read_to_string(&file).ok().filter(|p| !p.is_empty());
+    let started = wait(&|| pid().is_some());
+    let pid = pid().unwrap_or_default();
+    let running = || {
+        let out = std::process::Command::new("tasklist").args(["/NH", "/FI", &format!("PID eq {pid}")]).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).to_lowercase().contains("ping")
+    };
+    let ran = started && running();
+    let _ = app.kill();
+    let _ = app.wait();
+    let _ = std::fs::remove_file(&file);
+    assert!(ran, "the child never started");
+    assert!(wait(&|| !running()), "the child outlived the app");
+}
