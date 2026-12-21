@@ -1805,7 +1805,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
         {!isEmbed && (
           <div className={`center-controls ${paused && !fatal && !comparing && !keysOpen && !(showUpNext && ended) ? "show" : ""}`} onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
             <button className="cc-btn" onClick={() => seek(-10)} aria-label="Back 10 seconds"><Icon name="replay10" size={24} /></button>
-            <button className="cc-btn main" onClick={toggle} aria-label="Play"><Icon name="play" size={28} /></button>
+            <button className="cc-btn play" onClick={toggle} aria-label="Play"><Icon name="play" size={28} /></button>
             <button className="cc-btn" onClick={() => seek(10)} aria-label="Forward 10 seconds"><Icon name="fwd10" size={24} /></button>
           </div>
         )}

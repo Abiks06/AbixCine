@@ -305,12 +305,12 @@
 .center-controls.show .cc-btn { opacity: 1; }
 .cc-btn:hover { background-color: rgb(32 32 42 / 0.72); box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.24), inset 0 0 0 1px rgb(255 255 255 / 0.2), 0 18px 40px -18px #000; }
 .cc-btn:active { transform: scale(0.94); }
-.cc-btn.main { width: 68px; height: 68px; border-radius: 999px; background: rgb(245 241 232 / 0.94); background-image: none; backdrop-filter: none; -webkit-backdrop-filter: none; color: #070709; border-color: transparent; box-shadow: 0 12px 36px rgb(0 0 0 / 0.55), 0 0 48px -12px var(--glow); }
-.cc-btn.main svg { transform: translateX(2px); }
-.cc-btn.main:hover { background: #fff; transform: scale(1.04); box-shadow: 0 14px 42px rgb(0 0 0 / 0.62), 0 0 60px -10px var(--glow); }
-.cc-btn.main:active { transform: scale(0.96); }
-.cc-btn.main { translate: var(--mag-x, 0px) var(--mag-y, 0px); transition: opacity var(--base) var(--ease), transform var(--fast) var(--ease), background-color var(--fast), translate var(--emph) var(--spring); }
-.cc-btn.main.mag { transition: opacity var(--base) var(--ease), transform var(--fast) var(--ease), background-color var(--fast), translate 90ms linear; }
+.cc-btn.play { width: 68px; height: 68px; border-radius: 999px; background: rgb(245 241 232 / 0.94); background-image: none; backdrop-filter: none; -webkit-backdrop-filter: none; color: #070709; border-color: transparent; box-shadow: 0 12px 36px rgb(0 0 0 / 0.55), 0 0 48px -12px var(--glow); }
+.cc-btn.play svg { transform: translateX(2px); }
+.cc-btn.play:hover { background: #fff; transform: scale(1.04); box-shadow: 0 14px 42px rgb(0 0 0 / 0.62), 0 0 60px -10px var(--glow); }
+.cc-btn.play:active { transform: scale(0.96); }
+.cc-btn.play { translate: var(--mag-x, 0px) var(--mag-y, 0px); transition: opacity var(--base) var(--ease), transform var(--fast) var(--ease), background-color var(--fast), translate var(--emph) var(--spring); }
+.cc-btn.play.mag { transition: opacity var(--base) var(--ease), transform var(--fast) var(--ease), background-color var(--fast), translate 90ms linear; }
 
 /* bottom control deck */
 .pbot { position: absolute; left: 16px; right: 16px; bottom: 16px; padding: 10px 18px 12px; display: flex; flex-direction: column; gap: 5px; border-radius: 20px;

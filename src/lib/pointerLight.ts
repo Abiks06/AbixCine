@@ -2,12 +2,12 @@ import { getSettings } from "./settings";
 
 /**
  * Magnetic micro-pull for primary Play CTAs (.btn.play on Hero / Title Monograph and
- * the paused player's .cc-btn.main) plus pointer-reactive specular catch-light (--gx/--gy)
+ * the paused player's .cc-btn.play) plus pointer-reactive specular catch-light (--gx/--gy)
  * on liquid-glass surfaces and frosted cards, and the tvOS-style card tilt: the hovered poster
  * leans up to TILT_DEG toward the pointer and its specular light follows (--rx/--ry/--mx/--my
  * on that one .art-wrap only, so no other element restyles).
  */
-const MAGNETS = ":is(.hero, .tp-top) .btn.play:not(:disabled), .cc-btn.main";
+const MAGNETS = ":is(.hero, .tp-top) .btn.play:not(:disabled), .cc-btn.play";
 const GLASS = ".topbar-search, .topbar-theme, .topbar-dl, .search-box, .btn.glass, .btn-glass, .top-hit";
 const MAGNET_PX = 4;
 const TILT = ".card:not(.skeleton)";
