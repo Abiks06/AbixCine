@@ -197,6 +197,8 @@ function pickBestCard(cards: AnikotoCard[], req: PlaybackRequest, wantDub: boole
   return bestScore >= 0.72 ? best : null;
 }
 
+const MIRRORS_AT_ONCE = 3;
+
 /**
  * Direct Anikoto anime extractor (`anikototv.bz` mirrors). The id-keyed MegaPlay route lives in its
  * own `megaplay` extractor, so it runs in parallel instead of waiting on (or duplicating) this one.
@@ -220,20 +222,31 @@ export const anikotoProvider: SourceProvider = {
       const query = (req.media.title || req.media.originalTitle || "").trim();
       if (!query || signal.aborted) return [];
 
-      for (const base of ANIKOTO_MIRRORS) {
+      // The mirrors carry the same catalog: ask the first few at once and take whichever answers,
+      // rather than sitting out a dead one's timeouts before trying the next.
+      for (const group of [ANIKOTO_MIRRORS.slice(0, MIRRORS_AT_ONCE), ANIKOTO_MIRRORS.slice(MIRRORS_AT_ONCE)]) {
         if (signal.aborted) return [];
-        // Wrap each mirror attempt so DNS/network failures never abort fallback mirrors.
+        const race = new AbortController();
+        const stop = () => race.abort();
+        signal.addEventListener("abort", stop, { once: true });
         try {
-          const found = await tryMirror(base);
+          const found = await Promise.any(
+            group.map(async (base) => {
+              const hit = await tryMirror(base, race.signal);
+              if (!hit) throw new Error("not here");
+              return hit;
+            }),
+          ).catch(() => null);
+          if (signal.aborted) return [];
           if (found) return [found];
-        } catch (err) {
-          if (isAbortError(err) || signal.aborted) return [];
-          continue;
+        } finally {
+          signal.removeEventListener("abort", stop);
+          stop();
         }
       }
       return [];
 
-      async function tryMirror(base: string): Promise<StreamCandidate | null> {
+      async function tryMirror(base: string, signal: AbortSignal): Promise<StreamCandidate | null> {
         const searchRes = await fetchWithAbort(
           `${base}/filter?keyword=${encodeURIComponent(query)}`,
           { Referer: `${base}/`, "User-Agent": DEFAULT_UA },
