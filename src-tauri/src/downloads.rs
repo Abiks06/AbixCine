@@ -5874,15 +5874,17 @@ fn normalize_media_audio_to_aac(
     match wait_ffmpeg_child(
         child,
         &tmp,
-        Duration::from_secs(240),
         cancel_flag,
         replaced_flag,
         Some(pause_flag),
     ) {
         Ok(()) => {
             let new_size = tmp.metadata().map(|m| m.len()).ok();
-            let _ = std::fs::remove_file(path);
-            std::fs::rename(&tmp, path).map_err(|e| JobStop::Failed(e.to_string()))?;
+            // `rename` replaces the original, so a failure here leaves it playable.
+            if std::fs::rename(&tmp, path).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+                return Ok(None);
+            }
             Ok(new_size)
         }
         Err(stop @ (JobStop::Cancelled | JobStop::Replaced | JobStop::Paused | JobStop::LowQuality { .. })) => {
@@ -6091,16 +6093,78 @@ async fn download_single_segment(
     Err(JobStop::Failed(last_err))
 }
 
+/// How long FFmpeg may do nothing at all before it counts as stuck. There is no limit on the
+/// whole step: moving the index of a 40 GB file to its front takes many minutes, during which
+/// FFmpeg reports no progress but keeps reading and writing.
+const FFMPEG_STALL: Duration = Duration::from_secs(120);
+/// Traffic below this doesn't count as work (the `-progress` lines are written while stuck too).
+const FFMPEG_STALL_MIN_BYTES: u64 = 1024 * 1024;
+
+/// Bytes the process has read and written so far.
+fn process_io_bytes(child: &std::process::Child) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::Threading::{GetProcessIoCounters, IO_COUNTERS};
+        let mut io = IO_COUNTERS::default();
+        unsafe { GetProcessIoCounters(HANDLE(child.as_raw_handle()), &mut io) }.ok()?;
+        Some(io.ReadTransferCount.saturating_add(io.WriteTransferCount))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = child;
+        None
+    }
+}
+
+struct StallWatch {
+    bytes: u64,
+    since: Instant,
+}
+
+impl StallWatch {
+    fn new() -> Self {
+        Self { bytes: 0, since: Instant::now() }
+    }
+
+    /// `bytes` is a running total of the work done. True once it has stood still for `FFMPEG_STALL`.
+    fn stalled_at(&mut self, bytes: u64, now: Instant) -> bool {
+        if bytes >= self.bytes.saturating_add(FFMPEG_STALL_MIN_BYTES) {
+            self.bytes = bytes;
+            self.since = now;
+        }
+        now.saturating_duration_since(self.since) > FFMPEG_STALL
+    }
+
+    fn stalled(&mut self, child: &std::process::Child, out_path: &Path) -> bool {
+        let bytes = process_io_bytes(child).unwrap_or_else(|| out_path.metadata().map(|m| m.len()).unwrap_or(0));
+        self.stalled_at(bytes, Instant::now())
+    }
+}
+
+/// The first picture stream of `input` is HEVC. Unreadable counts as no.
+fn source_is_hevc(ffmpeg: &Path, work_dir: Option<&Path>, input: &Path) -> bool {
+    let ffprobe = ffmpeg.with_file_name(if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" });
+    let mut cmd = crate::background_command(&ffprobe);
+    if let Some(dir) = work_dir {
+        cmd.current_dir(dir).args(["-allowed_extensions", "ALL", "-protocol_whitelist", "file,crypto"]);
+    }
+    cmd.args(["-v", "error", "-select_streams", "V:0", "-show_entries", "stream=codec_name", "-of", "csv=p=0"])
+        .arg(input);
+    crate::run_background_output(&mut cmd)
+        .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).lines().any(|l| l.trim().trim_end_matches(',') == "hevc"))
+}
+
 fn wait_ffmpeg_child(
     mut child: std::process::Child,
     out_path: &Path,
-    timeout: Duration,
     cancel_flag: &AtomicBool,
     replaced_flag: &AtomicBool,
     pause_flag: Option<&AtomicBool>,
 ) -> Result<(), JobStop> {
     let stderr_handle = spawn_bounded_stderr_drain(child.stderr.take());
-    let started = Instant::now();
+    let mut watch = StallWatch::new();
     let status = loop {
         if replaced_flag.load(Ordering::Relaxed) {
             let _ = child.kill();
@@ -6129,14 +6193,14 @@ fn wait_ffmpeg_child(
             let _ = std::fs::remove_file(out_path);
             return Err(JobStop::Paused);
         }
-        if started.elapsed() > timeout {
+        if watch.stalled(&child, out_path) {
             let _ = child.kill();
             let _ = child.wait();
             if let Some(h) = stderr_handle {
                 let _ = h.join();
             }
             let _ = std::fs::remove_file(out_path);
-            return Err(JobStop::Failed("FFmpeg operation timed out".into()));
+            return Err(JobStop::Failed("FFmpeg stopped responding".into()));
         }
         match child.try_wait() {
             Ok(Some(st)) => break st,
@@ -6185,6 +6249,10 @@ fn remux_local_hls(
     let _ = std::fs::remove_file(&tmp_mp4);
     let _ = std::fs::remove_file(&tmp_mkv);
 
+    // Apple's players and some TVs only accept HEVC in MP4 under this tag.
+    let tag_hvc1 = normalize_preferred_format(Some(preferred_format)) != "mkv"
+        && source_is_hevc(ffmpeg, Some(work_dir), Path::new("local.m3u8"));
+
     let run_pass = |use_bsf: bool, transcode_audio: bool, format: &str, out_path: &Path| -> Result<(), JobStop> {
         use std::process::Stdio;
 
@@ -6210,6 +6278,9 @@ fn remux_local_hls(
         if use_bsf && !transcode_audio {
             cmd.args(["-bsf:a", "aac_adtstoasc"]);
         }
+        if tag_hvc1 {
+            cmd.args(["-tag:v", "hvc1"]);
+        }
         if format == "mp4" {
             cmd.args(["-movflags", "+faststart", "-f", "mp4"]);
         } else {
@@ -6220,7 +6291,7 @@ fn remux_local_hls(
         let child = cmd
             .spawn()
             .map_err(|e| JobStop::Failed(format!("Failed to start FFmpeg remux: {e}")))?;
-        wait_ffmpeg_child(child, out_path, Duration::from_secs(180), cancel_flag, replaced_flag, None)
+        wait_ffmpeg_child(child, out_path, cancel_flag, replaced_flag, None)
     };
 
     let target = normalize_preferred_format(Some(preferred_format));
@@ -6265,6 +6336,7 @@ fn remux_direct_file(
     use std::process::Stdio;
     let tmp = dst_path.with_extension(format!("abxconv.{target_fmt}"));
     let _ = std::fs::remove_file(&tmp);
+    let tag_hvc1 = target_fmt == "mp4" && source_is_hevc(ffmpeg, None, src_path);
 
     let pass = |transcode_audio: bool| -> Result<(), JobStop> {
         let mut cmd = crate::background_command(ffmpeg);
@@ -6280,6 +6352,9 @@ fn remux_direct_file(
         } else {
             cmd.args(["-c", "copy"]);
         }
+        if tag_hvc1 {
+            cmd.args(["-tag:v", "hvc1"]);
+        }
         if target_fmt == "mp4" {
             cmd.args(["-movflags", "+faststart", "-f", "mp4"]);
         } else {
@@ -6289,7 +6364,7 @@ fn remux_direct_file(
         let child = cmd
             .spawn()
             .map_err(|e| JobStop::Failed(format!("Failed starting FFmpeg container conversion: {e}")))?;
-        wait_ffmpeg_child(child, &tmp, Duration::from_secs(240), cancel_flag, replaced_flag, Some(pause_flag))
+        wait_ffmpeg_child(child, &tmp, cancel_flag, replaced_flag, Some(pause_flag))
     };
 
     let ok = match pass(false) {
@@ -6388,10 +6463,9 @@ fn mux_subtitles_into_mkv(
     let child = cmd
         .spawn()
         .map_err(|e| JobStop::Failed(format!("Failed starting subtitle MKV mux: {e}")))?;
-    match wait_ffmpeg_child(child, &tmp_mkv, Duration::from_secs(120), cancel_flag, replaced_flag, None) {
+    match wait_ffmpeg_child(child, &tmp_mkv, cancel_flag, replaced_flag, None) {
         Ok(()) => {
             if tmp_mkv.metadata().map(|m| m.len() >= 1024).unwrap_or(false) {
-                let _ = std::fs::remove_file(mkv_path);
                 if std::fs::rename(&tmp_mkv, mkv_path).is_ok() {
                     return Ok(mkv_path.metadata().ok().map(|m| m.len()));
                 }
@@ -6523,7 +6597,7 @@ fn run_dash_ffmpeg(
             .map_err(|e| JobStop::Failed(format!("Failed starting DASH FFmpeg download: {e}")))?;
         let stderr_handle = spawn_bounded_stderr_drain(child.stderr.take());
         let stdout = child.stdout.take();
-        let started = Instant::now();
+        let mut watch = StallWatch::new();
         let (tx, rx) = std::sync::mpsc::channel::<(Option<u64>, Option<f64>)>();
         if let Some(out) = stdout {
             std::thread::spawn(move || {
@@ -6580,14 +6654,14 @@ fn run_dash_ffmpeg(
                 };
                 cb(b, pct);
             }
-            if started.elapsed() > Duration::from_secs(600) {
+            if watch.stalled(&child, out_p) {
                 let _ = child.kill();
                 let _ = child.wait();
                 if let Some(h) = stderr_handle {
                     let _ = h.join();
                 }
                 let _ = std::fs::remove_file(out_p);
-                return Err(JobStop::Failed("DASH download timed out".into()));
+                return Err(JobStop::Failed("DASH download stalled".into()));
             }
             match child.try_wait() {
                 Ok(Some(st)) => break st,
@@ -7922,6 +7996,48 @@ seg2.m4s
         assert!(ensure_path_inside_root(&outside, &root).is_err());
         assert_eq!(std::fs::read(&outside).unwrap(), b"keep");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_slow_finish_is_not_a_stuck_one() {
+        let mut watch = StallWatch::new();
+        let t0 = watch.since;
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        // An hour of steady disk work with nothing reported is fine.
+        for minute in 1..=60u64 {
+            assert!(!watch.stalled_at(minute * 500 * 1024 * 1024, at(minute * 60)));
+        }
+        // Progress lines alone (a few hundred bytes) don't count as work.
+        let done = 60 * 500 * 1024 * 1024;
+        assert!(!watch.stalled_at(done + 400, at(3600 + 119)));
+        assert!(watch.stalled_at(done + 900, at(3600 + 121)));
+    }
+
+    /// Needs the bundled tools: `ABX_FFMPEG=<ffmpeg.exe> cargo test -- --ignored`.
+    #[test]
+    #[ignore]
+    fn hevc_is_saved_to_mp4_with_the_tag_apple_players_need() {
+        let ffmpeg = PathBuf::from(std::env::var_os("ABX_FFMPEG").expect("ABX_FFMPEG"));
+        let dir = std::env::temp_dir().join(format!("abx-hvc1-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let off = AtomicBool::new(false);
+        for (codec, want) in [("libkvazaar", "hvc1"), ("libopenh264", "avc1")] {
+            let (src, dst) = (dir.join(format!("{codec}.mkv")), dir.join(format!("{codec}.mp4")));
+            assert!(crate::background_command(&ffmpeg)
+                .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x240:r=24:d=1", "-pix_fmt", "yuv420p", "-c:v", codec])
+                .arg(&src)
+                .status()
+                .unwrap()
+                .success());
+            assert_eq!(remux_direct_file(&ffmpeg, &src, &dst, "mp4", &off, &off, &off).ok(), Some(true));
+            let out = crate::background_command(&ffmpeg.with_file_name("ffprobe.exe"))
+                .args(["-v", "error", "-show_entries", "stream=codec_tag_string", "-of", "csv=p=0"])
+                .arg(&dst)
+                .output()
+                .unwrap();
+            assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), want);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
