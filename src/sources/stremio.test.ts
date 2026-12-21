@@ -311,6 +311,31 @@ describe("stremioProvider & resolveStremioStreams", () => {
     expect(out[0].label).toContain("RD");
   });
 
+  it("resolves more cached torrents when 4K is preferred, and no more than before otherwise", async () => {
+    const hashes = [1, 2, 3, 4, 5, 6].map((n) => String(n).repeat(40));
+    const added = async (preferredQuality: number) => {
+      let count = 0;
+      mockHttpFetch.mockImplementation(async (url) => {
+        const ok = (body: unknown) => ({ status: 200, url, body: JSON.stringify(body) });
+        if (url.includes("/stream/")) {
+          return ok({ streams: hashes.map((infoHash, i) => ({ name: i ? "T 2160p" : "T 1080p", title: `Film.${i ? 2160 : 1080}p.${i}.mkv`, infoHash, fileIdx: 0 })) });
+        }
+        if (url.includes("/instantAvailability/")) return ok(Object.fromEntries(hashes.map((h) => [h, { rd: [{ "1": { filename: "a.mkv", filesize: 1 } }] }])));
+        if (url.endsWith("/addMagnet")) return { ...ok({ id: `RD${++count}` }), status: 201 };
+        return ok({ id: "x", status: "error", links: [] });
+      });
+      const settings = { ...getSettings(), preferredQuality, downloadQuality: preferredQuality };
+      await resolveStremioStreams(makeReq({ key: "tmdb:movie:9", kind: "movie", title: "Film", imdbId: "tt0000009" }), {
+        addons: [makeAddon({ id: "one", name: "One", baseUrl: "https://one.example", manifestUrl: "https://one.example/manifest.json" })],
+        debrid: { provider: "realdebrid", apiKey: "rd-secret" },
+        settings,
+      } as Parameters<typeof resolveStremioStreams>[1]);
+      return count;
+    };
+    expect(await added(1080)).toBe(3);
+    expect(await added(2160)).toBe(5);
+  });
+
   it("emits magnet metadata cleanly when torrentMode is enabled without Debrid", async () => {
     const addon = makeAddon({ id: "torrentio", name: "Torrentio", baseUrl: "https://torrentio.example" });
     mockHttpFetch.mockResolvedValueOnce({

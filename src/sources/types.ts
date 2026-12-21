@@ -669,6 +669,8 @@ export interface StreamCandidate {
   /** Time this provider's lookup took in the current source race, used to rank time-to-play. */
   lookupMs?: number;
   score?: number;
+  /** The part of `score` lost because the picture may not play here. A download doesn't care. */
+  formatPenalty?: number;
   /** Short reasons the ranker liked it: "played last time", "fastest", "best quality". */
   why?: string[];
   /**

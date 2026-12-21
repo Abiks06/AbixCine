@@ -3,6 +3,14 @@ import { namesHevc } from "./hevcSupport";
 
 describe("4K HEVC", () => {
   afterEach(() => vi.unstubAllGlobals());
+  it("stops believing the browser once a picture stayed black", async () => {
+    const can = await load(/hvc1/, true);
+    const { noteHevcFailed } = await import("./hevcSupport");
+    noteHevcFailed(2160);
+    expect([can(2160), can(1080)]).toEqual([false, true]);
+    noteHevcFailed(1080);
+    expect(can(1080)).toBe(false);
+  });
   const load = async (types: RegExp, uhd: boolean | null) => {
     vi.resetModules();
     vi.stubGlobal("MediaSource", { isTypeSupported: (t: string) => types.test(t) });

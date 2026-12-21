@@ -29,6 +29,8 @@ const DEFAULT_TIMEOUT_MS = 8_000;
 const DEBRID_RESOLVE_CONCURRENCY = 4;
 /** Each resolution adds a torrent to the account: a pick plus two backups is plenty. */
 const DEBRID_MAX_CANDIDATES = 3;
+/** 4K releases fail more often (size, format), so someone who prefers 4K gets more of them to fall back on. */
+const DEBRID_MAX_CANDIDATES_UHD = 5;
 
 export interface StremioResourceSpec {
   name: string;
@@ -977,6 +979,7 @@ export async function resolveStremioStreams(
       const eligibleCached = pendingTorrents.filter(
         (item) => cacheMap[item.infoHash]?.cached || cacheMap[item.infoHash]?.unknown,
       );
+      const limit = Math.max(...desiredQualities) >= 2160 ? DEBRID_MAX_CANDIDATES_UHD : DEBRID_MAX_CANDIDATES;
       const pickedCached: typeof eligibleCached = [];
       const pickedHashes = new Set<string>();
       // First reserve best match for each desired quality tier (streaming & download) so 1080p/720p
@@ -991,12 +994,12 @@ export async function resolveStremioStreams(
         }
       }
       for (const it of [...eligibleCached].sort((a, b) => (b.quality ?? 0) - (a.quality ?? 0))) {
-        if (pickedCached.length >= Math.max(DEBRID_MAX_CANDIDATES, pickedCached.length)) break;
+        if (pickedCached.length >= limit) break;
         if (pickedHashes.has(it.infoHash)) continue;
         pickedCached.push(it);
         pickedHashes.add(it.infoHash);
       }
-      const cachedItems = pickedCached.slice(0, DEBRID_MAX_CANDIDATES);
+      const cachedItems = pickedCached.slice(0, limit);
 
       // A bad key or a rate limit applies to every remaining item: stop asking instead of
       // spending each one on the same refusal (and deepening the rate limit).

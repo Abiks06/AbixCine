@@ -32,7 +32,7 @@ import {
   resolvePlaybackRequest,
 } from "../lib/catalog";
 import { fmtDate } from "../lib/format";
-import { canDecodeHevc } from "../lib/hevcSupport";
+import { canDecodeHevc, warmCodecSupport } from "../lib/hevcSupport";
 import {
   cancelLocalPrewarm,
   localPrewarmRoute,
@@ -87,6 +87,7 @@ export function Watch() {
   useEffect(() => {
     void import("hls.js").catch(() => {});
     void initStreamGateway();
+    warmCodecSupport();
   }, []);
   const { season: rawSeason, episode: rawEpisode } = parseSeasonEpisodeParams(params);
   const rawAudio = params.get("a");

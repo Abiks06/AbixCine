@@ -1046,7 +1046,12 @@ fn h264_encode_args(ffmpeg: &Path, hdr: Option<&HdrInfo>) -> Vec<String> {
     let enc = h264_encoder(ffmpeg);
     let pix = if enc.starts_with("lib") { "yuv420p" } else { "nv12" };
     let filter = match hdr {
-        Some(info) => format!("{},format={pix}", hdr_to_sdr_filter(info, info.supports_opencl() && opencl_tonemap_works(ffmpeg))),
+        // The labels are set again at the end: with some encoders the source's HDR ones survived the
+        // conversion, and a player then dims a picture that is already ordinary.
+        Some(info) => format!(
+            "{},format={pix},setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709",
+            hdr_to_sdr_filter(info, info.supports_opencl() && opencl_tonemap_works(ffmpeg))
+        ),
         None => format!("format={pix}"),
     };
     let mut args: Vec<String> = vec!["-vf".into(), filter, "-c:v".into(), enc.into()];
@@ -1176,6 +1181,11 @@ mod hdr_tests {
         assert!(hd_cpu.contains("scale=trunc(iw/2)*2:trunc(ih/2)*2"));
         assert!(!info(1920, None, Some("bt2020c")).supports_opencl());
         assert!(info(1920, None, None).supports_opencl());
+
+        // The converted picture is labelled as what it is, after every other filter.
+        let args = h264_encode_args(Path::new("no-such-ffmpeg"), Some(&info(1920, None, Some("bt2020c"))));
+        assert!(args[1].ends_with("setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709"));
+        assert!(!h264_encode_args(Path::new("no-such-ffmpeg"), None)[1].contains("setparams"));
     }
 }
 

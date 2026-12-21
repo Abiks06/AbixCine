@@ -129,6 +129,14 @@ describe("source ranking", () => {
     expect(fast.score).toBeGreaterThan(slow.score!);
   });
 
+  it("keeps to 4K for someone who asks for it, even when it starts more slowly", () => {
+    const req = request("test:uhd");
+    const at = (quality: number, segTtfbMs: number) => ({ ok: true, latencyMs: 200, quality, segTtfbMs });
+    const points = (preferred: number, quality: number, seg: number) => score({ ...candidate("s"), probe: at(quality, seg) }, preferred, 20, req).score!;
+    expect(points(2160, 2160, 3500)).toBeGreaterThan(points(2160, 1080, 300));
+    expect(points(1080, 1080, 300)).toBeGreaterThan(points(1080, 2160, 300));
+  });
+
   describe("files this PC may not be able to show", () => {
     const req = request("test:not-web-ready");
     const at = (quality: number, latencyMs = 200) => ({ ok: true, latencyMs, quality });
@@ -154,10 +162,16 @@ describe("source ranking", () => {
     it("keeps an HEVC file for last when there is no decoder for it, whoever offers it", () => {
       hevc.can = false;
       const worst = score({ ...candidate("other"), probe: at(720, 12_000) }, 1080, 15, req);
-      for (const c of [flixnest({ hevc: true }), score({ ...candidate("stremio"), url: "magnet:?xt=urn:btih:abc", hevc: true, probe: at(1080) }, 1080, 22, req)]) {
+      expect(flixnest({ hevc: true }).score).toBeLessThan(worst.score!);
+      for (const c of [flixnest({ hevc: true, probe: at(2160) }), score({ ...candidate("stremio"), url: "magnet:?xt=urn:btih:abc", hevc: true, probe: at(1080) }, 1080, 22, req)]) {
         expect(c.score).toBeLessThan(worst.score!);
         expect(c.why).toContain("needs HEVC, which this PC can't play");
       }
+      // The desktop app converts a 1080p file while it plays, but can't keep up with 4K.
+      const file = (quality: number) => score({ ...candidate("stremio"), kind: "file", hevc: true, probe: at(quality) }, 1080, 22, req);
+      expect(file(1080).score).toBeGreaterThan(worst.score!);
+      expect(file(1080).why).toContain("converted while it plays");
+      expect(file(2160).score).toBeLessThan(worst.score!);
       hevc.can = true;
       expect(score({ ...candidate("stremio"), hevc: true, probe: at(1080) }, 1080, 22, req).score).toBeGreaterThan(worst.score!);
     });

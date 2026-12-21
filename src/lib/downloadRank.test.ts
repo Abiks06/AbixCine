@@ -96,6 +96,12 @@ describe("rankDownloadOptions", () => {
     expect(downloadScore(jellyfinOrig, 1080)).toBeGreaterThan(downloadScore(directFile, 1080));
   });
 
+  it("doesn't mark a file down because this PC can't play it", () => {
+    const file = { kind: "file" as const, url: "https://cdn.example/a.mkv", probe: { ok: true, latencyMs: 120, quality: 2160 } };
+    const plays = downloadScore(makeCand({ ...file, score: 60, formatPenalty: 0 }), 2160);
+    expect(downloadScore(makeCand({ ...file, score: -30, formatPenalty: 90 }), 2160)).toBe(plays);
+  });
+
   it("weighs resolution fit and deduplicates matching stream URLs", () => {
     const hd = makeCand({ providerId: "a", url: "https://cdn.example/same.mp4", kind: "file", probe: { ok: true, latencyMs: 400, quality: 1080 } });
     const sd = makeCand({ providerId: "b", url: "https://cdn.example/sd.mp4", kind: "file", probe: { ok: true, latencyMs: 100, quality: 480 } });

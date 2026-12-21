@@ -13,7 +13,7 @@ function canDecodeUhdHevc(): boolean {
       void navigator.mediaCapabilities
         ?.decodingInfo({ type: "media-source", video: { contentType: UHD_TYPE, width: 3840, height: 2160, bitrate: 40_000_000, framerate: 24 } })
         .then((info) => {
-          cachedUhd = info.supported;
+          if (!info.supported) cachedUhd = false;
         })
         .catch(() => {});
     }
@@ -41,6 +41,17 @@ export function canDecodeHevc(quality?: number): boolean {
     cached = false;
   }
   return cached;
+}
+
+/** Ask the browser before the first stream is chosen, so the answer is there when it is needed. */
+export function warmCodecSupport(): void {
+  canDecodeHevc(2160);
+}
+
+/** An HEVC picture of this height stayed black although it was said to be supported: believe that instead. */
+export function noteHevcFailed(quality?: number): void {
+  cachedUhd = false;
+  if (quality != null && quality <= 1440) cached = false;
 }
 
 /** Whether a release name says the video is HEVC ("Show.S01E02.1080p.x265-GRP.mkv"). */

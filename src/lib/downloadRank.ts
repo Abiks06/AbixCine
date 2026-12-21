@@ -182,7 +182,7 @@ export function downloadScore(
   pts += subCount * 1.5;
   if (c.audio === "dual") pts += 3;
   if (c.score != null && Number.isFinite(c.score)) {
-    pts += Math.max(-12, Math.min(12, c.score * 0.1));
+    pts += Math.max(-12, Math.min(12, (c.score + (c.formatPenalty ?? 0)) * 0.1));
   }
 
   return pts;

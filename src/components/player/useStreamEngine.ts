@@ -18,7 +18,7 @@ import { initStreamGateway, isUrlTokenExpired, localFileUrl, native, playbackUrl
 import type { SourceSession } from "../../sources/session";
 import { type UnifiedSubTrack } from "../SubtitleSheet";
 import { candKey, type TrackCueCache } from "./shared";
-import { canDecodeHevc, isHevcCodec } from "../../lib/hevcSupport";
+import { canDecodeHevc, isHevcCodec, noteHevcFailed } from "../../lib/hevcSupport";
 import { afterRefusedStart, bufferedTotal, createPictureWatch, createStartGuard, isStuck, playbackLogLine, START_CAP_MS } from "../../lib/playbackWatch";
 import { logPlayback } from "../../lib/startup";
 import {
@@ -241,6 +241,8 @@ export function useStreamEngine(ctx: StreamEngineContext) {
     const last = remoteRef.current.key === key ? remoteRef.current : { key, level: 0 as ConvertLevel, probe: null };
     const next = convertFurther(last.level, last.probe?.videoCodec);
     if (next == null) return false;
+    // Repacked properly and still no picture: it is the decoder, so the next HEVC file isn't tried that way.
+    if (last.level === 1 && next === 2) noteHevcFailed(c.probe?.quality ?? c.quality);
     remoteRef.current = { ...last, level: next };
     reattach();
     return true;
@@ -741,6 +743,8 @@ export function useStreamEngine(ctx: StreamEngineContext) {
         startFragPrefetch: true,
         capLevelToPlayerSize: false,
         ...(opts?.startPosition != null ? { startPosition: opts.startPosition } : {}),
+        // Its first guess at the connection is far below what 4K needs, and it would step down at once.
+        ...(getSettings().preferredQuality >= 2160 ? { abrEwmaDefaultEstimate: 20_000_000, abrEwmaDefaultEstimateMax: 50_000_000 } : {}),
         maxBufferLength: 60,
         maxMaxBufferLength: 120,
         backBufferLength: 30,
@@ -951,7 +955,12 @@ export function useStreamEngine(ctx: StreamEngineContext) {
           bufferBehind: 30,
         },
         // A soft limit: a stream with nothing this big still plays.
-        abr: { enabled: true, restrictions: { minPixels: HD_MIN_PIXELS } },
+        abr: {
+          enabled: true,
+          restrictions: { minPixels: HD_MIN_PIXELS },
+          // The browser's own estimate stops at 10 Mbit/s, below any 4K stream.
+          ...(getSettings().preferredQuality >= 2160 ? { useNetworkInformation: false, defaultBandwidthEstimate: 25_000_000 } : {}),
+        },
         // Shaka parses the DASH text tracks; our renderer draws them (styling, dual subs, timing).
         textDisplayFactory: () => collector as unknown as shaka.extern.TextDisplayer,
       });
