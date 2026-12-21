@@ -44,7 +44,7 @@ function PersonModalBody({ person, onClose }: { person: PersonTarget; onClose: (
   const modalRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const filterInd = useSlidingIndicator();
-  const [filter, setFilter] = useState<CreditFilter>("all");
+  const [filter, setFilter] = useState<CreditFilter | null>(null);
   const [bioFull, setBioFull] = useState(false);
 
   useModalFocusTrap(true, modalRef);
@@ -83,7 +83,9 @@ function PersonModalBody({ person, onClose }: { person: PersonTarget; onClose: (
     return c;
   }, [credits, directed]);
 
-  const activeFilter: CreditFilter = filter !== "all" && counts[filter] === 0 ? "all" : filter;
+  // A director opens on what they directed; until the viewer picks a filter themselves.
+  const wanted = filter ?? (d?.knownFor === "Directing" ? "directed" : "all");
+  const activeFilter: CreditFilter = counts[wanted] === 0 ? "all" : wanted;
   const shown = useMemo(
     () => (activeFilter === "all" ? credits : activeFilter === "directed" ? directed : credits.filter((c) => c.kind === activeFilter)),
     [credits, directed, activeFilter],

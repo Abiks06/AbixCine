@@ -35,6 +35,12 @@ test("streaming service lists and shelves get through whole", async () => {
   for (const [k, v] of Object.entries(shelf)) assert.equal(params[k], v);
 });
 
+test("a shelf of one person's work gets through whole", async () => {
+  const shelf = { with_people: "525", with_crew: "525", sort_by: "popularity.desc" };
+  const { params } = await ask("discover/movie", shelf);
+  for (const [k, v] of Object.entries(shelf)) assert.equal(params[k], v);
+});
+
 test("anything else stays out", async () => {
   for (const path of ["watch/providers/regions", "account/1", "movie/1/reviews"]) assert.equal((await ask(path)).status, 400);
   assert.equal("cachebuster" in (await ask("movie/550", { cachebuster: "1" })).params, false);

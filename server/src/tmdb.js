@@ -11,6 +11,8 @@ const PARAMS = new Set([
   "vote_average.gte", "with_runtime.gte", "with_runtime.lte", "with_status", "with_type", "timezone",
   // Streaming service shelves, and the vote ceiling behind "Hidden gems".
   "with_watch_providers", "watch_region", "with_watch_monetization_types", "vote_count.lte",
+  // Everything by one person: discover takes their TMDB id.
+  "with_people", "with_crew",
 ]);
 /** Identical requests arriving together share one upstream call instead of each paying for it. */
 const inflight = new Map();
