@@ -39,19 +39,11 @@ fn default_one_u32() -> u32 {
 }
 
 static MANAGER: OnceLock<Arc<DownloadManager>> = OnceLock::new();
-/// Set once the app starts closing: jobs it pauses read as paused by the exit, not by the viewer,
-/// so Smart Offline can tell its own interrupted downloads from ones the viewer paused.
-static EXITING: AtomicBool = AtomicBool::new(false);
+/// Stage of a job that stopped only because the app closed (or crashed): it goes on by itself at the
+/// next start. A job the viewer paused never gets it, and stays paused.
 pub(crate) const RESTART_PAUSE_STAGE: &str = "Paused (app restarted)";
-
-/// The stage a job that stops on a pause signal gets.
-fn pause_stage() -> String {
-    if EXITING.load(Ordering::Acquire) {
-        RESTART_PAUSE_STAGE.into()
-    } else {
-        "Paused".into()
-    }
-}
+/// One write to the queue or index at a time: they share a temporary file and a backup.
+static STORE_WRITE: Mutex<()> = Mutex::new(());
 static DL_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 
 fn now_ms() -> u64 {
@@ -439,6 +431,9 @@ pub struct DownloadSnapshot {
     pub root: Option<String>,
     pub jobs: Vec<DownloadJobView>,
     pub items: Vec<DownloadedEntry>,
+    /// Something the viewer should know about how the list loaded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -458,13 +453,13 @@ pub struct OrganizeVaultResult {
     pub total_items: usize,
 }
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize, Default, Debug)]
 #[serde(rename_all = "camelCase")]
 struct QueueStore {
     jobs: Vec<DownloadJob>,
 }
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize, Default, Debug)]
 #[serde(rename_all = "camelCase")]
 struct IndexStore {
     items: Vec<DownloadedEntry>,
@@ -2038,33 +2033,188 @@ fn index_path(root: &Path) -> PathBuf {
     meta_dir(root).join("index.json")
 }
 
-fn write_json_atomic<T: Serialize>(path: &Path, val: &T) -> Result<(), String> {
+/// Writes `val` beside `path` and flushes it to disk, so the rename that follows can never leave a
+/// file whose contents were still in memory when the power went.
+fn write_json_beside<T: Serialize>(path: &Path, val: &T) -> Result<PathBuf, String> {
+    use std::io::Write;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let bytes = serde_json::to_vec(val).map_err(|e| e.to_string())?;
     let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
-    std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
+    let written = std::fs::File::create(&tmp).and_then(|mut f| {
+        f.write_all(&bytes)?;
+        f.sync_all()
+    });
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
+    Ok(tmp)
+}
+
+fn write_json_atomic<T: Serialize>(path: &Path, val: &T) -> Result<(), String> {
+    let tmp = write_json_beside(path, val)?;
     std::fs::rename(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         e.to_string()
     })
 }
 
-fn load_queue(root: &Path) -> QueueStore {
-    let p = queue_path(root);
-    let Ok(bytes) = std::fs::read(&p) else {
-        return QueueStore::default();
-    };
-    serde_json::from_slice(&bytes).unwrap_or_default()
+/// `index.json` -> `index.bak.json`
+fn store_backup_path(path: &Path) -> PathBuf {
+    path.with_extension("bak.json")
 }
 
-fn load_index(root: &Path) -> IndexStore {
-    let p = index_path(root);
-    let Ok(bytes) = std::fs::read(&p) else {
-        return IndexStore::default();
+/// Saves the queue or the index, keeping the version it replaces as the backup.
+fn save_store<T: Serialize>(path: &Path, val: &T) -> Result<(), String> {
+    let _one_at_a_time = STORE_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = write_json_beside(path, val)?;
+    let backup = store_backup_path(path);
+    // If the app stops between the two renames, loading finds the backup.
+    let rotated = std::fs::rename(path, &backup).is_ok();
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        if rotated {
+            let _ = std::fs::rename(&backup, path);
+        }
+        e.to_string()
+    })
+}
+
+#[derive(Debug)]
+enum StoreRead<T> {
+    Ok(T),
+    Missing,
+    /// Read fine, but it isn't what we wrote.
+    Damaged(String),
+    /// There, but Windows won't let us read it (in use, no access, disk error). It may be fine.
+    Unreadable(String),
+}
+
+fn read_store<T: serde::de::DeserializeOwned>(path: &Path) -> StoreRead<T> {
+    let mut last = String::new();
+    // A virus scanner or sync client can hold a file for a moment.
+    for attempt in 0..4 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                return match serde_json::from_slice(&bytes) {
+                    Ok(v) => StoreRead::Ok(v),
+                    Err(e) => StoreRead::Damaged(e.to_string()),
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return StoreRead::Missing,
+            Err(e) => last = e.to_string(),
+        }
+    }
+    StoreRead::Unreadable(last)
+}
+
+/// Moves a file we can't use out of the way, to `index.damaged-<time>.json`, so nothing overwrites it.
+fn set_store_aside(path: &Path) -> Result<(), String> {
+    let mut aside = path.with_extension(format!("damaged-{}.json", now_ms()));
+    let mut n = 1;
+    while aside.exists() {
+        aside = path.with_extension(format!("damaged-{}-{n}.json", now_ms()));
+        n += 1;
+    }
+    std::fs::rename(path, &aside).map_err(|e| e.to_string())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StoreOrigin {
+    /// The file itself, or a first run with nothing saved yet.
+    Current,
+    Backup,
+    /// Damaged with no usable backup: starting empty, with the damaged file kept.
+    Lost,
+}
+
+/// Loads the queue or the index. An `Err` means there is a file we couldn't read or move aside:
+/// nothing was changed, and the caller must not save over it.
+fn load_store<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Result<(T, StoreOrigin), String> {
+    let busy = |p: &Path, why: &str| {
+        format!("The download list can't be read right now ({}: {why}). Nothing was changed.", p.display())
     };
-    serde_json::from_slice(&bytes).unwrap_or_default()
+    let backup_path = store_backup_path(path);
+    let main = match read_store::<T>(path) {
+        StoreRead::Ok(v) => return Ok((v, StoreOrigin::Current)),
+        other => other,
+    };
+    let backup = read_store::<T>(&backup_path);
+    match &main {
+        StoreRead::Damaged(why) => crate::diagnostics::log(format!("damaged download list {}: {why}", path.display())),
+        StoreRead::Unreadable(why) => {
+            crate::diagnostics::log(format!("unreadable download list {}: {why}", path.display()))
+        }
+        _ => {}
+    }
+    match (main, backup) {
+        (StoreRead::Missing, StoreRead::Missing) => Ok((T::default(), StoreOrigin::Current)),
+        (StoreRead::Missing, StoreRead::Ok(v)) => Ok((v, StoreOrigin::Backup)),
+        (_, StoreRead::Ok(v)) => {
+            set_store_aside(path).map_err(|e| busy(path, &e))?;
+            Ok((v, StoreOrigin::Backup))
+        }
+        // It may be fine once whatever holds it lets go, and there is nothing else to go on.
+        (StoreRead::Unreadable(why), _) => Err(busy(path, &why)),
+        (_, StoreRead::Unreadable(why)) => Err(busy(&backup_path, &why)),
+        (main, backup) => {
+            for (read, p) in [(&main, path), (&backup, backup_path.as_path())] {
+                if matches!(read, StoreRead::Damaged(_)) {
+                    set_store_aside(p).map_err(|e| busy(p, &e))?;
+                }
+            }
+            Ok((T::default(), StoreOrigin::Lost))
+        }
+    }
+}
+
+fn load_queue(root: &Path) -> Result<(QueueStore, StoreOrigin), String> {
+    load_store(&queue_path(root))
+}
+
+fn load_index(root: &Path) -> Result<(IndexStore, StoreOrigin), String> {
+    load_store(&index_path(root))
+}
+
+/// What to tell the viewer when a list didn't load normally.
+fn store_notice(queue: StoreOrigin, index: StoreOrigin) -> Option<String> {
+    let text = match (index, queue) {
+        (StoreOrigin::Lost, _) => {
+            "The list of your downloads was damaged and couldn't be restored. The videos are still in the folder: use “Tidy folders” in Downloads to add them back."
+        }
+        (StoreOrigin::Backup, _) => {
+            "The list of your downloads was damaged, so its last good copy was restored. If a recent video is missing, use “Tidy folders” in Downloads to add it back."
+        }
+        (_, StoreOrigin::Lost) => {
+            "The list of unfinished downloads was damaged and couldn't be restored. Start those downloads again."
+        }
+        _ => return None,
+    };
+    Some(text.into())
+}
+
+/// Jobs that were running or waiting when the app stopped.
+fn mark_interrupted(jobs: &mut [DownloadJob]) {
+    for j in jobs {
+        if matches!(
+            j.status,
+            DownloadStatus::Queued | DownloadStatus::Downloading | DownloadStatus::Remuxing
+        ) {
+            j.status = DownloadStatus::Paused;
+            j.stage = Some(RESTART_PAUSE_STAGE.into());
+            j.speed_bps = 0;
+            j.eta_sec = None;
+        }
+    }
+}
+
+fn interrupted_by_app(j: &DownloadJob) -> bool {
+    j.status == DownloadStatus::Paused && j.stage.as_deref().is_some_and(|s| s.starts_with(RESTART_PAUSE_STAGE))
 }
 
 fn upsert_index_entry(items: &mut Vec<DownloadedEntry>, entry: DownloadedEntry) {
@@ -2302,6 +2452,8 @@ struct JobSignals {
     cancel: Arc<AtomicBool>,
     replaced: Arc<AtomicBool>,
     resume_requested: Arc<AtomicBool>,
+    /// The pause came from the app closing, not from the viewer.
+    app_closing: Arc<AtomicBool>,
     notify: Arc<Notify>,
 }
 
@@ -2312,7 +2464,29 @@ impl JobSignals {
         self.notify.notify_waiters();
     }
 
+    /// Pause because the app is closing. A pause the viewer asked for first stays theirs.
+    fn signal_app_closing(&self) {
+        if !self.pause.load(Ordering::Relaxed) {
+            self.app_closing.store(true, Ordering::Relaxed);
+        }
+        self.signal_pause();
+    }
+
+    fn paused_by_viewer(&self) -> bool {
+        self.pause.load(Ordering::Relaxed) && !self.app_closing.load(Ordering::Relaxed)
+    }
+
+    /// The stage a job that stops on a pause signal gets.
+    fn paused_stage(&self, viewer_stage: &str) -> String {
+        if self.app_closing.load(Ordering::Relaxed) {
+            RESTART_PAUSE_STAGE.into()
+        } else {
+            viewer_stage.into()
+        }
+    }
+
     fn signal_resume_pending(&self) {
+        self.app_closing.store(false, Ordering::Relaxed);
         self.pause.store(false, Ordering::Relaxed);
         self.resume_requested.store(true, Ordering::Relaxed);
     }
@@ -2393,19 +2567,44 @@ impl ManagerState {
         canonical_key: Option<&str>,
         season: Option<u32>,
     ) -> (Vec<DownloadJobView>, bool) {
+        let ids: Vec<String> = self
+            .jobs
+            .iter()
+            .filter(|j| {
+                matches!(j.status, DownloadStatus::Paused | DownloadStatus::Failed)
+                    && job_matches_scope(j, canonical_key, season)
+            })
+            .map(|j| j.id.clone())
+            .collect();
+        self.requeue_locked(ids)
+    }
+
+    /// Start again the jobs that stopped only because the app did, oldest first (`only`: just these).
+    /// The check and the change happen under one lock, so asking twice starts nothing twice.
+    fn resume_interrupted_locked(&mut self, only: Option<&[String]>) -> (Vec<DownloadJobView>, bool) {
+        let ids: Vec<String> = self
+            .jobs
+            .iter()
+            .rev()
+            .filter(|j| interrupted_by_app(j) && only.is_none_or(|ids| ids.contains(&j.id)))
+            .map(|j| j.id.clone())
+            .collect();
+        if ids.is_empty() {
+            return (Vec::new(), false);
+        }
+        self.requeue_locked(ids)
+    }
+
+    fn requeue_locked(&mut self, to_queue: Vec<String>) -> (Vec<DownloadJobView>, bool) {
         let ts = now_ms();
         let mut views = Vec::new();
-        let mut to_queue = Vec::new();
-        for j in &mut self.jobs {
-            if matches!(j.status, DownloadStatus::Paused | DownloadStatus::Failed)
-                && job_matches_scope(j, canonical_key, season)
-            {
+        for id in &to_queue {
+            if let Some(j) = self.jobs.iter_mut().find(|j| &j.id == id) {
                 j.status = DownloadStatus::Queued;
                 j.stage = Some("Queued".into());
                 j.error = None;
                 j.updated_at = ts;
                 views.push(DownloadJobView::from(&*j));
-                to_queue.push(j.id.clone());
             }
         }
         let mut queued_any = false;
@@ -2419,6 +2618,27 @@ impl ManagerState {
         }
         DownloadManager::persist_locked(self);
         (views, queued_any)
+    }
+
+    /// The app is closing: stop everything, and mark what was still under way so it goes on next time.
+    /// A job the viewer just paused, whose worker hasn't stopped yet, stays paused by the viewer.
+    fn pause_for_exit_locked(&mut self) {
+        let viewer_paused: HashSet<String> =
+            self.active.iter().filter(|(_, sig)| sig.paused_by_viewer()).map(|(id, _)| id.clone()).collect();
+        for sig in self.active.values() {
+            sig.signal_app_closing();
+        }
+        self.queue.clear();
+        for j in self.jobs.iter_mut().filter(|j| viewer_paused.contains(&j.id)) {
+            if matches!(j.status, DownloadStatus::Downloading | DownloadStatus::Remuxing) {
+                j.status = DownloadStatus::Paused;
+                j.stage = Some("Paused".into());
+                j.speed_bps = 0;
+                j.eta_sec = None;
+            }
+        }
+        mark_interrupted(&mut self.jobs);
+        DownloadManager::persist_locked(self);
     }
 
     fn cancel_all_locked(
@@ -2541,6 +2761,7 @@ impl DownloadManager {
             root: g.root.as_ref().map(|p| p.to_string_lossy().into_owned()),
             jobs: g.jobs.iter().map(DownloadJobView::from).collect(),
             items: g.items.clone(),
+            notice: None,
         }
     }
 
@@ -2636,14 +2857,15 @@ impl DownloadManager {
                 root: g.root.as_ref().map(|p| p.to_string_lossy().into_owned()),
                 jobs: g.jobs.iter().map(DownloadJobView::from).collect(),
                 items: g.items.clone(),
+                notice: None,
             };
             (removed, remaining, discovered_subs, persist_payload, snap)
         };
 
         if let Some((r, jobs, items, write_queue)) = persist_payload {
-            let _ = write_json_atomic(&index_path(&r), &IndexStore { items });
+            let _ = save_store(&index_path(&r), &IndexStore { items });
             if write_queue {
-                let _ = write_json_atomic(&queue_path(&r), &QueueStore { jobs });
+                let _ = save_store(&queue_path(&r), &QueueStore { jobs });
             }
         }
         for entry in &removed {
@@ -2664,8 +2886,8 @@ impl DownloadManager {
 
     fn persist_locked(g: &ManagerState) {
         let Some(root) = g.root.as_ref() else { return };
-        let _ = write_json_atomic(&queue_path(root), &QueueStore { jobs: g.jobs.clone() });
-        let _ = write_json_atomic(&index_path(root), &IndexStore { items: g.items.clone() });
+        let _ = save_store(&queue_path(root), &QueueStore { jobs: g.jobs.clone() });
+        let _ = save_store(&index_path(root), &IndexStore { items: g.items.clone() });
     }
 
     fn emit_job(&self, job: &DownloadJobView) {
@@ -2678,26 +2900,26 @@ impl DownloadManager {
     fn init_root(&self, app: &tauri::AppHandle, dir: &Path) -> Result<DownloadSnapshot, String> {
         self.set_app(app);
         let canonical = crate::register_downloads_root(app, dir)?;
+        // Already open (the page reloaded, or the same folder was picked again): what's in memory is
+        // newer than the files, and its downloads keep running.
+        let already_open = {
+            let g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            g.root.as_ref() == Some(&canonical)
+        };
+        if already_open {
+            return Ok(self.reconcile_snapshot());
+        }
         let _ = std::fs::create_dir_all(meta_dir(&canonical));
         let art = art_dir(&canonical);
         let _ = std::fs::create_dir_all(&art);
         let scope = app.asset_protocol_scope();
         let _ = scope.allow_directory(&art, true);
 
-        let mut q = load_queue(&canonical);
-        for j in &mut q.jobs {
-            if matches!(
-                j.status,
-                DownloadStatus::Queued | DownloadStatus::Downloading | DownloadStatus::Remuxing
-            ) {
-                j.status = DownloadStatus::Paused;
-                j.stage = Some(RESTART_PAUSE_STAGE.into());
-                j.speed_bps = 0;
-                j.eta_sec = None;
-            }
-        }
+        // Saving starts once `root` is set below, so a list that can't be read is never written over.
+        let (mut q, queue_origin) = load_queue(&canonical)?;
+        mark_interrupted(&mut q.jobs);
 
-        let mut idx = load_index(&canonical);
+        let (mut idx, index_origin) = load_index(&canonical)?;
         idx.items.retain(|it| Path::new(&it.file_path).is_file());
         let mut idx_changed = normalize_local_vault_entries(&canonical, &mut idx.items) > 0;
         let mut dir_cache: HashMap<PathBuf, CachedDirListing> = HashMap::new();
@@ -2748,6 +2970,7 @@ impl DownloadManager {
             root: g.root.as_ref().map(|p| p.to_string_lossy().into_owned()),
             jobs: g.jobs.iter().map(DownloadJobView::from).collect(),
             items: g.items.clone(),
+            notice: store_notice(queue_origin, index_origin),
         };
         drop(g);
 
@@ -2815,7 +3038,7 @@ impl DownloadManager {
                 };
                 if let Some((root, items)) = index_write {
                     let _ = tauri::async_runtime::spawn_blocking(move || {
-                        let _ = write_json_atomic(&index_path(&root), &IndexStore { items });
+                        let _ = save_store(&index_path(&root), &IndexStore { items });
                     })
                     .await;
                 }
@@ -3253,6 +3476,21 @@ impl DownloadManager {
         self.snapshot()
     }
 
+    fn resume_interrupted(self: &Arc<Self>, app: &tauri::AppHandle, only: Option<&[String]>) -> DownloadSnapshot {
+        self.set_app(app);
+        let (updated_views, should_pump) = {
+            let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            g.resume_interrupted_locked(only)
+        };
+        for v in &updated_views {
+            self.emit_job(v);
+        }
+        if should_pump {
+            self.pump();
+        }
+        self.snapshot()
+    }
+
     fn resolve_quality(
         self: &Arc<Self>,
         app: &tauri::AppHandle,
@@ -3427,6 +3665,10 @@ impl DownloadManager {
             });
         }
 
+        // Before anything is paused or moved: a list there that can't be read stops the move.
+        let (mut existing_q, queue_origin) = load_queue(&new_canon)?;
+        let (existing_idx, index_origin) = load_index(&new_canon)?;
+
         {
             let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
             for sig in g.active.values() {
@@ -3501,9 +3743,6 @@ impl DownloadManager {
             }
         }
 
-        let existing_q = load_queue(&new_canon);
-        let existing_idx = load_index(&new_canon);
-
         let mut merged_items = existing_idx.items;
         for it in old_items.into_iter().rev() {
             if Path::new(&it.file_path).is_file() {
@@ -3533,17 +3772,9 @@ impl DownloadManager {
         }
 
         let mut seen_jobs: HashSet<String> = old_jobs.iter().map(|j| j.id.clone()).collect();
-        for mut j in existing_q.jobs {
+        mark_interrupted(&mut existing_q.jobs);
+        for j in existing_q.jobs {
             if seen_jobs.insert(j.id.clone()) {
-                if matches!(
-                    j.status,
-                    DownloadStatus::Queued | DownloadStatus::Downloading | DownloadStatus::Remuxing
-                ) {
-                    j.status = DownloadStatus::Paused;
-                    j.stage = Some(RESTART_PAUSE_STAGE.into());
-                    j.speed_bps = 0;
-                    j.eta_sec = None;
-                }
                 old_jobs.push(j);
             }
         }
@@ -3560,11 +3791,14 @@ impl DownloadManager {
                 root: Some(new_canon_str),
                 jobs: g.jobs.iter().map(DownloadJobView::from).collect(),
                 items: g.items.clone(),
+                notice: store_notice(queue_origin, index_origin),
             }
         };
 
-        let _ = std::fs::remove_file(index_path(&old_root));
-        let _ = std::fs::remove_file(queue_path(&old_root));
+        for store in [index_path(&old_root), queue_path(&old_root)] {
+            let _ = std::fs::remove_file(store_backup_path(&store));
+            let _ = std::fs::remove_file(store);
+        }
         let _ = std::fs::remove_dir(meta_dir(&old_root));
 
         Ok(MigrateDownloadsResult {
@@ -3600,6 +3834,7 @@ impl DownloadManager {
                 };
                 let sig = JobSignals::default();
                 g.active.insert(next_id.clone(), sig.clone());
+                crate::keep_awake::set_downloads_running(true);
                 (next_id, job, sig)
             };
 
@@ -3609,6 +3844,7 @@ impl DownloadManager {
                 {
                     let mut g = mgr.state.lock().unwrap_or_else(|e| e.into_inner());
                     g.active.remove(&id);
+                    crate::keep_awake::set_downloads_running(!g.active.is_empty());
                     if sig.resume_requested.swap(false, Ordering::Relaxed) {
                         if let Some(j) = g.jobs.iter().find(|j| j.id == id) {
                             if j.status == DownloadStatus::Queued && !g.queue.iter().any(|q| q == &id) {
@@ -3659,7 +3895,7 @@ impl DownloadManager {
         };
         if let Some((root, jobs)) = queue_write {
             // Persist only queue.json (items never change during job updates) outside the global mutex.
-            let _ = write_json_atomic(&queue_path(&root), &QueueStore { jobs });
+            let _ = save_store(&queue_path(&root), &QueueStore { jobs });
         }
         if emit {
             if let Some(v) = view {
@@ -3836,7 +4072,7 @@ impl DownloadManager {
                                 if !sig.resume_requested.load(Ordering::Relaxed) {
                                     self.update_job(&job.id, true, |j| {
                                         j.status = DownloadStatus::Paused;
-                                        j.stage = Some("Paused (awaiting finish)".into());
+                                        j.stage = Some(sig.paused_stage("Paused (awaiting finish)"));
                                         j.speed_bps = 0;
                                         j.eta_sec = None;
                                     });
@@ -3939,7 +4175,7 @@ impl DownloadManager {
                             if !sig.resume_requested.load(Ordering::Relaxed) {
                                 self.update_job(&job.id, true, |j| {
                                     j.status = DownloadStatus::Paused;
-                                    j.stage = Some("Paused (awaiting subtitle mux)".into());
+                                    j.stage = Some(sig.paused_stage("Paused (awaiting subtitle mux)"));
                                     j.speed_bps = 0;
                                     j.eta_sec = None;
                                 });
@@ -3996,7 +4232,7 @@ impl DownloadManager {
                                 if !sig.resume_requested.load(Ordering::Relaxed) => {
                                     self.update_job(&job.id, true, |j| {
                                         j.status = DownloadStatus::Paused;
-                                        j.stage = Some(pause_stage());
+                                        j.stage = Some(sig.paused_stage("Paused"));
                                         j.speed_bps = 0;
                                         j.eta_sec = None;
                                     });
@@ -4083,7 +4319,7 @@ impl DownloadManager {
                     if !sig.resume_requested.load(Ordering::Relaxed) {
                         self.update_job(&job.id, true, |j| {
                             j.status = DownloadStatus::Paused;
-                            j.stage = Some(pause_stage());
+                            j.stage = Some(sig.paused_stage("Paused"));
                             j.speed_bps = 0;
                             j.eta_sec = None;
                         });
@@ -4410,6 +4646,8 @@ impl DownloadManager {
             .map(|m| m.len())
             .unwrap_or(0);
         let mut total_bytes: Option<u64> = None;
+        // The file's size as last seen, while the first answer to a resumed download is still due.
+        let mut resumed_total = job.total_bytes.filter(|_| downloaded > 0);
         let mut reconnects = 0usize;
         let mut last_emit = Instant::now();
         let mut win_start = Instant::now();
@@ -4459,13 +4697,35 @@ impl DownloadManager {
             };
 
             let code = res.status().as_u16();
+            if let Some(known) = resumed_total {
+                let now = match code {
+                    206 => parse_content_range_total(res.headers().get(reqwest::header::CONTENT_RANGE)),
+                    _ => res.content_length(),
+                };
+                if resumed_link_changed(known, attempt_offset, code, now) {
+                    let _ = tokio::fs::remove_file(&part_path).await;
+                    // Retrying by hand starts over instead of tripping on the same check.
+                    self.update_job(&job.id, true, |j| {
+                        j.bytes_downloaded = 0;
+                        j.total_bytes = None;
+                        j.percent = 0.0;
+                    });
+                    return Err(JobStop::Failed("The saved link has expired: the server now sends a different file".into()));
+                }
+                if res.status().is_success() {
+                    resumed_total = None;
+                }
+            }
             if code == 416 && attempt_offset > 0 {
                 downloaded = 0;
                 let _ = tokio::fs::remove_file(&part_path).await;
                 continue;
             }
             if !res.status().is_success() {
-                let msg = format!("Server returned HTTP {code}");
+                let msg = match code {
+                    401 | 403 | 410 => format!("Server returned HTTP {code}: the link has expired or was refused"),
+                    _ => format!("Server returned HTTP {code}"),
+                };
                 let hard_fail = matches!(code, 401 | 403 | 404 | 410 | 451);
                 if !hard_fail && (stream::is_retryable_status(code) || code == 408) && reconnects < DIRECT_MAX_RECONNECTS {
                     reconnects += 1;
@@ -5012,7 +5272,7 @@ impl DownloadManager {
         check_sig(sig)?;
 
         let mut refresh_count: u8 = 0;
-        let mut last_refresh = Instant::now() - Duration::from_secs(60);
+        let mut last_refresh: Option<Instant> = None;
         let total_bytes_done = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let (video_maps, video_keys, audio_maps, audio_keys, total_segs) = loop {
             let (v_maps, v_keys) = download_aux_hls_assets(
@@ -5172,11 +5432,11 @@ impl DownloadManager {
                         || msg.contains("HTTP 404")
                         || msg.contains("HTTP 410");
                     if refresh_count < 3
-                        && last_refresh.elapsed() >= Duration::from_secs(10)
+                        && last_refresh.is_none_or(|t| t.elapsed() >= Duration::from_secs(10))
                         && token_expired
                     {
                         refresh_count += 1;
-                        last_refresh = Instant::now();
+                        last_refresh = Some(Instant::now());
                         self.update_job(&job.id, true, |j| {
                             j.stage = Some("Refreshing expired stream links…".into());
                             j.speed_bps = 0;
@@ -5419,6 +5679,19 @@ fn parse_content_range_total(val: Option<&reqwest::header::HeaderValue>) -> Opti
         return None;
     }
     total.parse::<u64>().ok()
+}
+
+/// Whether the first answer to a download resumed at `offset` shows that its link no longer leads to
+/// the file it was started from (`known` bytes long): services often answer an expired link with a
+/// short "link expired" clip, which would be glued to the part already saved, or saved as the video.
+fn resumed_link_changed(known: u64, offset: u64, code: u16, now: Option<u64>) -> bool {
+    match code {
+        416 => offset < known,
+        206 => now.is_some_and(|n| n != known),
+        // No partial answers here, so it starts over: only a much smaller file is suspicious.
+        200 => now.is_some_and(|n| n < known / 2),
+        _ => false,
+    }
 }
 
 fn hls_work_dir(folder: &Path, job_id: &str) -> PathBuf {
@@ -7367,25 +7640,8 @@ fn manager() -> &'static Arc<DownloadManager> {
 }
 
 pub(crate) fn pause_all_on_exit() {
-    EXITING.store(true, Ordering::Release);
     let Some(mgr) = MANAGER.get() else { return };
-    let mut g = mgr.state.lock().unwrap_or_else(|e| e.into_inner());
-    for sig in g.active.values() {
-        sig.signal_pause();
-    }
-    g.queue.clear();
-    for j in &mut g.jobs {
-        if matches!(
-            j.status,
-            DownloadStatus::Queued | DownloadStatus::Downloading | DownloadStatus::Remuxing
-        ) {
-            j.status = DownloadStatus::Paused;
-            j.stage = Some(RESTART_PAUSE_STAGE.into());
-            j.speed_bps = 0;
-            j.eta_sec = None;
-        }
-    }
-    DownloadManager::persist_locked(&g);
+    mgr.state.lock().unwrap_or_else(|e| e.into_inner()).pause_for_exit_locked();
 }
 
 /* ----------------------------------------------------------- Tauri commands */
@@ -7474,6 +7730,12 @@ pub async fn download_resume_all(
     season: Option<u32>,
 ) -> DownloadSnapshot {
     manager().resume_all(&app, canonical_key.as_deref(), season)
+}
+
+/// Start again what closing the app interrupted (`ids`: only these), never what the viewer paused.
+#[tauri::command]
+pub async fn download_resume_interrupted(app: tauri::AppHandle, ids: Option<Vec<String>>) -> DownloadSnapshot {
+    manager().resume_interrupted(&app, ids.as_deref())
 }
 
 #[tauri::command]
@@ -7793,6 +8055,7 @@ pub async fn download_organize_vault(app: tauri::AppHandle) -> Result<OrganizeVa
             root: Some(root.to_string_lossy().into_owned()),
             jobs: g.jobs.iter().map(DownloadJobView::from).collect(),
             items: g.items.clone(),
+            notice: None,
         };
         Ok(OrganizeVaultResult {
             snapshot,
@@ -9056,5 +9319,242 @@ seg2.m4s
         let v = DownloadJobView::from(&approved);
         assert_eq!(v.requested_quality, Some(1080));
         assert_eq!(v.preferred_quality, Some(720));
+    }
+
+    fn store_dir(name: &str) -> PathBuf {
+        let base = std::env::temp_dir().join(format!("abixcine_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(meta_dir(&base)).unwrap();
+        base
+    }
+
+    fn index_with(ids: &[&str]) -> IndexStore {
+        let items = ids
+            .iter()
+            .map(|id| {
+                serde_json::from_value(serde_json::json!({
+                    "id": id, "mediaKey": "tmdb:movie:1", "canonicalKey": "tmdb:movie:1", "title": "T",
+                    "mediaKind": "movie", "isFilm": true, "providerId": "p", "providerName": "P",
+                    "filePath": format!("C:/V/{id}.mp4"), "fileSize": 1, "downloadedAt": 1
+                }))
+                .unwrap()
+            })
+            .collect();
+        IndexStore { items }
+    }
+
+    fn ids(store: &IndexStore) -> Vec<&str> {
+        store.items.iter().map(|i| i.id.as_str()).collect()
+    }
+
+    /// Contents of the files that were set aside.
+    fn set_aside(root: &Path) -> Vec<Vec<u8>> {
+        std::fs::read_dir(meta_dir(root))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".damaged-"))
+            .map(|e| std::fs::read(e.path()).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_missing_index_is_a_first_run() {
+        let root = store_dir("store_missing");
+        let (idx, origin) = load_index(&root).unwrap();
+        assert!(idx.items.is_empty());
+        assert_eq!(origin, StoreOrigin::Current);
+        assert_eq!(store_notice(StoreOrigin::Current, origin), None);
+        assert!(set_aside(&root).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_damaged_index_loads_its_backup_and_is_set_aside() {
+        let root = store_dir("store_damaged");
+        let path = index_path(&root);
+        save_store(&path, &index_with(&["a"])).unwrap();
+        save_store(&path, &index_with(&["a", "b"])).unwrap();
+        assert_eq!(ids(&load_index(&root).unwrap().0), ["a", "b"]);
+
+        // What a power cut leaves behind: the right length, all zeros.
+        std::fs::write(&path, [0u8; 64]).unwrap();
+        let (idx, origin) = load_index(&root).unwrap();
+        assert_eq!(ids(&idx), ["a"], "the version before the last save");
+        assert_eq!(origin, StoreOrigin::Backup);
+        assert!(store_notice(StoreOrigin::Current, origin).is_some());
+        assert_eq!(set_aside(&root), [vec![0u8; 64]]);
+
+        // The save that follows start-up must not turn the damaged file into the backup.
+        save_store(&path, &idx).unwrap();
+        assert_eq!(ids(&load_index(&root).unwrap().0), ["a"]);
+        assert!(matches!(read_store::<IndexStore>(&store_backup_path(&path)), StoreRead::Ok(_)));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_damaged_index_without_a_backup_is_kept_aside() {
+        let root = store_dir("store_lost");
+        let path = index_path(&root);
+        std::fs::write(&path, b"{\"items\":[{\"id\":").unwrap();
+        std::fs::write(store_backup_path(&path), b"").unwrap();
+        let (idx, origin) = load_index(&root).unwrap();
+        assert!(idx.items.is_empty());
+        assert_eq!(origin, StoreOrigin::Lost);
+        save_store(&path, &idx).unwrap();
+        save_store(&path, &idx).unwrap();
+        let mut kept = set_aside(&root);
+        kept.sort();
+        assert_eq!(kept, [b"".to_vec(), b"{\"items\":[{\"id\":".to_vec()]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_save_cut_short_between_its_renames_loads_the_backup() {
+        let root = store_dir("store_between");
+        let path = index_path(&root);
+        save_store(&path, &index_with(&["a"])).unwrap();
+        std::fs::rename(&path, store_backup_path(&path)).unwrap();
+        let (idx, origin) = load_index(&root).unwrap();
+        assert_eq!((ids(&idx), origin), (vec!["a"], StoreOrigin::Backup));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A list another program holds open may be perfectly fine: loading fails, and nothing changes.
+    #[cfg(windows)]
+    #[test]
+    fn an_index_in_use_is_left_alone() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = store_dir("store_locked");
+        let path = index_path(&root);
+        save_store(&path, &index_with(&["a"])).unwrap();
+        for with_backup in [false, true] {
+            if with_backup {
+                save_store(&path, &index_with(&["a", "b"])).unwrap();
+            }
+            let before = std::fs::read(&path).unwrap();
+            let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+            assert!(load_index(&root).unwrap_err().starts_with("The download list can't be read"));
+            drop(lock);
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+            assert!(set_aside(&root).is_empty());
+        }
+        assert_eq!(ids(&load_index(&root).unwrap().0), ["a", "b"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn saving_from_many_threads_leaves_a_whole_file() {
+        let root = store_dir("store_threads");
+        let path = index_path(&root);
+        std::thread::scope(|sc| {
+            for t in 0..4 {
+                let path = &path;
+                sc.spawn(move || {
+                    let many: Vec<String> = (0..(t + 1) * 20).map(|n| format!("{t}-{n}")).collect();
+                    let refs: Vec<&str> = many.iter().map(String::as_str).collect();
+                    for _ in 0..10 {
+                        save_store(path, &index_with(&refs)).unwrap();
+                    }
+                });
+            }
+        });
+        for p in [path.clone(), store_backup_path(&path)] {
+            assert!(matches!(read_store::<IndexStore>(&p), StoreRead::Ok(_)), "{}", p.display());
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn staged(id: &str, status: DownloadStatus, stage: &str) -> DownloadJob {
+        DownloadJob { id: id.into(), status, stage: Some(stage.into()), ..quality_job("best", 1080) }
+    }
+
+    #[test]
+    fn only_jobs_the_app_interrupted_resume_and_only_once() {
+        let mut g = ManagerState {
+            // Newest first, as `enqueue` keeps them.
+            jobs: vec![
+                staged("ep3", DownloadStatus::Paused, RESTART_PAUSE_STAGE),
+                staged("viewer", DownloadStatus::Paused, "Paused"),
+                staged("viewer_finishing", DownloadStatus::Paused, "Paused (awaiting finish)"),
+                staged("moved", DownloadStatus::Paused, "Paused for folder move"),
+                staged("failed", DownloadStatus::Failed, "Failed"),
+                staged("asking", DownloadStatus::AwaitingQuality, "No 4K found"),
+                staged("done", DownloadStatus::Completed, "Saved offline"),
+                staged("ep2", DownloadStatus::Paused, RESTART_PAUSE_STAGE),
+                staged("ep1", DownloadStatus::Paused, RESTART_PAUSE_STAGE),
+            ],
+            ..Default::default()
+        };
+
+        // Smart Offline asks for one of its own first...
+        let (views, pump) = g.resume_interrupted_locked(Some(&["ep2".into(), "viewer".into()]));
+        assert_eq!(views.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(), ["ep2"]);
+        assert!(pump);
+        // ...then the start-up resume takes the rest, oldest first, and leaves that one alone.
+        let (views, _) = g.resume_interrupted_locked(None);
+        assert_eq!(views.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(), ["ep1", "ep3"]);
+        assert_eq!(g.queue, ["ep2", "ep1", "ep3"]);
+        let (views, pump) = g.resume_interrupted_locked(None);
+        assert!(views.is_empty() && !pump);
+        assert_eq!(g.queue.len(), 3);
+        assert_eq!(g.jobs[1].status, DownloadStatus::Paused);
+        assert_eq!(g.jobs[1].stage.as_deref(), Some("Paused"));
+    }
+
+    #[test]
+    fn closing_the_app_keeps_the_viewers_own_pauses() {
+        let mut g = ManagerState {
+            jobs: vec![
+                staged("running", DownloadStatus::Downloading, "Downloading file…"),
+                staged("waiting", DownloadStatus::Queued, "Queued"),
+                staged("viewer", DownloadStatus::Paused, "Paused"),
+                staged("viewer_stopping", DownloadStatus::Remuxing, "Remuxing container…"),
+            ],
+            ..Default::default()
+        };
+        let (running, stopping) = (JobSignals::default(), JobSignals::default());
+        stopping.signal_pause();
+        g.active.insert("running".into(), running.clone());
+        g.active.insert("viewer_stopping".into(), stopping.clone());
+
+        // The window's close and destroy events both end up here.
+        g.pause_for_exit_locked();
+        g.jobs[0].status = DownloadStatus::Remuxing;
+        g.pause_for_exit_locked();
+
+        let stages: Vec<_> = g.jobs.iter().map(|j| (j.status, j.stage.as_deref().unwrap())).collect();
+        assert_eq!(
+            stages,
+            [
+                (DownloadStatus::Paused, RESTART_PAUSE_STAGE),
+                (DownloadStatus::Paused, RESTART_PAUSE_STAGE),
+                (DownloadStatus::Paused, "Paused"),
+                (DownloadStatus::Paused, "Paused"),
+            ]
+        );
+        // What each worker writes when it stops agrees.
+        assert_eq!(running.paused_stage("Paused"), RESTART_PAUSE_STAGE);
+        assert_eq!(stopping.paused_stage("Paused"), "Paused");
+        // Running again clears it.
+        running.signal_resume_pending();
+        running.signal_pause();
+        assert_eq!(running.paused_stage("Paused"), "Paused");
+    }
+
+    #[test]
+    fn an_expired_link_is_not_glued_to_the_saved_part() {
+        const GB: u64 = 1 << 30;
+        // The same file goes on.
+        assert!(!resumed_link_changed(GB, GB / 2, 206, Some(GB)));
+        assert!(!resumed_link_changed(GB, GB / 2, 206, None));
+        // A different file, or one shorter than what we already have.
+        assert!(resumed_link_changed(GB, GB / 2, 206, Some(3_000_000)));
+        assert!(resumed_link_changed(GB, GB / 2, 416, None));
+        assert!(resumed_link_changed(GB, GB / 2, 200, Some(3_000_000)));
+        // No partial answers: it starts over. All of it already saved: the old 416 path handles it.
+        assert!(!resumed_link_changed(GB, GB / 2, 200, Some(GB)));
+        assert!(!resumed_link_changed(GB, GB, 416, None));
+        // Refusals have their own handling.
+        assert!(!resumed_link_changed(GB, GB / 2, 403, Some(120)));
     }
 }

@@ -53,7 +53,8 @@ export function resumeToast(id: number) {
   entry.timer = setTimeout(() => dismissToast(id), entry.remaining);
 }
 
-export function toast(text: string, opts: Omit<Toast, "id" | "text"> = {}) {
+/** `lifeMs`: for a message that takes longer to read than a confirmation. */
+export function toast(text: string, { lifeMs, ...opts }: Omit<Toast, "id" | "text"> & { lifeMs?: number } = {}) {
   const id = ++seq;
   const next = [...toasts, { id, text, ...opts }];
   while (next.length > MAX) {
@@ -66,7 +67,7 @@ export function toast(text: string, opts: Omit<Toast, "id" | "text"> = {}) {
   }
   toasts = next;
   emit();
-  armTimer(id, opts.action ? LIFE_MS + 2200 : LIFE_MS);
+  armTimer(id, lifeMs ?? (opts.action ? LIFE_MS + 2200 : LIFE_MS));
 }
 
 export function useToasts() {

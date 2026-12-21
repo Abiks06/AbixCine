@@ -9,7 +9,7 @@ import {
   getDownloadJobs,
   onDownloadStarted,
   removeDownloadedItem,
-  resumeDownload,
+  resumeInterruptedDownloads,
   type DownloadedEntry,
   type DownloadJob,
   type DownloadStarted,
@@ -439,7 +439,8 @@ export const RESTART_PAUSE_STAGE = "Paused (app restarted)";
 
 /**
  * Jobs this rule started, still inside the window, that are paused only because the app closed.
- * Nobody else resumes them, and while paused they count as live, so they would sit there forever.
+ * Downloads resumes all such jobs itself shortly after start-up; this catches any left over (while
+ * paused they count as live, so they would sit there forever). Asking twice resumes nothing twice.
  */
 export function jobsToResume(rule: ShowRef & Pick<SmartOfflineRule, "own">, jobs: DownloadJob[], window: EpisodeRef[]): DownloadJob[] {
   const inWindow = new Set(window.map((w) => episodeId(w.s, w.e)));
@@ -561,7 +562,8 @@ export async function runSmartOffline(canonicalKey: string): Promise<void> {
     });
 
     // Pick up its own downloads that closing the app paused.
-    for (const j of jobsToResume({ ...show, own: live()?.own }, jobs, window)) await resumeDownload(j.id, { silent: true });
+    const interrupted = jobsToResume({ ...show, own: live()?.own }, jobs, window).map((j) => j.id);
+    if (interrupted.length) await resumeInterruptedDownloads(interrupted);
 
     // Queue what's missing from the window, as far as the disk allows.
     const s = getSettings();

@@ -2,6 +2,7 @@ use serde::Serialize;
 mod diagnostics;
 mod downloads;
 mod gateway;
+mod keep_awake;
 mod library_db;
 mod pace;
 mod remote_media;
@@ -4182,6 +4183,7 @@ pub fn run() {
             downloads::download_pause_all,
             downloads::download_resume,
             downloads::download_resume_all,
+            downloads::download_resume_interrupted,
             downloads::download_switch_source,
             downloads::download_cancel,
             downloads::download_cancel_all,
