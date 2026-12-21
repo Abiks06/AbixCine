@@ -98,6 +98,9 @@ export async function migrate() {
     -- v3: soft-delete tombstones, so a delete on one device isn't undone by another device's sync
     ALTER TABLE progress ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
     ALTER TABLE watchlist ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+
+    -- v4: which token took over from a spent one, so a lost refresh answer can be given again
+    ALTER TABLE refresh_tokens ADD COLUMN IF NOT EXISTS replaced_by uuid;
   `);
   // Hosted Postgres with a public data API (Supabase): row-level security with no policies keeps
   // that API out of every table. The server logs in as the tables' owner, which RLS doesn't limit.

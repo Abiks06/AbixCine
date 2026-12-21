@@ -21,6 +21,11 @@ interface AuthState {
   online: boolean;
   /** Using the app without an account: everything stays on this PC, nothing syncs. */
   guest?: boolean;
+  /**
+   * The account whose progress, list and unsent changes are on this PC. Outlives a sign-in that
+   * expired, so they wait for that account and never go up to another one.
+   */
+  owner?: string;
 }
 
 const KEY = "abx.auth.v1";
@@ -65,7 +70,10 @@ function load(): AuthState {
   try {
     const raw = localStorage.getItem(KEY);
     // `online` is a live reading, not a setting: a timeout once saved "offline" for good.
-    if (raw) return { tmdbProxy: false, ...JSON.parse(raw), online: true };
+    if (raw) {
+      const saved = JSON.parse(raw) as AuthState;
+      return { ...saved, tmdbProxy: saved.tmdbProxy ?? false, online: true, owner: saved.owner ?? saved.user?.id };
+    }
   } catch {
     /* ignore */
   }
@@ -99,15 +107,20 @@ function set(patch: Partial<AuthState>) {
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (e) => {
     if (e.key !== KEY || state.user?.id === "preview") return;
-    const next = persisted();
-    const signedOut = !next?.user && !!state.user;
-    state = { ...state, user: next?.user ?? null, accessToken: next?.accessToken ?? null, refreshToken: next?.refreshToken ?? null, guest: next?.guest };
-    if (signedOut) {
-      syncCache = null;
-      syncHooks.forEach((h) => h.clear?.());
-    }
-    listeners.forEach((l) => l());
+    adopt(persisted());
   });
+}
+
+/** Take over what another window saved. Data held here for a different account than that one's goes. */
+function adopt(next: Partial<AuthState> | null) {
+  const owner = next?.owner ?? next?.user?.id;
+  const stale = !!state.owner && state.owner !== owner;
+  state = { ...state, user: next?.user ?? null, accessToken: next?.accessToken ?? null, refreshToken: next?.refreshToken ?? null, guest: next?.guest, owner };
+  if (stale) {
+    syncCache = null;
+    syncHooks.forEach((h) => h.clear?.());
+  }
+  listeners.forEach((l) => l());
 }
 
 export const getAuth = () => state;
@@ -199,8 +212,7 @@ async function raw(path: string, init: RequestInit = {}, token?: string | null, 
 function adoptStored(): boolean {
   const stored = persisted();
   if (!stored?.refreshToken || !stored.user || stored.refreshToken === state.refreshToken) return false;
-  state = { ...state, user: stored.user, accessToken: stored.accessToken ?? null, refreshToken: stored.refreshToken };
-  listeners.forEach((l) => l());
+  adopt(stored);
   return true;
 }
 
@@ -226,7 +238,18 @@ async function refresh(failedToken?: string | null): Promise<boolean> {
     const sent = state.refreshToken;
     if (!sent) return false;
     try {
-      const r = await raw("/auth/refresh", { method: "POST", body: JSON.stringify({ refreshToken: sent }) });
+      const ask = () => raw("/auth/refresh", { method: "POST", body: JSON.stringify({ refreshToken: sent }) });
+      // The server may have spent the token and only its answer got lost. It honours the same token
+      // again for a short while, so ask once more right away rather than at the next request.
+      const r = await ask().catch((e) => {
+        if (e instanceof ApiError && e.status === 0) return ask();
+        throw e;
+      });
+      // Signed out (or in as someone else) while this was on its way: it must not undo that.
+      if (state.refreshToken !== sent) {
+        raw("/auth/logout", { method: "POST", body: JSON.stringify({ refreshToken: r.refreshToken }) }).catch(() => {});
+        return false;
+      }
       set({ user: r.user, accessToken: r.accessToken, refreshToken: r.refreshToken });
       return true;
     } catch (e) {
@@ -247,16 +270,20 @@ async function refresh(failedToken?: string | null): Promise<boolean> {
 /** Authenticated request with one transparent refresh on 401. */
 export async function api<T = any>(path: string, init: RequestInit = {}): Promise<T> {
   const used = state.accessToken;
+  const who = state.user?.id;
   try {
     return await raw(path, init, used);
   } catch (e) {
-    if (e instanceof ApiError && e.status === 401 && (await refresh(used))) return raw(path, init, state.accessToken);
+    // Never repeated as somebody else, should another account have signed in meanwhile.
+    if (e instanceof ApiError && e.status === 401 && (await refresh(used)) && state.user?.id === who) return raw(path, init, state.accessToken);
     throw e;
   }
 }
 
 async function finishAuth(r: { user: User; accessToken: string; refreshToken: string }) {
-  set({ user: r.user, accessToken: r.accessToken, refreshToken: r.refreshToken, guest: false });
+  // Another account's sign-in expired here and its data is still around: it isn't this one's to upload.
+  if (state.owner && state.owner !== r.user.id) clearLocal();
+  set({ user: r.user, accessToken: r.accessToken, refreshToken: r.refreshToken, guest: false, owner: r.user.id });
   try {
     localStorage.setItem("abx.hadAccount", "1");
   } catch {
@@ -320,14 +347,38 @@ export async function wakeServer(onTick?: (secs: number) => void, maxMs = 90_000
   return false;
 }
 
-export async function signOut() {
-  const rt = state.refreshToken;
-  set({ user: null, accessToken: null, refreshToken: null, guest: false });
+/** Drop everything on this PC that belongs to an account. */
+function clearLocal() {
   // The next account to sign in on this PC must never be handed this one's /sync answer.
   syncCache = null;
   clearOutbox();
   syncHooks.forEach((h) => h.clear?.());
+}
+
+/** How long signing out waits for the last changes to go up before saying they didn't. */
+const SIGN_OUT_WAIT_MS = 6000;
+
+/** Changes made here that the server hasn't got yet. */
+export const unsentCount = () => Object.keys(readOutbox()).length;
+
+/**
+ * Sign out and clear this account's data off the PC, once its last changes have reached the server.
+ * Resolves false, with everything still here, when they can't be sent; `discard` signs out regardless.
+ */
+export async function signOut(opts: { discard?: boolean } = {}): Promise<boolean> {
+  if (!opts.discard) {
+    syncHooks.forEach((h) => h.flush?.());
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([flushOutbox(), new Promise<void>((r) => (timer = setTimeout(r, SIGN_OUT_WAIT_MS)))]);
+    clearTimeout(timer);
+    if (unsentCount()) return false;
+  }
+  // Read after the wait: sending may have renewed the sign-in.
+  const rt = state.refreshToken;
+  set({ user: null, accessToken: null, refreshToken: null, guest: false, owner: undefined });
+  clearLocal();
   if (rt) raw("/auth/logout", { method: "POST", body: JSON.stringify({ refreshToken: rt }) }).catch(() => {});
+  return true;
 }
 
 export async function updateProfile(patch: { name?: string; avatarHue?: number }) {
@@ -382,6 +433,8 @@ export function whenServerAwake(maxMs = 90_000): Promise<boolean> {
 interface SyncHook {
   pull?: () => void;
   clear?: () => void;
+  /** Hand over anything held back for later, before a sign-out. */
+  flush?: () => void;
 }
 const syncHooks: SyncHook[] = [];
 export const registerSync = (h: SyncHook) => syncHooks.push(h);
@@ -434,10 +487,15 @@ const writeOutbox = (o: Record<string, Pending>) => {
 function clearOutbox() {
   writeOutbox({});
 }
-const retryable = (e: unknown) => e instanceof ApiError && (e.status === 0 || e.status >= 500);
+/** Worth sending again later. That includes a sign-in that expired (401) and being told to slow down (429). */
+const retryable = (e: unknown) => e instanceof ApiError && (e.status === 0 || e.status >= 500 || e.status === 401 || e.status === 429);
 
 /** Each queued write gets a strictly increasing stamp, so a newer write to a path is never mistaken for an older one. */
 let lastStamp = 0;
+const SETTINGS_PATH = "/settings";
+/** Setting names changed here that the server hasn't got yet: its copy of them is out of date. */
+export const unsentSettings = (): string[] => Object.keys((readOutbox()[SETTINGS_PATH]?.body as object | undefined) ?? {});
+
 let kickQueued = false;
 /** Writes are waiting that no send has picked up yet. */
 let dirty = false;
@@ -448,9 +506,21 @@ let dirty = false;
  * together in one request; a lone write is sent as before.
  */
 export function push(path: string, method: "PUT" | "DELETE", body?: unknown) {
-  if (!state.user) return;
-  lastStamp = Math.max(Date.now(), lastStamp + 1);
-  writeOutbox({ ...readOutbox(), [path]: { method, body, at: lastStamp } });
+  pushAll([{ path, method, body }]);
+}
+
+/** Many writes at once: the queue is saved a single time, however long the list. */
+export function pushAll(writes: { path: string; method: "PUT" | "DELETE"; body?: unknown }[]) {
+  if (!state.user || !writes.length) return;
+  const o = readOutbox();
+  for (const { path, method, body } of writes) {
+    lastStamp = Math.max(Date.now(), lastStamp + 1);
+    // Settings go up as the few keys that changed, so a newer change adds to a waiting one. Every
+    // other path carries its whole value and simply replaces it.
+    const merged = path === SETTINGS_PATH && o[path] ? { ...(o[path].body as object), ...(body as object) } : body;
+    o[path] = { method, body: merged, at: lastStamp };
+  }
+  writeOutbox(o);
   dirty = true;
   if (kickQueued) return;
   kickQueued = true;
@@ -486,11 +556,19 @@ async function sendOne(path: string, p: Pending): Promise<boolean> {
 
 /** Send queued writes oldest first. True when sending stalled (offline): the rest stay queued, in order. */
 async function sendQueued(entries: [string, Pending][]): Promise<boolean> {
-  if (entries.length === 1 || batchUnsupported) {
-    for (const [path, p] of entries) if (!(await sendOne(path, p))) return true;
+  const who = state.user?.id;
+  /** Signed out, or another account signed in, while this was sending: the rest isn't theirs to send. */
+  const moved = () => state.user?.id !== who;
+  const oneByOne = async (rest: [string, Pending][]) => {
+    for (const [path, p] of rest) {
+      if (moved()) return false;
+      if (!(await sendOne(path, p))) return true;
+    }
     return false;
-  }
+  };
+  if (entries.length === 1 || batchUnsupported) return oneByOne(entries);
   for (let i = 0; i < entries.length; i += BATCH_MAX) {
+    if (moved()) return false;
     const chunk = entries.slice(i, i + BATCH_MAX);
     let res: { results?: { status?: number }[] } | undefined;
     try {
@@ -502,8 +580,7 @@ async function sendQueued(entries: [string, Pending][]): Promise<boolean> {
       if (retryable(e)) return true;
       if (e instanceof ApiError && (e.status === 404 || e.status === 405)) batchUnsupported = true;
       // Not understood as a whole: fall back to one by one for what is left.
-      for (const [path, p] of entries.slice(i)) if (!(await sendOne(path, p))) return true;
-      return false;
+      return oneByOne(entries.slice(i));
     }
     const results = Array.isArray(res?.results) ? res.results : [];
     for (let j = 0; j < chunk.length; j++) {

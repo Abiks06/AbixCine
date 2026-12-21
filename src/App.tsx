@@ -7,6 +7,7 @@ import { CommandPalette } from "./components/CommandPalette";
 import { DownloadFolderModal } from "./components/DownloadFolderModal";
 import { DownloadQualityModal } from "./components/DownloadQualityModal";
 import { QuickDossier } from "./components/QuickDossier";
+import { SignOutDialog } from "./components/SignOutDialog";
 import { Splash } from "./components/Splash";
 import { TitleBar } from "./components/TitleBar";
 import { Toasts } from "./components/Toasts";
@@ -335,6 +336,7 @@ function Shell() {
     <div ref={app} className={`app ${watching ? "is-watching" : ""}`}>
       <div className="light" aria-hidden />
       <Splash skip={SKIP_SPLASH} />
+      <SignOutDialog />
       {!inApp ? (
         <Auth />
       ) : (

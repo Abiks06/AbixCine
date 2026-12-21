@@ -1,5 +1,5 @@
 import { useMemo, useSyncExternalStore } from "react";
-import { fetchSync, push, registerSync } from "./account";
+import { fetchSync, getAuth, push, pushAll, registerSync } from "./account";
 import type { Audio } from "./settings";
 import type { Media } from "./types";
 import { isFilm } from "./types";
@@ -664,13 +664,52 @@ export function mergeProgressEntry(local: ProgressEntry | undefined, remote: Pro
   };
 }
 
+/** The server lists this many of an account's newest titles; an older one can be there and not be listed. */
+const SERVER_WINDOW = 500;
+/** The account whose titles older than that have been sent up from this PC once. */
+const BACKFILL_KEY = "abx.progressBackfill.v1";
+/** What the server accepts as a key. Files that only exist on this PC (`local:...`) stay on it. */
+const SYNCABLE_KEY = /^(?!local:)[a-z]+:[a-z0-9:]+$/i;
+
+function backfilled(account: string): boolean {
+  try {
+    return localStorage.getItem(BACKFILL_KEY) === account;
+  } catch {
+    return true;
+  }
+}
+
+/** Titles saved here that the server doesn't have: watched as a guest, or before it lost them. */
+function pushLocalOnly(local: Record<string, ProgressEntry>, remote: ProgressEntry[]) {
+  const listed = new Set(remote.map((r) => r?.media?.key));
+  const missing = Object.entries(local).filter(([k, e]) => !listed.has(k) && SYNCABLE_KEY.test(k) && e?.media?.title);
+  const account = getAuth().user?.id;
+  let send = missing;
+  if (remote.length >= SERVER_WINDOW && account) {
+    // The list is full, so an older title is probably on the server and just not in it. Sending
+    // those again is harmless (the server merges), but once is enough.
+    const oldest = Math.min(...remote.map((r) => r.updatedAt));
+    if (backfilled(account)) send = missing.filter(([, e]) => e.updatedAt > oldest);
+  }
+  pushAll(send.map(([k, e]) => ({ path: `/progress/${encodeURIComponent(k)}`, method: "PUT", body: e })));
+  if (account && remote.length >= SERVER_WINDOW) {
+    try {
+      localStorage.setItem(BACKFILL_KEY, account);
+    } catch {
+      /* storage full: they go up again next time */
+    }
+  }
+}
+
 registerSync({
+  flush: () => flushProgressSync(),
   // Merge per-episode timestamps across devices rather than letting latest series write destroy older episodes.
   pull: () =>
     fetchSync()
       .then((s) => {
         const next = { ...store };
-        for (const r of (Array.isArray(s.progress) ? s.progress : []) as ProgressEntry[]) {
+        const remote = (Array.isArray(s.progress) ? s.progress : []) as ProgressEntry[];
+        for (const r of remote) {
           if (!r?.media?.key) continue;
           const mine = next[r.media.key];
           const merged = mergeProgressEntry(mine, r);
@@ -688,6 +727,7 @@ registerSync({
           const mine = next[t.key];
           if (mine && mine.updatedAt <= t.deletedAt) delete next[t.key];
         }
+        pushLocalOnly(next, remote);
         store = next;
         save(true);
       })

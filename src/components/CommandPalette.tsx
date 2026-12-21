@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Art, sized } from "./Art";
-import { getAuth, leaveGuest, signOut } from "../lib/account";
+import { getAuth, leaveGuest } from "../lib/account";
+import { requestSignOut } from "../lib/signOut";
 import { getTrackingState, useAiringMap, useNowMinute } from "../lib/airing";
 import { encodeKey, isUnreleasedMedia } from "../lib/catalog";
 import { groupDownloadedTitles, useDownloadedItems } from "../lib/downloads";
@@ -164,7 +165,7 @@ function CommandPaletteInner({ open, onClose }: { open: boolean; onClose: () => 
       { id: "autoplay", group: "Actions", label: `Autoplay next episode: turn ${s.autoplayNext ? "off" : "on"}`, icon: "next", run: () => updateSettings({ autoplayNext: !s.autoplayNext }) },
       { id: "motion", group: "Actions", label: `${s.reduceMotion ? "Enable" : "Reduce"} motion`, icon: "spark", run: () => updateSettings({ reduceMotion: !s.reduceMotion }) },
       getAuth().user
-        ? { id: "signout", group: "Actions", label: "Sign out", icon: "logout", run: () => void signOut() }
+        ? { id: "signout", group: "Actions", label: "Sign out", icon: "logout", run: () => void requestSignOut() }
         : { id: "signin", group: "Actions", label: "Sign in to sync", icon: "user", run: () => leaveGuest() },
     ];
     const title = (m: Media, hint: string, remember: boolean): Item => ({

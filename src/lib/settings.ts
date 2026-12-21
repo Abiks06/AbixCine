@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { push, registerSync, fetchSync } from "./account";
+import { push, registerSync, fetchSync, unsentSettings } from "./account";
 import { clearSubTrackMemory } from "./subtitles";
 import type { ThemeId } from "./themes";
 
@@ -289,7 +289,12 @@ export function isSourceEnabled(id: string): boolean {
 registerSync({
   pull: () =>
     fetchSync()
-      .then((s) => applyRemoteSettings(s.settings))
+      .then((s) => {
+        if (!isPlainRecord(s.settings)) return;
+        // A choice made here that is still on its way up is newer than the server's.
+        const mine = new Set(unsentSettings());
+        applyRemoteSettings(Object.fromEntries(Object.entries(s.settings).filter(([k]) => !mine.has(k))));
+      })
       .catch(() => {}),
   // Per-show sub/dub choices belong to the account that made them. Device settings (quality,
   // motion, folders, servers) stay, so signing out doesn't reconfigure the PC.

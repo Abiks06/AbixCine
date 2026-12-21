@@ -30,7 +30,8 @@ export function toRestore(copies: StoredCopy[], has: (key: string) => boolean): 
 const sent = new Map<string, string>();
 
 function sync() {
-  const owner = getAuth().user?.id ?? "";
+  // Still the account's once its sign-in expired: a copy without an owner may be given to anyone.
+  const owner = getAuth().owner ?? "";
   for (const store of [...ACCOUNT, ...DEVICE]) {
     const json = localStorage.getItem(store);
     if (json == null) continue;

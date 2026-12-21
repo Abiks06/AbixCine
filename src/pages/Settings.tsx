@@ -6,7 +6,8 @@ import { useSlidingIndicator, useSlidingIndicators } from "../lib/useSlidingIndi
 import { Avatar } from "../components/Avatar";
 import { TrackersPanel } from "../components/TrackersPanel";
 import { Icon } from "../components/Icon";
-import { errorMessage, getApiBase, leaveGuest, signOut, updateProfile, useAuth } from "../lib/account";
+import { errorMessage, getApiBase, leaveGuest, updateProfile, useAuth } from "../lib/account";
+import { requestSignOut } from "../lib/signOut";
 import { loadDebridConfig, saveDebridConfig, type DebridProvider } from "../lib/debrid";
 import { updateSettings, useSettings } from "../lib/settings";
 import { isCircuitOpen } from "../sources/health";
@@ -519,7 +520,7 @@ export function Settings() {
               <span className="muted">{user.email} · {online ? "synced" : "offline, will sync when back"} · {getApiBase().replace(/^https?:\/\//, "")}</span>
               {profileMsg && <span className="muted">{profileMsg}</span>}
             </div>
-            <button className="btn btn-glass sm" onClick={signOut}><Icon name="logout" size={15} /> Sign out</button>
+            <button className="btn btn-glass sm" onClick={() => void requestSignOut()}><Icon name="logout" size={15} /> Sign out</button>
           </div>
         </section>
       )}

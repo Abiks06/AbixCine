@@ -27,19 +27,51 @@ export function publicUser(u) {
   return { id: u.id, email: u.email, name: u.name, avatarHue: u.avatar_hue, createdAt: u.created_at };
 }
 
+const accessFor = (user) => jwt.sign({ sub: user.id, ver: user.token_version ?? 0 }, SECRET, { expiresIn: ACCESS_TTL, algorithm: "HS256" });
+const newRefreshToken = () => crypto.randomBytes(32).toString("base64url");
+const EXPIRES_IN = 900;
+
 /**
  * Short-lived JWT for API calls plus a long-lived opaque refresh token (stored hashed, rotated on use).
  * Each sign-in starts a token family; rotations stay in it so theft detection only kills that device's chain.
  */
 export async function issueTokens(user, device, familyId = crypto.randomUUID()) {
-  const accessToken = jwt.sign({ sub: user.id, ver: user.token_version ?? 0 }, SECRET, { expiresIn: ACCESS_TTL, algorithm: "HS256" });
-  const refreshToken = crypto.randomBytes(32).toString("base64url");
+  const refreshToken = newRefreshToken();
   await q(
     `INSERT INTO refresh_tokens (user_id, token_hash, device, family_id, expires_at)
      VALUES ($1, $2, $3, $4, now() + ($5 || ' days')::interval)`,
     [user.id, sha256(refreshToken), device?.slice(0, 120) ?? null, familyId, String(REFRESH_DAYS)],
   );
-  return { accessToken, refreshToken, expiresIn: 900 };
+  return { accessToken: accessFor(user), refreshToken, expiresIn: EXPIRES_IN };
+}
+
+/**
+ * The refresh answer never reached the device, and it asks again with the token it still has.
+ * Honoured within the grace window as long as the token it should have received was never used.
+ * That one is taken back in the same statement, so a family only ever has one live token: if two
+ * parties hold tokens from it, the one left with a dead token trips the theft check below.
+ */
+async function reissue(hash, device) {
+  const id = crypto.randomUUID();
+  const token = newRefreshToken();
+  const { rows } = await q(
+    `WITH spent AS (
+       SELECT id, replaced_by FROM refresh_tokens
+        WHERE token_hash = $1 AND replaced_by IS NOT NULL AND replaced_at > now() - ($6 || ' milliseconds')::interval
+     ), lost AS (
+       UPDATE refresh_tokens t SET revoked_at = now(), replaced_at = now() FROM spent
+        WHERE t.id = spent.replaced_by AND t.revoked_at IS NULL
+        RETURNING t.user_id, t.family_id
+     ), relinked AS (
+       UPDATE refresh_tokens t SET replaced_by = $2 FROM spent WHERE t.id = spent.id AND EXISTS (SELECT 1 FROM lost)
+     ), fresh AS (
+       INSERT INTO refresh_tokens (id, user_id, token_hash, device, family_id, expires_at)
+       SELECT $2::uuid, user_id, $3::text, $4::text, family_id, now() + ($5 || ' days')::interval FROM lost
+     )
+     SELECT u.* FROM lost JOIN users u ON u.id = lost.user_id`,
+    [hash, id, sha256(token), device?.slice(0, 120) ?? null, String(REFRESH_DAYS), String(REUSE_GRACE_MS)],
+  );
+  return rows[0] ? { user: publicUser(rows[0]), accessToken: accessFor(rows[0]), refreshToken: token, expiresIn: EXPIRES_IN } : null;
 }
 
 /**
@@ -49,18 +81,25 @@ export async function issueTokens(user, device, familyId = crypto.randomUUID()) 
  */
 export async function rotateRefresh(token, device) {
   const h = sha256(token);
-  // Revoke and read the account in one statement: the revoke stays a single conditional UPDATE
-  // (two concurrent refreshes can't both win) and there's no window between it and the lookup.
+  const id = crypto.randomUUID();
+  const fresh = newRefreshToken();
+  // Revoke, store the new token and read the account in one statement: the revoke stays a single
+  // conditional UPDATE, and a spent token always says which one replaced it (see reissue).
   const { rows } = await q(
     `WITH revoked AS (
-       UPDATE refresh_tokens SET revoked_at = now(), replaced_at = now()
+       UPDATE refresh_tokens SET revoked_at = now(), replaced_at = now(), replaced_by = $2
         WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > now()
         RETURNING user_id, family_id
+     ), fresh AS (
+       INSERT INTO refresh_tokens (id, user_id, token_hash, device, family_id, expires_at)
+       SELECT $2::uuid, user_id, $3::text, $4::text, COALESCE(family_id, $2), now() + ($5 || ' days')::interval FROM revoked
      )
-     SELECT r.family_id, u.* FROM revoked r LEFT JOIN users u ON u.id = r.user_id`,
-    [h],
+     SELECT u.* FROM revoked r JOIN users u ON u.id = r.user_id`,
+    [h, id, sha256(fresh), device?.slice(0, 120) ?? null, String(REFRESH_DAYS)],
   );
   if (!rows[0]) {
+    const again = await reissue(h, device);
+    if (again) return again;
     const { rows: old } = await q(`SELECT family_id, replaced_at FROM refresh_tokens WHERE token_hash = $1`, [h]);
     const o = old[0];
     if (o?.replaced_at && Date.now() - new Date(o.replaced_at).getTime() > REUSE_GRACE_MS) {
@@ -68,9 +107,7 @@ export async function rotateRefresh(token, device) {
     }
     return null;
   }
-  const user = rows[0];
-  if (!user.id) return null; // account deleted since the token was issued
-  return { user: publicUser(user), ...(await issueTokens(user, device, user.family_id ?? undefined)) };
+  return { user: publicUser(rows[0]), accessToken: accessFor(rows[0]), refreshToken: fresh, expiresIn: EXPIRES_IN };
 }
 
 export async function revokeRefresh(token) {
