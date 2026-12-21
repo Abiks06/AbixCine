@@ -1,4 +1,5 @@
 import { normalizeVideoResolution } from "../lib/downloadRank";
+import { canDecodeHevc, isHevcCodec } from "../lib/hevcSupport";
 import type { MediaDetail, PlaybackRequest } from "../lib/types";
 import { isFilm } from "../lib/types";
 import { assessTitleMatch, matchTargetFor } from "./titleMatch";
@@ -13,6 +14,8 @@ interface JellyfinMediaStream {
   Language?: string;
   Index?: number;
   Codec?: string;
+  /** "SDR", "HDR10", "DOVI", "DOVIWithHDR10"… (Jellyfin 10.9 and later). */
+  VideoRangeType?: string;
   IsTextSubtitleStream?: boolean;
   IsDefault?: boolean;
   IsForced?: boolean;
@@ -51,10 +54,20 @@ async function jf<T = JellyfinItemsResponse>(base: string, key: string, path: st
   return res.json() as Promise<T>;
 }
 
-function streamUrl(base: string, key: string, itemId: string, sourceId: string, audioIndex?: number) {
+/**
+ * What the server may send. An HEVC file this PC can decode is passed through untouched, at full
+ * size and with its HDR; anything else is turned into H.264 by the server.
+ */
+function videoParams(video: JellyfinMediaStream | undefined, quality: number | undefined): string {
+  // Dolby Vision without an ordinary HDR picture underneath shows green and purple here.
+  const onlyDolbyVision = video?.VideoRangeType === "DOVI";
+  return isHevcCodec(video?.Codec) && !onlyDolbyVision && canDecodeHevc(quality) ? "VideoCodec=hevc,h264&SegmentContainer=mp4" : "VideoCodec=h264";
+}
+
+function streamUrl(base: string, key: string, itemId: string, sourceId: string, video: string, audioIndex?: number) {
   const b = base.replace(/\/$/, "");
   const audio = audioIndex != null ? `&AudioStreamIndex=${audioIndex}` : "";
-  return `${b}/Videos/${itemId}/master.m3u8?MediaSourceId=${sourceId}&api_key=${encodeURIComponent(key)}&VideoCodec=h264&AudioCodec=aac&TranscodingMaxAudioChannels=2${audio}`;
+  return `${b}/Videos/${itemId}/master.m3u8?MediaSourceId=${sourceId}&api_key=${encodeURIComponent(key)}&${video}&AudioCodec=aac&TranscodingMaxAudioChannels=2${audio}`;
 }
 
 const DUB_LANGS = ["eng", "en"];
@@ -102,7 +115,7 @@ function tracksFor(base: string, key: string, item: JellyfinItem, want?: "sub" |
         source: "stream",
       };
     });
-  return { sourceId, audioIndex, audio, subtitles };
+  return { sourceId, audioIndex, audio, subtitles, video: streams.find((st) => st.Type === "Video") };
 }
 
 export const jellyfinProvider: SourceProvider = {
@@ -142,7 +155,7 @@ export const jellyfinProvider: SourceProvider = {
       .sort((x, y) => (y.a.ok ? y.a.score : 0) - (x.a.ok ? x.a.score : 0) || x.i - y.i)
       .map((r) => r.item);
     const resolved = await Promise.all(
-      items.slice(0, 2).map(async (item): Promise<StreamCandidate | null> => {
+      items.slice(0, 2).map(async (item): Promise<StreamCandidate[]> => {
         try {
           let target: JellyfinItem | undefined = item;
           if (!isMovie && req.episode != null) {
@@ -151,16 +164,17 @@ export const jellyfinProvider: SourceProvider = {
               Fields: "MediaSources,Width,Height",
             }, signal);
             target = (eps.Items ?? []).find((e) => e.IndexNumber === req.episode);
-            if (!target) return null;
+            if (!target) return [];
           }
           const t = tracksFor(url, apiKey, target, req.audio);
-          if (!t) return null;
+          if (!t) return [];
           const normQ = normalizeVideoResolution(target.Width, target.Height) ?? (target.Height || undefined);
-          return {
+          const video = videoParams(t.video, normQ);
+          const stream: StreamCandidate = {
             providerId: "jellyfin",
             providerName: "Jellyfin server",
             label: target.Name + (normQ ? ` · ${normQ >= 2160 ? "4K" : `${normQ}p`}` : "") + (t.audio === "dual" ? " · dual audio" : ""),
-            url: streamUrl(url, apiKey, target.Id, t.sourceId, t.audioIndex),
+            url: streamUrl(url, apiKey, target.Id, t.sourceId, video, t.audioIndex),
             downloadUrl: `${url.replace(/\/$/, "")}/Items/${target.Id}/Download?api_key=${encodeURIComponent(apiKey)}`,
             kind: "hls",
             via: "direct",
@@ -169,11 +183,22 @@ export const jellyfinProvider: SourceProvider = {
             subtitles: t.subtitles,
             matched: { title: item.Name, ...(item.ProductionYear ? { year: item.ProductionYear } : {}) },
           };
+          if (video === "VideoCodec=h264" || (normQ ?? 0) <= 1440) return [stream];
+          // 4K sent untouched is the one thing this PC might still refuse: the server can convert it.
+          return [
+            stream,
+            {
+              ...stream,
+              label: `${target.Name} · 1080p, converted by the server`,
+              url: streamUrl(url, apiKey, target.Id, t.sourceId, "VideoCodec=h264&MaxHeight=1080", t.audioIndex),
+              quality: 1080,
+            },
+          ];
         } catch {
-          return null;
+          return [];
         }
       }),
     );
-    return resolved.filter((c): c is StreamCandidate => c !== null);
+    return resolved.flat();
   },
 };

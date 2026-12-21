@@ -3,7 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useSyncExternalStore } from "react";
 import { PROXY_URL_RX, unwrapProxyUrl, type StreamHeaders } from "../sources/native";
-import type { StreamCandidate, SubtitleTrack } from "../sources/types";
+import { shareKey, type StreamCandidate, type SubtitleTrack } from "../sources/types";
 import {
   getDownloadQuality,
   getSettings,
@@ -1238,7 +1238,7 @@ export async function startDownload(
   const pref = loadSubPref();
   const primary = buildDownloadSource(candidate, pref, targetQuality);
   const seenUrls = new Set<string>([primary.url.toLowerCase()]);
-  const providerCounts = new Map<string, number>([[primary.providerId, 1]]);
+  const providerCounts = new Map<string, number>([[shareKey(candidate), 1]]);
   const fallbacks: DownloadSourceReq[] = [];
   // Deduplicate by URL (not providerId) so multi-quality & multi-addon streams from Stremio,
   // FlixNest, Castle, VidLink, etc. stay available as quality fallbacks.
@@ -1247,10 +1247,10 @@ export async function startDownload(
     const fb = buildDownloadSource(fbCand, pref, targetQuality);
     const low = fb.url.toLowerCase();
     if (seenUrls.has(low)) continue;
-    const count = providerCounts.get(fb.providerId) ?? 0;
+    const count = providerCounts.get(shareKey(fbCand)) ?? 0;
     if (count >= 4) continue;
     seenUrls.add(low);
-    providerCounts.set(fb.providerId, count + 1);
+    providerCounts.set(shareKey(fbCand), count + 1);
     fallbacks.push(fb);
   }
 
@@ -1331,17 +1331,17 @@ export async function switchDownloadSource(
   const pref = loadSubPref();
   const source = buildDownloadSource(candidate, pref, targetQ);
   const seenUrls = new Set<string>([source.url.toLowerCase()]);
-  const providerCounts = new Map<string, number>([[source.providerId, 1]]);
+  const providerCounts = new Map<string, number>([[shareKey(candidate), 1]]);
   const fallbacks: DownloadSourceReq[] = [];
   for (const c of extraFallbacks) {
     if (fallbacks.length >= 12) break;
     const fb = buildDownloadSource(c, pref, targetQ);
     const low = fb.url.toLowerCase();
     if (seenUrls.has(low)) continue;
-    const count = providerCounts.get(fb.providerId) ?? 0;
+    const count = providerCounts.get(shareKey(c)) ?? 0;
     if (count >= 4) continue;
     seenUrls.add(low);
-    providerCounts.set(fb.providerId, count + 1);
+    providerCounts.set(shareKey(c), count + 1);
     fallbacks.push(fb);
   }
   const fmt = normalizeDownloadFormat(preferredFormat ?? existing?.preferredFormat ?? getSettings().downloadFormat);

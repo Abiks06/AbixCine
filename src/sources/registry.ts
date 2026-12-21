@@ -788,7 +788,7 @@ export function score(c: StreamCandidate, preferred: number, priority: number, r
   // This exact URL failed to play or has an expired token.
   const broken = badUrl(c.url) || isUrlTokenExpired(c.url) ? 40 : 0;
   // An HEVC file on a PC without the decoder plays its sound over a black picture: the last resort.
-  const cantDecode = c.hevc && !isLocal && !canDecodeHevc() ? 90 : 0;
+  const cantDecode = c.hevc && !isLocal && !canDecodeHevc(c.probe.quality ?? c.quality) ? 90 : 0;
   // "Not web ready" is only a maybe (MKV, Dolby audio). FlixNest: behind everyone's web-ready streams,
   // whatever their quality or speed. An addon's link: behind an equal or 720p one, because these are
   // the viewer's own addons and most of their MKVs play. Torrents carry the flag without meaning it.

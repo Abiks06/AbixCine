@@ -32,7 +32,7 @@ import {
   verifyEmbed,
   withTimeout,
 } from "./registry";
-import type { SourceProvider, StreamCandidate, StreamIdentity } from "./types";
+import { shareKey, type SourceProvider, type StreamCandidate, type StreamIdentity } from "./types";
 
 /**
  * One source session per thing-to-play. The title page, the loading screen and the player all
@@ -125,6 +125,7 @@ const AUTO_DIRECT_CHECKS = 24;
  * returning a dozen dead links can't use up the whole budget before anyone else is tried.
  */
 const AUTO_DIRECT_PER_PROVIDER = 3;
+
 /** Hidden-browser captures before a pick, and while only filling backups. */
 const CAPTURE_POOL = 3;
 const CAPTURE_POOL_BACKUP = 2;
@@ -137,6 +138,8 @@ const CAPTURE_HOLD_MS = 1500;
 const BACKUP_DELAY_MS = 4000;
 /** After the first ready stream, how long something better still in flight is given to land. */
 const GRACE_MS = 350;
+/** The viewer prefers 4K and a 4K stream is still being checked: worth more than a blink. */
+const UHD_GRACE_MS = 2500;
 /** Extra head start given to the user's local library before committing to an online stream. */
 const LOCAL_GRACE_MS = 2500;
 /** ...unless it is the server the viewer chose by hand for this show, which gets a real chance. */
@@ -830,7 +833,10 @@ export class SourceSession {
       pinned?.providerId === c.providerId && !isCircuitOpen(c.providerId) && !recentlyFailed(c.providerId) ? (pinned.manual ? 40 : 20) : 0;
     // Checked last when it already says it is SD: it can only be a fallback.
     const sd = isBelowHd(c) && !this.chosenForShow(c) ? 100 : 0;
-    return learnedRank(c.providerId, this.req.media.kind, this.prio[c.providerId] ?? 0) + affinity - sd;
+    // Settles the order among one server's streams, hardly ever between servers.
+    const want = this.s.preferredQuality;
+    const fit = c.quality ? 2 * (c.quality <= want ? c.quality / want : want / c.quality) : 0;
+    return learnedRank(c.providerId, this.req.media.kind, this.prio[c.providerId] ?? 0) + affinity + fit - sd;
   }
 
   private hasQueuedLocal() {
@@ -874,7 +880,7 @@ export class SourceSession {
       const onlyLocal = !(this.autoDirect < AUTO_DIRECT_CHECKS && (wantMore() || !this.pickKey));
       this.autoDirect++;
       // Round-robin-ish: prefer providers still under their share; past that, the best candidate wins.
-      const underShare = (c: StreamCandidate) => (this.autoByProvider.get(c.providerId) ?? 0) < AUTO_DIRECT_PER_PROVIDER;
+      const underShare = (c: StreamCandidate) => (this.autoByProvider.get(shareKey(c)) ?? 0) < AUTO_DIRECT_PER_PROVIDER;
       const fair =
         !onlyLocal &&
         this.directQueue.some((k) => {
@@ -886,8 +892,8 @@ export class SourceSession {
         onlyLocal ? (c) => isLocalProvider(c.providerId) : fair ? underShare : undefined,
       );
       if (!key) break;
-      const pid = this.cands.get(key)?.providerId;
-      if (pid) this.autoByProvider.set(pid, (this.autoByProvider.get(pid) ?? 0) + 1);
+      const taken = this.cands.get(key);
+      if (taken) this.autoByProvider.set(shareKey(taken), (this.autoByProvider.get(shareKey(taken)) ?? 0) + 1);
       this.launch(key, false);
     }
 
@@ -1134,13 +1140,18 @@ export class SourceSession {
     return this.slowAt == null ? Infinity : SLOW_WAIT_MS - (performance.now() - this.slowAt);
   }
 
+  /** What `c` would score if its check goes well. */
+  private hopeOf(c: StreamCandidate) {
+    const quality = c.quality ?? this.s.preferredQuality;
+    return score({ ...c, probe: { ok: true, latencyMs: 600, quality } }, this.s.preferredQuality, this.prio[c.providerId] ?? 0, this.req).score ?? 0;
+  }
+
   /** Could anything still running plausibly outrank `best`? Then it's worth a short wait. */
   private canBeBeaten(best: StreamCandidate) {
     // A verified downloaded/local file on disk should play immediately with zero grace wait.
     if (isLocalProvider(best.providerId)) return false;
     const bar = (best.score ?? 0) + 3;
-    const hope = (c: StreamCandidate) =>
-      score({ ...c, probe: { ok: true, latencyMs: 600, quality: c.quality ?? this.s.preferredQuality } }, this.s.preferredQuality, this.prio[c.providerId] ?? 0, this.req).score ?? 0;
+    const hope = (c: StreamCandidate) => this.hopeOf(c);
     for (const key of this.inflight.keys()) {
       const c = this.cands.get(key);
       if (c && hope(isEmbed(c) ? { ...c, via: "sniffed", kind: "hls" } : c) > bar) return true;
@@ -1151,6 +1162,17 @@ export class SourceSession {
       if (hope(ghost) > bar) return true;
     }
     return false;
+  }
+
+  /** 4K was asked for, `best` isn't, and a stream that says it is 4K is being checked or next in line. */
+  private uhdPending(best: StreamCandidate) {
+    if (this.s.preferredQuality < 2160 || isLocalProvider(best.providerId) || (best.probe?.quality ?? best.quality ?? 0) >= 2160) return false;
+    const promising = (key: string) => {
+      const c = this.cands.get(key);
+      return !!c && (c.quality ?? 0) >= 2160 && this.hopeOf(c) > (best.score ?? 0);
+    };
+    for (const key of this.inflight.keys()) if (promising(key)) return true;
+    return this.autoDirect < AUTO_DIRECT_CHECKS && this.directQueue.some(promising);
   }
 
   /** Local library or saved downloads are still scanning or probing on this PC: hold off before locking an online stream. */
@@ -1213,9 +1235,11 @@ export class SourceSession {
       ? LOCAL_GRACE_MS - waited
       : this.chosenPending(best)
         ? CHOICE_GRACE_MS - waited
-        : this.canBeBeaten(best)
-          ? GRACE_MS - waited
-          : 0;
+        : this.uhdPending(best)
+          ? UHD_GRACE_MS - waited
+          : this.canBeBeaten(best)
+            ? GRACE_MS - waited
+            : 0;
     clearTimeout(this.graceTimer);
     if (left > 0) {
       this.graceTimer = setTimeout(() => this.commit(), left);

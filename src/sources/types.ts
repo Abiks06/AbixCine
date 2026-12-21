@@ -689,6 +689,12 @@ export interface StreamCandidate {
   identity?: StreamIdentity;
 }
 
+/** Every Stremio addon is a source of its own when places are shared out, though they all come through one provider. */
+export function shareKey(c: StreamCandidate): string {
+  const addon = (c as { addonId?: unknown }).addonId;
+  return typeof addon === "string" ? `${c.providerId}:${addon}` : c.providerId;
+}
+
 export interface StreamIdentity {
   status: "match" | "mismatch" | "unknown";
   /** Measured stream length, seconds. */

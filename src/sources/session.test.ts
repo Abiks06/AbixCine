@@ -159,6 +159,34 @@ describe("source session: picking", () => {
     expect(better.session.getSnapshot().pick?.providerId).toBe("vidrock");
   });
 
+  it("gives a 4K stream time to land when the viewer prefers 4K, and only then", async () => {
+    const pickWith = async (preferredQuality: number) => {
+      const { session } = make(
+        [provider("a", "external", [{ ...direct("a"), quality: 1080 }]), provider("b", "external", [{ ...direct("b"), quality: 2160 }])],
+        { a: { ms: 100 }, b: { ms: 1500, quality: 2160 } },
+        { settings: { ...getSettings(), preferredQuality } },
+      );
+      session.start(1);
+      await tick(1200);
+      const early = session.getSnapshot().pick?.providerId;
+      await tick(1000);
+      return [early, session.getSnapshot().pick?.providerId];
+    };
+    expect(await pickWith(1080)).toEqual(["a", "a"]);
+    expect(await pickWith(2160)).toEqual([undefined, "b"]);
+  });
+
+  it("doesn't wait long for a 4K stream that never answers", async () => {
+    const { session } = make(
+      [provider("a", "external", [{ ...direct("a"), quality: 1080 }]), provider("b", "external", [{ ...direct("b"), quality: 2160 }])],
+      { a: { ms: 100 }, b: { ms: 7000, quality: 2160 } },
+      { settings: { ...getSettings(), preferredQuality: 2160 } },
+    );
+    session.start(1);
+    await tick(2900);
+    expect(session.getSnapshot().pick?.providerId).toBe("a");
+  });
+
   it("never commits to a stream whose first segment won't load", async () => {
     const confirm = vi.fn(async (c: StreamCandidate) => (c.providerId === "vidrock" ? { ok: false, error: "segment HTTP 403" } : { ok: true }));
     const { session } = make(
@@ -690,6 +718,21 @@ describe("source session: audit fixes", () => {
     await tick(100);
     expect(getHealth("hexa-direct").streak ?? 0).toBe(0);
     expect(getHealth("broken").streak).toBeGreaterThan(0);
+  });
+
+  it("gives every addon its own share of the checks", async () => {
+    const from = (addonId: string, n: number) => ({ ...direct("stremio", n), url: `https://${addonId}.example/${n}.m3u8`, addonId }) as StreamCandidate;
+    const asked: string[] = [];
+    const { session } = make([provider("stremio", "external", [1, 2, 3, 4, 5, 6, 7, 8].map((n) => from("one", n)).concat(from("two", 1)))], {}, {
+      probe: async (c, signal) => {
+        asked.push(new URL(c.url).hostname);
+        await sleep(200, signal);
+        return { ...c, probe: { ok: false, latencyMs: 200, error: "no stream" } };
+      },
+    });
+    session.start(1);
+    await tick(50);
+    expect(asked.slice(0, 4)).toContain("two.example");
   });
 
   it("gives every provider a turn before one provider's dead links use up the checks", async () => {
