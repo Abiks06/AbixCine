@@ -13,7 +13,7 @@ const MARK = "abx.libraryCopy.v1";
 /** Belongs to whoever was signed in. An account gets these back from the server by signing in. */
 const ACCOUNT = ["abx.progress.v1", "abx.watchlist.v1"];
 /** Belongs to this PC. */
-const DEVICE = ["abx.collections.v1", "abx.smartOffline.v1", "abx.dismissed.v1", "abx.tasteSeeds.v1", "abx.showSpeed", "abx.driveMatch.v1"];
+const DEVICE = ["abx.collections.v1", "abx.smartOffline.v1", "abx.dismissed.v1", "abx.tasteSeeds.v1", "abx.ratings.v1", "abx.showSpeed", "abx.showQuality", "abx.driveMatch.v1"];
 const EVERY_MS = 30_000;
 
 export interface StoredCopy {
@@ -30,7 +30,8 @@ export function toRestore(copies: StoredCopy[], has: (key: string) => boolean): 
 const sent = new Map<string, string>();
 
 function sync() {
-  const owner = getAuth().user?.id ?? "";
+  // Still the account's once its sign-in expired: a copy without an owner may be given to anyone.
+  const owner = getAuth().owner ?? "";
   for (const store of [...ACCOUNT, ...DEVICE]) {
     const json = localStorage.getItem(store);
     if (json == null) continue;

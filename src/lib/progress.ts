@@ -1,5 +1,5 @@
 import { useMemo, useSyncExternalStore } from "react";
-import { fetchSync, push, registerSync } from "./account";
+import { fetchSync, getAuth, push, pushAll, registerSync } from "./account";
 import type { Audio } from "./settings";
 import type { Media } from "./types";
 import { isFilm } from "./types";
@@ -664,13 +664,49 @@ export function mergeProgressEntry(local: ProgressEntry | undefined, remote: Pro
   };
 }
 
+/** The account last synced on this PC, and when: `{ account, at }`. */
+const SYNCED_KEY = "abx.progressSynced.v1";
+/** What the server accepts as a key. Files that only exist on this PC (`local:...`) stay on it. */
+const SYNCABLE_KEY = /^(?!local:)[a-z]+:[a-z0-9:]+$/i;
+
+function lastSyncedAt(account: string | undefined): number {
+  try {
+    const v = JSON.parse(localStorage.getItem(SYNCED_KEY) || "null") as { account?: string; at?: number } | null;
+    return v?.account === account && typeof v?.at === "number" ? v.at : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Send up titles the server doesn't list, if they were watched since this PC last synced the
+ * account (all of them the first time): as a guest, or while signed out. The server already had
+ * the older ones. If it no longer lists those, they are past the 500 it returns, or another device
+ * deleted them so long ago that it forgot, and sending them again would bring them back.
+ */
+function pushLocalOnly(local: Record<string, ProgressEntry>, remote: ProgressEntry[], startedAt: number) {
+  const account = getAuth().user?.id;
+  const since = lastSyncedAt(account);
+  const listed = new Set(remote.map((r) => r?.media?.key));
+  const missing = Object.entries(local).filter(([k, e]) => !listed.has(k) && SYNCABLE_KEY.test(k) && e?.media?.title && e.updatedAt >= since);
+  pushAll(missing.map(([k, e]) => ({ path: `/progress/${encodeURIComponent(k)}`, method: "PUT", body: e })));
+  try {
+    if (account) localStorage.setItem(SYNCED_KEY, JSON.stringify({ account, at: startedAt }));
+  } catch {
+    /* storage full: they go up again next time, which is harmless */
+  }
+}
+
 registerSync({
+  flush: () => flushProgressSync(),
   // Merge per-episode timestamps across devices rather than letting latest series write destroy older episodes.
-  pull: () =>
-    fetchSync()
+  pull: () => {
+    const startedAt = Date.now();
+    return fetchSync()
       .then((s) => {
         const next = { ...store };
-        for (const r of (Array.isArray(s.progress) ? s.progress : []) as ProgressEntry[]) {
+        const remote = (Array.isArray(s.progress) ? s.progress : []) as ProgressEntry[];
+        for (const r of remote) {
           if (!r?.media?.key) continue;
           const mine = next[r.media.key];
           const merged = mergeProgressEntry(mine, r);
@@ -688,10 +724,12 @@ registerSync({
           const mine = next[t.key];
           if (mine && mine.updatedAt <= t.deletedAt) delete next[t.key];
         }
+        pushLocalOnly(next, remote, startedAt);
         store = next;
         save(true);
       })
-      .catch(() => {}),
+      .catch(() => {});
+  },
   clear: () => {
     pendingSync.forEach((t) => clearTimeout(t));
     pendingSync.clear();

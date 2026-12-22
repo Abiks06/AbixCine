@@ -37,7 +37,8 @@ import {
   type RemoteProbe,
 } from "../../lib/remoteMedia";
 import type * as React from "react";
-import { pickHlsStart } from "../../sources/hd";
+import { levelForHeight } from "../../lib/showQuality";
+import { decodesHere, pickHlsStart } from "../../sources/hd";
 
 /** A stream that hasn't started in this long may drop below HD: the line can't carry it. */
 const HD_START_PATIENCE_MS = 6000;
@@ -76,6 +77,8 @@ export interface StreamEngineContext {
   patchTrackData: (url: string, id: string, entry: TrackCueCache) => void;
   /** Where the viewer asked to go, until the stream is there. */
   pendingSeekRef: React.MutableRefObject<number | null>;
+  /** The picture size the viewer picked, kept across servers and episodes; undefined is Auto. */
+  pinnedHeightRef: React.MutableRefObject<number | undefined>;
   preparingLocal: boolean;
   preparingTorrent: boolean;
   refreshCtlRef: React.MutableRefObject<AbortController | null>;
@@ -157,6 +160,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
     originalLanguage,
     patchTrackData,
     pendingSeekRef,
+    pinnedHeightRef,
     preparingLocal,
     preparingTorrent,
     refreshCtlRef,
@@ -777,8 +781,9 @@ export function useStreamEngine(ctx: StreamEngineContext) {
         lastNetErrCode = undefined;
         const { start, floorBitrate } = pickHlsStart(
           d.levels,
-          getSettings().preferredQuality,
-          (codec, height) => !isHevcCodec(codec) || canDecodeHevc(height),
+          // Not on a version the check found dead.
+          Math.min(getSettings().preferredQuality, target.probe?.worksUpTo ?? Infinity),
+          decodesHere,
         );
         if (start >= 0) hls.startLevel = start;
         // Stay in HD, unless the line can't carry it: a lower picture beats a frozen one.
@@ -792,6 +797,16 @@ export function useStreamEngine(ctx: StreamEngineContext) {
         if (!started.current && stallTimer.current && startGuardRef.current.loaded(performance.now())) armStallRef.current();
         setHlsReady(true);
         setLevels(d.levels.map((l) => ({ height: l.height })));
+        const pinned = levelForHeight(
+          d.levels.map((l) => ({ height: decodesHere(l.videoCodec, l.height) ? l.height : 0 })),
+          pinnedHeightRef.current,
+          target.probe?.worksUpTo,
+        );
+        if (pinned >= 0) {
+          hls.startLevel = pinned;
+          hls.loadLevel = pinned;
+          setLevel(pinned);
+        }
         seekAndPlay();
       });
       hls.on(H.Events.FRAG_LOADED, () => {
@@ -1108,6 +1123,18 @@ export function useStreamEngine(ctx: StreamEngineContext) {
           if (!isCurrentAttach() || shakaRef.current !== player) return;
           setHlsReady(true);
           syncDashTracks();
+          const pinned = levelForHeight(dashHeightsRef.current.map((height) => ({ height })), pinnedHeightRef.current);
+          if (pinned >= 0) {
+            const track = player
+              .getVariantTracks()
+              .filter((t) => t.height === dashHeightsRef.current[pinned])
+              .sort((a, b) => b.bandwidth - a.bandwidth)[0];
+            if (track) {
+              player.configure("abr.enabled", false);
+              player.selectVariantTrack(track, true);
+              setLevel(pinned);
+            }
+          }
           seekAndPlay();
         } catch (err: unknown) {
           handleDashError(err, false);

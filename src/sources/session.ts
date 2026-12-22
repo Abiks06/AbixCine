@@ -12,9 +12,11 @@ import {
   recordLookupFailure,
   recordPlayback,
   recordProbe,
+  rememberedSize,
+  rememberSize,
 } from "./health";
 import { checkStreamIdentity, expectedRuntime, identityApplies, judgeRuntime, type RuntimeExpectation } from "./identity";
-import { isBelowHd } from "./hd";
+import { isBelowHd, isBelowWanted, isOwnSource, STARVED } from "./hd";
 import { isUrlTokenExpired, native, unwrapProxyUrl } from "./native";
 import { clearLocalScanCache } from "./local";
 import {
@@ -47,7 +49,8 @@ import { shareKey, type SourceProvider, type StreamCandidate, type StreamIdentit
  *     briefly: if a direct stream is ready first, none is captured until a backup is wanted.
  *  4. The first ready stream becomes the pick as soon as nothing still in flight could beat it,
  *     after its first segment has been fetched for real (a playlist that answers isn't proof).
- *     A stream known to be below 720p only counts once nothing else is left to try.
+ *     A stream known to be below 720p only counts once nothing else is left to try. One below the
+ *     quality the viewer asked for (720p instead of 1080p) waits a few seconds for a fuller one.
  *  5. Backups keep being checked quietly until `want` ready streams exist, so failover is instant.
  */
 
@@ -106,7 +109,7 @@ export interface SessionDeps {
   /** Check one candidate (captures embeds). */
   probe: (c: StreamCandidate, signal: AbortSignal) => Promise<StreamCandidate>;
   /** Segment-level proof that a stream plays, run on the would-be pick. */
-  confirm: (c: StreamCandidate, signal: AbortSignal) => Promise<{ ok: boolean; quality?: number; error?: string; segTtfbMs?: number }>;
+  confirm: (c: StreamCandidate, signal: AbortSignal) => Promise<{ ok: boolean; quality?: number; error?: string; segTtfbMs?: number; thin?: number; worksUpTo?: number }>;
   /** Re-capture an embed page (stream links expire). */
   capture: (c: StreamCandidate, signal: AbortSignal) => Promise<StreamCandidate>;
   /**
@@ -138,6 +141,13 @@ const CAPTURE_HOLD_MS = 1500;
 const BACKUP_DELAY_MS = 4000;
 /** After the first ready stream, how long something better still in flight is given to land. */
 const GRACE_MS = 350;
+/**
+ * Only a stream below the wanted quality is ready, and a server that may have better is still
+ * answering. The quickest servers need one request, the better ones often three or four.
+ */
+const FULLER_GRACE_MS = 6000;
+/** Up to this many wanted streams, nobody is playing yet: a title page asks for 1, the next episode for 2, playback for 3. */
+const PREVIEW_WANT = 2;
 /** The viewer prefers 4K and a 4K stream is still being checked: worth more than a blink. */
 const UHD_GRACE_MS = 2500;
 /** Extra head start given to the user's local library before committing to an online stream. */
@@ -391,7 +401,7 @@ export class SourceSession {
     if (this.lookupsPending > 0 || this.inflight.size > 0 || this.confirming || this.identityInflight.size > 0) return true;
     if (this.backgroundStopped) return false;
     if (this.waveTimer && this.waveShort()) return true;
-    if (this.directQueue.length > 0 && this.autoDirect < AUTO_DIRECT_CHECKS && this.readyCount() < Math.max(this.target, 1)) return true;
+    if (this.directQueue.length > 0 && this.autoDirect < AUTO_DIRECT_CHECKS && (this.readyCount() < Math.max(this.target, 1) || !this.hasFull())) return true;
     return this.captureQueue.length > 0 && this.readyCount() < this.target && !this.backupsHeld;
   }
 
@@ -811,6 +821,17 @@ export class SourceSession {
     return this.slow.has(candKey(c)) ? TIER_SLOW : TIER_READY;
   }
 
+  /** Smaller than the viewer asked for (or that size in name only), and not a server they chose themselves. */
+  private isShort(c: StreamCandidate) {
+    return (isBelowWanted(c, this.s.preferredQuality) || (c.probe?.thin ?? 0) >= STARVED) && !this.manual.has(candKey(c)) && !this.chosenForShow(c);
+  }
+
+  /** Is a stream in the wanted quality ready? Until one is, direct servers keep being checked. */
+  private hasFull() {
+    for (const c of this.cands.values()) if (isUsable(c) && this.tier(c) === TIER_READY && !this.isShort(c)) return true;
+    return false;
+  }
+
   private chosenForShow(c: StreamCandidate) {
     const pinned = lastPick(this.req);
     return !!pinned?.manual && pinned.providerId === c.providerId;
@@ -872,14 +893,15 @@ export class SourceSession {
     if (this.pickKey && isLocalProvider(this.cands.get(this.pickKey)?.providerId) && this.target < 6) return;
     const wantMore = () => this.readyCount() < this.target;
     const needLocal = () => !this.playedKey && this.hasQueuedLocal();
+    const directWanted = () => this.autoDirect < AUTO_DIRECT_CHECKS && (!this.pickKey || wantMore() || !this.hasFull());
 
     // Direct streams: cheap, so check them as they arrive, best first (and always check late local files).
     while (
       this.directQueue.length &&
       this.running(false) < DIRECT_POOL &&
-      ((this.autoDirect < AUTO_DIRECT_CHECKS && (wantMore() || !this.pickKey)) || needLocal())
+      (directWanted() || needLocal())
     ) {
-      const onlyLocal = !(this.autoDirect < AUTO_DIRECT_CHECKS && (wantMore() || !this.pickKey));
+      const onlyLocal = !directWanted();
       this.autoDirect++;
       // Round-robin-ish: prefer providers still under their share; past that, the best candidate wins.
       const underShare = (c: StreamCandidate) => (this.autoByProvider.get(shareKey(c)) ?? 0) < AUTO_DIRECT_PER_PROVIDER;
@@ -1054,7 +1076,15 @@ export class SourceSession {
     return false;
   }
 
-  private put(c: StreamCandidate) {
+  /** Its size when it last played beats what its server calls it, unless it lists several this time. */
+  private trueSize(c: StreamCandidate): StreamCandidate {
+    if (isOwnSource(c.providerId) || (c.probe?.qualities ?? c.qualities ?? []).length > 1) return c;
+    const q = rememberedSize(this.req, c);
+    return q == null ? c : { ...c, quality: q, ...(c.probe?.ok ? { probe: { ...c.probe, quality: q } } : {}) };
+  }
+
+  private put(raw: StreamCandidate) {
+    const c = this.trueSize(raw);
     const scored = score(c, this.s.preferredQuality, this.prio[c.providerId] ?? 0, this.req);
     this.cands.set(candKey(c), scored);
     this.dirty = true;
@@ -1166,6 +1196,33 @@ export class SourceSession {
     return false;
   }
 
+  /**
+   * `best` is smaller than the viewer asked for, and a direct server that would beat it with the
+   * wanted quality is still coming. A server that has just been failing isn't waited for.
+   */
+  private fullerPending(best: StreamCandidate) {
+    if (!this.isShort(best)) return false;
+    const promising = (c: StreamCandidate | undefined) => !!c && !recentlyFailed(c.providerId) && !this.isShort(c) && this.hopeOf(c) > (best.score ?? 0);
+    for (const key of this.inflight.keys()) {
+      const c = this.cands.get(key);
+      if (promising(c && isEmbed(c) ? { ...c, via: "sniffed", kind: "hls" } : c)) return true;
+    }
+    if (this.autoDirect < AUTO_DIRECT_CHECKS && this.directQueue.some((k) => promising(this.cands.get(k)))) return true;
+    for (const lane of this.lanes.values()) {
+      if (lane.status !== "searching" || lane.category === "embed") continue;
+      if (promising({ providerId: lane.providerId, providerName: lane.name, label: lane.name, url: "pending:", kind: "hls", via: "direct" })) return true;
+    }
+    return false;
+  }
+
+  /** The pick is smaller than wanted, nothing is playing yet, and a stream in the wanted quality has turned up since. */
+  private pickOutgrown() {
+    const pick = this.pickKey ? this.cands.get(this.pickKey) : undefined;
+    if (!pick || this.playedKey || this.target > PREVIEW_WANT || !this.isShort(pick)) return false;
+    const best = this.bestReady();
+    return !!best && this.tier(best) === TIER_READY && !this.isShort(best);
+  }
+
   /** 4K was asked for, `best` isn't, and a stream that says it is 4K (or a 4K-capable lane) is still coming. */
   private uhdPending(best: StreamCandidate) {
     if (this.s.preferredQuality < 2160 || isLocalProvider(best.providerId) || (best.probe?.quality ?? best.quality ?? 0) >= 2160) return false;
@@ -1234,7 +1291,7 @@ export class SourceSession {
   private evaluate() {
     if (this.disposed || !this.started) return;
     this.wakeWave();
-    if (this.pickKey && !this.cands.get(this.pickKey)?.probe?.ok) this.pickKey = undefined;
+    if (this.pickKey && (!this.cands.get(this.pickKey)?.probe?.ok || this.pickOutgrown())) this.pickKey = undefined;
     if (this.pickKey || this.confirming) return;
     const best = this.bestReady();
     if (!best) {
@@ -1247,15 +1304,16 @@ export class SourceSession {
     }
     this.firstReadyAt ??= performance.now();
     const waited = performance.now() - this.firstReadyAt;
-    const left = this.localPending(best)
-      ? LOCAL_GRACE_MS - waited
+    const grace = this.localPending(best)
+      ? LOCAL_GRACE_MS
       : this.chosenPending(best)
-        ? CHOICE_GRACE_MS - waited
+        ? CHOICE_GRACE_MS
         : this.uhdPending(best)
-          ? UHD_GRACE_MS - waited
+          ? UHD_GRACE_MS
           : this.canBeBeaten(best)
-            ? GRACE_MS - waited
+            ? GRACE_MS
             : 0;
+    const left = Math.max(grace, this.fullerPending(best) ? FULLER_GRACE_MS : 0) - waited;
     clearTimeout(this.graceTimer);
     if (left > 0) {
       this.graceTimer = setTimeout(() => this.commit(), left);
@@ -1306,7 +1364,7 @@ export class SourceSession {
     const timer = setTimeout(() => ctl.abort(), CONFIRM_MS);
     this.deps
       .confirm(best, ctl.signal)
-      .catch((e: unknown) => ({ ok: false, error: e instanceof Error ? e.message : "timeout" }) as { ok: boolean; quality?: number; error?: string; segTtfbMs?: number })
+      .catch((e: unknown) => ({ ok: false, error: e instanceof Error ? e.message : "timeout" }) as Awaited<ReturnType<SessionDeps["confirm"]>>)
       .then((res) => {
         clearTimeout(timer);
         cleanup();
@@ -1329,12 +1387,29 @@ export class SourceSession {
         }
         if (res.ok || unsure) {
           if (res.ok) {
-            const quality = cur.probe.quality ?? res.quality;
-            this.put({ ...cur, quality: cur.quality ?? quality, probe: { ...cur.probe, quality, ...(res.segTtfbMs != null ? { segTtfbMs: res.segTtfbMs } : {}) } });
-            // The size only just became known, or it starts slowly: another ready stream may be better now.
-            const doubtful = !this.pickAny && (this.tier(this.cands.get(key)!) === TIER_SD || (res.segTtfbMs ?? 0) > SLOW_SEGMENT_MS);
+            const wasShort = this.isShort(cur);
+            // Its best version turned out dead: it is only as good as the best one that plays.
+            const top = res.worksUpTo;
+            const quality = top ?? cur.probe.quality ?? res.quality;
+            const working = (list?: number[]) => (top != null && list ? { qualities: list.filter((q) => q <= top) } : {});
+            this.put({
+              ...cur,
+              quality: top ?? cur.quality ?? quality,
+              ...working(cur.qualities),
+              probe: {
+                ...cur.probe,
+                quality,
+                ...working(cur.probe.qualities),
+                thin: res.thin ?? (top != null ? undefined : cur.probe.thin),
+                ...(top != null ? { worksUpTo: top } : {}),
+                ...(res.segTtfbMs != null ? { segTtfbMs: res.segTtfbMs } : {}),
+              },
+            });
+            const now = this.cands.get(key)!;
+            // What it really is only just became known, or it starts slowly: another stream may be better now.
+            const doubtful = !this.pickAny && (this.tier(now) === TIER_SD || (res.segTtfbMs ?? 0) > SLOW_SEGMENT_MS || (!wasShort && this.isShort(now)));
             const better = doubtful ? this.bestReady() : undefined;
-            if (doubtful && (!better || candKey(better) !== key)) {
+            if (doubtful && (!better || candKey(better) !== key || (!wasShort && this.fullerPending(better)))) {
               this.pump();
               this.evaluate();
               this.changed();
@@ -1514,15 +1589,23 @@ export class SourceSession {
 
   /**
    * What the player saw: the strongest signal there is. A stream that started is ready whatever
-   * its check said; one that died is failed, and the pick moves on.
+   * its check said; one that died is failed, and the pick moves on. `onlySize`: the stream has just
+   * the one version, so the size seen is the size it is.
    */
-  report(key: string, ok: boolean, info: { latencyMs?: number; quality?: number; error?: string; durationSec?: number } = {}) {
+  report(key: string, ok: boolean, info: { latencyMs?: number; quality?: number; onlySize?: boolean; error?: string; durationSec?: number } = {}) {
     const c = this.cands.get(key);
     if (!c) return;
     if (ok) {
-      const quality = c.probe?.quality ?? info.quality ?? c.quality;
+      const seen = info.onlySize && info.quality && !isOwnSource(c.providerId) ? info.quality : undefined;
+      if (seen) rememberSize(this.req, c, seen);
+      const quality = seen ?? c.probe?.quality ?? info.quality ?? c.quality;
       const latencyMs = c.probe?.ok && c.probe.latencyMs > 0 ? c.probe.latencyMs : (info.latencyMs ?? 0);
-      const live = this.put({ ...c, quality, probe: { ok: true, latencyMs, quality } });
+      const { thin, worksUpTo } = c.probe ?? {};
+      const live = this.put({
+        ...c,
+        quality,
+        probe: { ok: true, latencyMs, quality, ...(thin ? { thin } : {}), ...(worksUpTo ? { worksUpTo } : {}) },
+      });
       // The player's own duration is the best evidence of what is really playing.
       if (this.identityCheck && info.durationSec && Number.isFinite(info.durationSec) && info.durationSec > 0) {
         const durationSec = info.durationSec;

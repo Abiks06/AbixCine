@@ -1,6 +1,6 @@
 import { searchAnime } from "./anilist";
 import { normTitle } from "./format";
-import { searchTmdb } from "./tmdb";
+import { searchTmdb, searchTmdbPeople, type PersonHit } from "./tmdb";
 import type { Media } from "./types";
 import { isFilm } from "./types";
 
@@ -160,6 +160,32 @@ export function searchAll(term: string): Promise<Media[]> {
   inflight.set(id, p);
   return p;
 }
+
+/**
+ * People whose name answers the query, best match first. A photo is required: without one it is
+ * nearly always a one-credit namesake, and "Dune" shouldn't list people called Dune.
+ */
+export function rankPeople(hits: readonly PersonHit[], q: string, max = 6): PersonHit[] {
+  const nq = normTitle(q);
+  return hits
+    .map((p) => ({ p, s: textScore(normTitle(p.name), nq) }))
+    .filter(({ p, s }) => s >= 46 && !!p.photo && p.knownFor.length > 0)
+    .sort((a, b) => b.s + Math.log2(1 + b.p.popularity) * 6 - (a.s + Math.log2(1 + a.p.popularity) * 6))
+    .slice(0, max)
+    .map(({ p }) => p);
+}
+
+/** Actors, directors and writers by name. A failure is an empty list: titles are the main answer. */
+export const searchPeople = (term: string): Promise<PersonHit[]> => {
+  const { text } = parseQuery(term);
+  return searchTmdbPeople(text).then((hits) => rankPeople(hits, text)).catch(() => []);
+};
+
+/** The query is this person's name (or its start), so they belong above any title. */
+export const isPersonQuery = (p: PersonHit | undefined, q: string) => {
+  const nq = normTitle(q);
+  return !!p && nq.includes(" ") && normTitle(p.name).startsWith(nq);
+};
 
 /** Split a title around the part that matches the query, for highlighting. */
 export function matchParts(title: string, q: string): [string, string, string] | null {

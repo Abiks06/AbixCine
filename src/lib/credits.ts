@@ -173,7 +173,7 @@ export function curatePersonCredits<R extends TmdbPersonCreditRaw>(
   cast: R[] | undefined,
   crew: R[] | undefined,
   toMedia: (raw: R) => Media | null,
-  limit = 36,
+  limit = 80,
 ): PersonCredit[] {
   const dept = knownForDepartment?.trim() || "Acting";
   const crewLeads = CREW_DEPARTMENTS.has(dept);

@@ -28,6 +28,7 @@ import { Art } from "./Art";
 import { AudioToggle } from "./AudioToggle";
 import { kindLabel, seedState } from "./Card";
 import { Icon } from "./Icon";
+import { RateButtons } from "./RateButtons";
 import { TitleArt } from "./TitleArt";
 import { TrailerModal } from "./TrailerModal";
 
@@ -282,6 +283,7 @@ function DrawerBody({ media, closing }: { media: Media; closing: boolean }) {
                 >
                   <Icon name={saved ? "check" : "plus"} size={16} />
                 </button>
+                {!unreleased && <RateButtons media={d} aliases={[key, d.canonicalKey]} size="sm" />}
               </div>
 
               {audio && (

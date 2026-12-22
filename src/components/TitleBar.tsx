@@ -2,7 +2,8 @@ import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
-import { leaveGuest, signOut, useAuth } from "../lib/account";
+import { leaveGuest, useAuth } from "../lib/account";
+import { requestSignOut } from "../lib/signOut";
 import { useDownloadBadgeState } from "../lib/downloads";
 import { useOnlineStatus } from "../lib/online";
 import { updateSettings, useSettings, type Settings } from "../lib/settings";
@@ -423,7 +424,7 @@ export function TitleBar({ onOpenPalette }: { onOpenPalette: () => void }) {
                     </div>
                     <button role="menuitem" onClick={() => go("/library?tab=list")}><Icon name="bookmark" size={16} /> My List</button>
                     <button role="menuitem" onClick={() => go("/settings")}><Icon name="gear" size={16} /> Settings</button>
-                    <button role="menuitem" onClick={() => { setMenu(false); void signOut(); }}><Icon name="logout" size={16} /> Sign out</button>
+                    <button role="menuitem" onClick={() => { setMenu(false); void requestSignOut(); }}><Icon name="logout" size={16} /> Sign out</button>
                   </div>
                 </>
               )}

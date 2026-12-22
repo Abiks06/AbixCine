@@ -129,6 +129,14 @@ describe("source ranking", () => {
     expect(fast.score).toBeGreaterThan(slow.score!);
   });
 
+  it("puts a slow 1080p stream ahead of an instant 720p one, but not ahead for someone who asked for 720p", () => {
+    const req = request("test:wanted-quality");
+    const at = (quality: number, latencyMs: number, preferred: number) =>
+      score({ ...candidate("s"), lookupMs: latencyMs, probe: { ok: true, latencyMs: 200, quality } }, preferred, 20, req).score!;
+    expect(at(1080, 9000, 1080)).toBeGreaterThan(at(720, 100, 1080) + 10);
+    expect(at(720, 100, 720)).toBeGreaterThan(at(1080, 9000, 720));
+  });
+
   it("keeps to 4K for someone who asks for it, even when it starts more slowly", () => {
     const req = request("test:uhd");
     const at = (quality: number, segTtfbMs: number) => ({ ok: true, latencyMs: 200, quality, segTtfbMs });

@@ -58,6 +58,7 @@ export interface TitlePick {
 const HKEY = "abx.health.v1";
 const PKEY = "abx.picks.v1";
 const BKEY = "abx.badurls.v1";
+const SKEY = "abx.sizes.v1";
 /** A specific file/stream that failed to play is penalised for a day, without blaming its whole provider. */
 const BAD_URL_MS = 24 * 3600_000;
 /** Cached stream URLs expire quickly because CDN tokens rotate; never replay stale URLs blindly. */
@@ -65,6 +66,7 @@ export const STREAM_URL_TTL_MS = 2 * 3600_000;
 /** Provider-level affinity for a title expires after 7 days. */
 const PICK_TTL_MS = 7 * 24 * 3600_000;
 const MAX_BAD = 200;
+const MAX_SIZES = 300;
 const DECAY = 0.92; // each new event shrinks old counts a little
 const ALPHA = 0.3; // EWMA weight for a new latency sample
 const MAX_PICKS = 400;
@@ -123,6 +125,7 @@ function write(k: string, v: unknown, immediate = false) {
 let health: Record<string, ProviderHealth> = read(HKEY, {});
 let picks: Record<string, TitlePick> = read(PKEY, {});
 let badUrls: Record<string, number> = read(BKEY, {});
+let sizes: Record<string, { q: number; at: number }> = read(SKEY, {});
 
 // One-time scrub of credentials persisted by builds that stored raw Jellyfin URLs.
 (() => {
@@ -360,6 +363,26 @@ export function recordPlayback(req: PlaybackRequest, c: StreamCandidate, ok: boo
 const titleKey = (r: PlaybackRequest) => `${r.media.key}${r.audio ? `:${r.audio}` : ""}`;
 const exactKey = (r: PlaybackRequest) => `${titleKey(r)}:${r.season ?? ""}:${r.episode ?? ""}`;
 
+/** One stream of one server for one title. Its URL won't do: most carry a token that changes every time. */
+const sizeKey = (r: PlaybackRequest, c: Pick<StreamCandidate, "providerId" | "label">) => `${c.providerId}|${exactKey(r)}|${c.label}`;
+
+/** The picture size this stream really had when it played, whatever its server calls it. */
+export function rememberSize(req: PlaybackRequest, c: Pick<StreamCandidate, "providerId" | "label">, q: number) {
+  const now = Date.now();
+  sizes = Object.fromEntries(
+    Object.entries({ ...sizes, [sizeKey(req, c)]: { q, at: now } })
+      .filter(([, s]) => now - s.at < PICK_TTL_MS)
+      .sort((a, b) => b[1].at - a[1].at)
+      .slice(0, MAX_SIZES),
+  );
+  write(SKEY, sizes);
+}
+
+export function rememberedSize(req: PlaybackRequest, c: Pick<StreamCandidate, "providerId" | "label">): number | undefined {
+  const s = sizes[sizeKey(req, c)];
+  return s && Date.now() - s.at < PICK_TTL_MS ? s.q : undefined;
+}
+
 export function lastPick(req: PlaybackRequest): TitlePick | undefined {
   const now = Date.now();
   for (const key of [exactKey(req), titleKey(req)]) {
@@ -457,11 +480,15 @@ export function resetHealth(providerId?: string): void {
       picks = nextPicks;
       write(PKEY, picks);
     }
+    sizes = Object.fromEntries(Object.entries(sizes).filter(([k]) => !k.startsWith(`${providerId}|`)));
+    write(SKEY, sizes);
     return;
   }
   health = {};
   picks = {};
   badUrls = {};
+  sizes = {};
+  write(SKEY, sizes);
   write(HKEY, health);
   write(PKEY, picks);
   write(BKEY, badUrls);

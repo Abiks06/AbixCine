@@ -1,26 +1,26 @@
 import { Fragment, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { Ambient } from "../components/Ambient";
 import { Card, CardSkeleton } from "../components/Card";
 import { ChartLedger } from "../components/ChartLedger";
 import { Hero } from "../components/Hero";
 import { RecRows, useLaneRows } from "../components/RecRows";
-import { GenreShelf, LocalShelf, ProviderShelf } from "../components/DiscoverShelves";
+import { GENRES, GenreShelf, LocalShelf, ProviderShelf } from "../components/DiscoverShelves";
+import { GenreGrid } from "../components/GenreGrid";
 import { Icon } from "../components/Icon";
 import { Row } from "../components/Row";
 import { useAuth } from "../lib/account";
-import { ANIME_FEEDS, loadAnimeFeed, loadHotAnime, peekHotAnime } from "../lib/anilist";
+import { ANIME_FEEDS, animeGenrePage, loadAnimeFeed, loadHotAnime, peekHotAnime } from "../lib/anilist";
 import { useFreshness } from "../lib/fresh";
 import { useSettings } from "../lib/settings";
 import { hotTags, type HotEntry } from "../lib/hot";
-import { FEEDS, hasTmdb, loadFeed, loadHotTmdb, peekHotTmdb } from "../lib/tmdb";
+import { FEEDS, genrePage, hasTmdb, loadFeed, loadHotTmdb, peekHotTmdb, tmdbGenreId, tmdbGenreName, type GenreSort as Sort } from "../lib/tmdb";
 import type { Media } from "../lib/types";
 import { useAsync, useProgressiveFeeds } from "../lib/useAsync";
 import { useNearViewport } from "../lib/useRecommendations";
 import { useSlidingIndicator } from "../lib/useSlidingIndicator";
 
 const NONE: Media[] = [];
-type Sort = "featured" | "rating" | "year" | "title";
 type ViewMode = "editorial" | "archive";
 
 const SORTS: { id: Sort; label: string }[] = [
@@ -54,26 +54,29 @@ function NothingHere({ catalog, busy, onRetry }: { catalog: boolean; busy: boole
   );
 }
 
-function useCatalogFilter(lists: (Media[] | undefined)[]) {
-  const [genre, setGenre] = useState("All");
-  const [sort, setSort] = useState<Sort>("featured");
+/**
+ * Genre and sort live in the address (`?genre=Horror&sort=rating`), so a genre can be linked to,
+ * and opening a title then going Back returns to the same list.
+ */
+function useCatalogFilter(lists: (Media[] | undefined)[], names: readonly string[], canonical: (g: string) => string | undefined) {
+  const [params, setParams] = useSearchParams();
+  const set = (k: string, v: string, none: string) =>
+    setParams(
+      (cur) => {
+        const next = new URLSearchParams(cur);
+        if (v === none) next.delete(k);
+        else next.set(k, v);
+        return next;
+      },
+      { replace: true },
+    );
+  const activeGenre = canonical(params.get("genre") ?? "") ?? "All";
+  const setGenre = (g: string) => set("genre", g, "All");
+  const sort = SORTS.find((s) => s.id === params.get("sort"))?.id ?? "featured";
+  const setSort = (s: Sort) => set("sort", s, "featured");
   const [view, setView] = useState<ViewMode>("editorial");
 
-  const genres = useMemo(() => {
-    const counts = new Map<string, number>();
-    const seen = new Set<string>();
-    for (const xs of lists) {
-      for (const m of xs ?? []) {
-        if (seen.has(m.key)) continue;
-        seen.add(m.key);
-        for (const g of m.genres) counts.set(g, (counts.get(g) ?? 0) + 1);
-      }
-    }
-    const top = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 9).map(([g]) => g);
-    return ["All", ...top];
-  }, [lists]);
-
-  const activeGenre = genres.includes(genre) ? genre : "All";
+  const genres = useMemo(() => ["All", ...names, ...(activeGenre === "All" || names.includes(activeGenre) ? [] : [activeGenre])], [names, activeGenre]);
 
   const filtered = useMemo(() => {
     const map = new Map<string, Media>();
@@ -145,7 +148,7 @@ function BrowseToolbar({
               </button>
             ))}
           </div>
-          {filter.archiveMode && <span className="shelf-note">{count} TITLES</span>}
+          {filter.archiveMode && filter.activeGenre === "All" && <span className="shelf-note">{count} TITLES</span>}
         </div>
       )}
     </div>
@@ -168,7 +171,8 @@ export function Browse({ kind }: { kind: "movie" | "tv" }) {
   });
   const hotItems = useMemo(() => hot.data?.map((e) => e.media), [hot.data]);
   const d = data.items;
-  const filter = useCatalogFilter(d);
+  const filter = useCatalogFilter(d, GENRES[kind === "movie" ? "film" : "series"], (g) => tmdbGenreName(g, kind));
+  const genreId = filter.activeGenre === "All" || !hasTmdb() ? undefined : tmdbGenreId(filter.activeGenre, kind);
   const stage = useMemo(() => d[1] ?? NONE, [d[1]]); // eslint-disable-line react-hooks/exhaustive-deps
   const empty = !data.loading && d.every((x) => !x?.length);
   const [laterRef, laterNear] = useNearViewport<HTMLDivElement>();
@@ -181,16 +185,23 @@ export function Browse({ kind }: { kind: "movie" | "tv" }) {
         <Hero items={stage} label={kind === "movie" ? "Popular films" : "Popular series"} loading={!data.settled[1] && !d[1]} />
       )}
       <BrowseToolbar
-        title={kind === "movie" ? "Films" : "TV"}
-        accent={kind === "movie" ? "catalog" : "series"}
+        title={filter.activeGenre !== "All" ? filter.activeGenre : kind === "movie" ? "Films" : "TV"}
+        accent={filter.activeGenre !== "All" ? (kind === "movie" ? "films" : "series") : kind === "movie" ? "catalog" : "series"}
         filter={filter}
         count={filter.filtered.length}
       />
 
       <div className="shelves pad">
-        {empty && <NothingHere catalog={hasTmdb()} busy={data.loading} onRetry={data.reload} />}
+        {empty && !genreId && <NothingHere catalog={hasTmdb()} busy={data.loading} onRetry={data.reload} />}
 
-        {filter.archiveMode && !empty ? (
+        {genreId ? (
+          <GenreGrid
+            key={`${kind}:${genreId}:${filter.sort}`}
+            id={`${kind}:${genreId}:${filter.sort}`}
+            load={(page) => genrePage(kind, genreId, filter.sort, page)}
+            fallback={filter.filtered}
+          />
+        ) : filter.archiveMode && !empty ? (
           filter.filtered.length === 0 && data.loading ? (
             <div className="grid">{Array.from({ length: 12 }, (_, i) => <CardSkeleton key={i} variant="poster" />)}</div>
           ) : filter.filtered.length === 0 ? (
@@ -245,6 +256,7 @@ export function Browse({ kind }: { kind: "movie" | "tv" }) {
 }
 
 const ANIME_LANE = ["anime"] as const;
+const animeGenre = (g: string) => GENRES.anime.find((x) => x.toLowerCase() === g.toLowerCase());
 
 export function Anime() {
   const fresh = useFreshness();
@@ -254,7 +266,8 @@ export function Anime() {
     { keepPrevious: true },
   );
   const d = data.items;
-  const filter = useCatalogFilter(d);
+  const filter = useCatalogFilter(d, GENRES.anime, animeGenre);
+  const genre = filter.activeGenre === "All" ? undefined : filter.activeGenre;
   const stage = useMemo(() => d[1] ?? NONE, [d[1]]); // eslint-disable-line react-hooks/exhaustive-deps
   const empty = !data.loading && d.every((x) => !x?.length);
   const [laterRef, laterNear] = useNearViewport<HTMLDivElement>();
@@ -268,16 +281,23 @@ export function Anime() {
       {filter.archiveMode && filter.filtered[0] && <Ambient media={filter.filtered[0]} />}
       {!filter.archiveMode && <Hero items={stage} label="This season" loading={!data.settled[1] && !d[1]} />}
       <BrowseToolbar
-        title="Anime"
-        accent="simulcasts"
+        title={genre ?? "Anime"}
+        accent={genre ? "anime" : "simulcasts"}
         filter={filter}
         count={filter.filtered.length}
       />
 
       <div className="shelves pad">
-        {empty && <NothingHere catalog busy={data.loading} onRetry={data.reload} />}
+        {empty && !genre && <NothingHere catalog busy={data.loading} onRetry={data.reload} />}
 
-        {filter.archiveMode && !empty ? (
+        {genre ? (
+          <GenreGrid
+            key={`anime:${genre}:${filter.sort}`}
+            id={`anime:${genre}:${filter.sort}`}
+            load={(page) => animeGenrePage(genre, filter.sort, page)}
+            fallback={filter.filtered}
+          />
+        ) : filter.archiveMode && !empty ? (
           filter.filtered.length === 0 && data.loading ? (
             <div className="grid">{Array.from({ length: 12 }, (_, i) => <CardSkeleton key={i} variant="poster" />)}</div>
           ) : (

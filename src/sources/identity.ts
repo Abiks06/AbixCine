@@ -1,5 +1,6 @@
 import { hasTmdb, tmdbSeason } from "../lib/tmdb";
 import { isFilm, type MediaDetail, type PlaybackRequest } from "../lib/types";
+import { hlsVariants, versionsToPlay } from "./hd";
 import type { StreamCandidate, StreamIdentity } from "./types";
 
 /**
@@ -107,7 +108,7 @@ async function fetchText(url: string, signal: AbortSignal): Promise<{ text: stri
 }
 
 /**
- * How long a stream runs, read from its playlist (HLS: master → first variant, summing segment
+ * How long a stream runs, read from its playlist (HLS: master → the version that would play, summing segment
  * lengths; DASH: the manifest's duration). Null when it can't be told. Through the local proxy
  * these playlists are usually already cached from the stream's own check.
  */
@@ -122,11 +123,13 @@ export async function measureStreamDuration(c: StreamCandidate, signal?: AbortSi
     if (!got) return null;
     if (c.kind === "dash" || /<MPD[\s>]/i.test(got.text.slice(0, 4096))) return dashManifestDuration(got.text);
     if (got.text.includes("#EXT-X-STREAM-INF")) {
-      const lines = got.text.split(/\r?\n/).map((l) => l.trim());
-      const at = lines.findIndex((l) => l.startsWith("#EXT-X-STREAM-INF"));
-      const variant = lines.slice(at + 1).find((l) => l && !l.startsWith("#"));
-      if (!variant) return null;
-      got = await fetchText(new URL(variant, got.url).toString(), ctl.signal);
+      // The one the play check reads too, so it is usually cached. All versions run equally long.
+      const master = got;
+      got = null;
+      for (const v of versionsToPlay(hlsVariants(master.text))) {
+        got = await fetchText(new URL(v.uri, master.url).toString(), ctl.signal);
+        if (got) break;
+      }
       if (!got) return null;
     }
     return hlsPlaylistDuration(got.text);

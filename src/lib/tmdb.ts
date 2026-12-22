@@ -41,6 +41,16 @@ interface TmdbRawMedia {
   popularity?: number;
 }
 
+interface TmdbPersonHitRaw {
+  id?: number;
+  media_type?: string;
+  name?: string;
+  profile_path?: string | null;
+  known_for_department?: string;
+  known_for?: { title?: string; name?: string }[];
+  popularity?: number;
+}
+
 interface TmdbListResponse {
   results?: TmdbRawMedia[];
 }
@@ -189,6 +199,12 @@ export function tmdbGenreId(name: string, kind: "movie" | "tv"): number | undefi
   return id && !TV_ONLY.has(Number(id)) && Number(id) !== 10770 ? Number(id) : undefined;
 }
 
+/** The one spelling a genre goes by here, whichever way TMDB wrote it ("Science Fiction" is "Sci-Fi"). */
+export function tmdbGenreName(name: string, kind: "movie" | "tv"): string | undefined {
+  const id = tmdbGenreId(name, kind);
+  return id ? GENRES[id] : undefined;
+}
+
 const list = (rows: TmdbRawMedia[] | undefined, kind?: "movie" | "tv") => (rows ?? []).map((r) => toMedia(r, kind)).filter(Boolean) as Media[];
 
 type Feed = { id: string; title: string; path: string; kind?: "movie" | "tv"; params?: Record<string, string | number>; /** minutes */ ttl?: number; allowUnreleased?: boolean };
@@ -281,6 +297,36 @@ export async function searchTmdb(q: string): Promise<Media[]> {
   });
 }
 
+export interface PersonHit {
+  id: number;
+  name: string;
+  photo?: string;
+  /** TMDB's department: "Acting", "Directing"… */
+  department?: string;
+  /** Up to three titles they're best known for. */
+  knownFor: string[];
+  popularity: number;
+}
+
+/** People by name. It asks exactly what searchTmdb asks, so run together they share one request. */
+export async function searchTmdbPeople(q: string): Promise<PersonHit[]> {
+  const cleanQ = q.trim().toLowerCase();
+  if (!cleanQ || !hasTmdb()) return [];
+  return cached(`tmdb:people:v1:${cleanQ}`, 30 * 60_000, async () => {
+    const r = await get<{ results?: TmdbPersonHitRaw[] }>("/search/multi", { query: q.trim(), include_adult: "false" });
+    return (r.results ?? [])
+      .filter((p) => p.media_type === "person" && Number.isInteger(p.id) && !!p.name)
+      .map((p) => ({
+        id: p.id as number,
+        name: p.name as string,
+        photo: img(p.profile_path, "w185"),
+        department: p.known_for_department || undefined,
+        knownFor: (p.known_for ?? []).map((k) => k.title || k.name).filter((t): t is string => Boolean(t)).slice(0, 3),
+        popularity: p.popularity ?? 0,
+      }));
+  });
+}
+
 /** The user's region, for age ratings and release dates (see region.ts); US as the fallback. */
 const region = userRegion;
 
@@ -340,6 +386,22 @@ export function localTitles(kind: "movie" | "tv", country = region()): Promise<M
 /** The most popular titles in one genre. */
 export function genreTitles(kind: "movie" | "tv", genreId: number): Promise<Media[]> {
   return tmdbDiscover(kind, { with_genres: genreId, sort_by: "popularity.desc", "vote_count.gte": 80 }, 360);
+}
+
+export type GenreSort = "featured" | "rating" | "year" | "title";
+
+/** One page of a whole genre, for browsing past the few titles the shelves happen to hold. */
+export function genrePage(kind: "movie" | "tv", genreId: number, sort: GenreSort, page: number): Promise<Media[]> {
+  const film = kind === "movie";
+  const order = {
+    featured: "popularity.desc",
+    rating: "vote_average.desc",
+    year: film ? "primary_release_date.desc" : "first_air_date.desc",
+    title: film ? "title.asc" : "name.asc",
+  }[sort];
+  // Enough votes for a rating to mean something, and few enough for something new to show up.
+  const votes = { featured: 20, rating: film ? 500 : 200, year: 5, title: film ? 200 : 80 }[sort];
+  return tmdbDiscover(kind, { with_genres: genreId, sort_by: order, "vote_count.gte": votes, page }, 180);
 }
 
 export async function tmdbDetail(key: string): Promise<MediaDetail> {
@@ -575,7 +637,7 @@ export async function tmdbPerson(id: number, fallbackName?: string): Promise<Per
     return fallbackName ? { id, source: "tmdb", name: fallbackName, credits: [] } : null;
   }
   try {
-    return await cached(`tmdb:person:v3:${id}`, 6 * HOUR, async () => {
+    return await cached(`tmdb:person:v4:${id}`, 6 * HOUR, async () => {
       const r = await get<{
         id?: number;
         name?: string;

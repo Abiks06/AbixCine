@@ -109,7 +109,7 @@ export function ProviderShelf({ kinds }: { kinds: readonly TmdbKind[] }) {
   );
 }
 
-const GENRES: Record<Lane, string[]> = {
+export const GENRES: Record<Lane, string[]> = {
   film: ["Action", "Adventure", "Animation", "Comedy", "Crime", "Documentary", "Drama", "Family", "Fantasy", "History", "Horror", "Music", "Mystery", "Romance", "Sci-Fi", "Thriller", "War", "Western"],
   series: ["Action & Adventure", "Animation", "Comedy", "Crime", "Documentary", "Drama", "Family", "Mystery", "Sci-Fi & Fantasy", "War & Politics", "Western"],
   anime: ["Action", "Adventure", "Comedy", "Drama", "Fantasy", "Horror", "Mecha", "Music", "Mystery", "Psychological", "Romance", "Sci-Fi", "Slice of Life", "Sports", "Supernatural", "Thriller"],

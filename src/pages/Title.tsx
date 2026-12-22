@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
-import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { AudioToggle } from "../components/AudioToggle";
 import { Ambient } from "../components/Ambient";
 import { Art, sized } from "../components/Art";
@@ -11,7 +11,7 @@ import { SmartOfflinePill } from "../components/SmartOfflinePill";
 import { DownloadMenu } from "../components/DownloadMenu";
 import { openQualityReviewModal } from "../components/DownloadQualityModal";
 import { Icon } from "../components/Icon";
-import { PersonModal, type PersonTarget } from "../components/PersonModal";
+import { RateButtons } from "../components/RateButtons";
 import { SmartSource } from "../components/SmartSource";
 import { TitleArt } from "../components/TitleArt";
 import { TrailerModal } from "../components/TrailerModal";
@@ -27,6 +27,8 @@ import { useHotRank } from "../lib/useHotRank";
 import { cancelAllDownloads, computeSeasonDownloadProgress, findDownloadedEpisode, findOfflineDetail, fmtSpeed, pauseAllDownloads, refreshDownloads, resumeAllDownloads, useDownloadsForMedia } from "../lib/downloads";
 import { fmtAirBadge, fmtAgo, fmtDate, fmtLocal, fmtMoney, fmtRuntime, languageName } from "../lib/format";
 import { epKey, getEpisodesMap, isDone, markEpisodeWatched, markSeasonWatched, restoreProgress, RESUME_MIN_SEC, useMatchedProgress, useProgressStore } from "../lib/progress";
+import { genreHref } from "../lib/genre";
+import { useOpenPerson } from "../lib/person";
 import { getTrackingState, useAiringRadar } from "../lib/airing";
 import { openExternal } from "../lib/external";
 import { useSourceSession } from "../sources/useSourceSession";
@@ -199,11 +201,10 @@ export function Title() {
   useEffect(() => () => clearTimeout(swapTimer.current), []);
   const [view, setView] = useState<EpView | null>(loadView);
   const [synopsisFull, setSynopsisFull] = useState(false);
-  const [activePerson, setActivePerson] = useState<PersonTarget | null>(null);
+  const openPerson = useOpenPerson();
 
   useEffect(() => {
     setSynopsisFull(false);
-    setActivePerson(null);
   }, [key]);
 
   const collectionRes = useAsync(
@@ -451,7 +452,15 @@ export function Title() {
           <div className="tp-info">
             <div className="kicker">
               <b>{kindLabel(d.kind, d.format)}</b>
-              {d.genres.length > 0 && <><i /><span>{d.genres.slice(0, 3).join(" · ")}</span></>}
+              {d.genres.length > 0 && <><i /><span>{d.genres.slice(0, 3).map((g, i) => {
+                const href = genreHref(d.key, g);
+                return (
+                  <Fragment key={g}>
+                    {i > 0 && " · "}
+                    {href ? <Link className="genre-link" to={href} viewTransition title={`Browse ${g}`}>{g}</Link> : g}
+                  </Fragment>
+                );
+              })}</span></>}
               {d.seasonLabel && <><i /><span>{d.seasonLabel}</span></>}
             </div>
 
@@ -539,6 +548,7 @@ export function Title() {
                 <Icon name={saved ? "check" : "bookmark"} size={17} /> {saved ? "In My List" : "My List"}
               </button>
               <CollectionPicker media={d} iconOnly />
+              {!unreleasedFilm && <RateButtons media={d} aliases={[key, d.canonicalKey]} />}
               {isYouTubeId(d.trailerYouTubeId) && (
                 <button type="button" className="btn glass icon" onClick={() => setTrailerOpen(true)} aria-haspopup="dialog" aria-label="Watch trailer" title="Watch trailer"><Icon name="film" size={17} /></button>
               )}
@@ -1266,7 +1276,7 @@ export function Title() {
                         className="person person-btn"
                         style={{ ["--i" as string]: Math.min(i, 10) }}
                         onClick={() =>
-                          setActivePerson({
+                          openPerson({
                             id: c.id,
                             source: c.source ?? (anime ? "anilist" : "tmdb"),
                             name: c.actor || c.name,
@@ -1320,7 +1330,7 @@ export function Title() {
                   className="person person-btn"
                   style={{ ["--i" as string]: Math.min(i, 10) }}
                   onClick={() =>
-                    setActivePerson({
+                    openPerson({
                       id: c.id,
                       source: c.source ?? (anime ? "anilist" : "tmdb"),
                       name: c.actor || c.name,
@@ -1345,7 +1355,7 @@ export function Title() {
                       className="person crew person-btn"
                       style={{ ["--i" as string]: Math.min(i, 10) }}
                       onClick={() =>
-                        setActivePerson({
+                        openPerson({
                           id: c.id,
                           source: c.source ?? (anime ? "anilist" : "tmdb"),
                           name: c.name,
@@ -1376,7 +1386,7 @@ export function Title() {
                           type="button"
                           className="tp-credit tp-credit-btn"
                           onClick={() =>
-                            setActivePerson({
+                            openPerson({
                               id: (person as { id?: number }).id,
                               source: (person as { source?: "tmdb" | "anilist" }).source ?? (anime ? "anilist" : "tmdb"),
                               name: person.name,
@@ -1437,7 +1447,6 @@ export function Title() {
       {trailerOpen && isYouTubeId(d.trailerYouTubeId) && (
         <TrailerModal id={d.trailerYouTubeId} title={d.title} onClose={() => setTrailerOpen(false)} />
       )}
-      <PersonModal person={activePerson} onClose={() => setActivePerson(null)} />
     </div>
   );
 }

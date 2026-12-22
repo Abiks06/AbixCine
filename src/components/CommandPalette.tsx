@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Art, sized } from "./Art";
-import { getAuth, leaveGuest, signOut } from "../lib/account";
+import { getAuth, leaveGuest } from "../lib/account";
+import { requestSignOut } from "../lib/signOut";
 import { getTrackingState, useAiringMap, useNowMinute } from "../lib/airing";
 import { encodeKey, isUnreleasedMedia } from "../lib/catalog";
 import { groupDownloadedTitles, useDownloadedItems } from "../lib/downloads";
 import { useAllProgress } from "../lib/progress";
 import { playHref } from "../lib/play";
-import { matchParts, peekSearch, searchAll } from "../lib/search";
+import { useOpenPerson } from "../lib/person";
+import { isPersonQuery, matchParts, peekSearch, searchAll, searchPeople } from "../lib/search";
+import type { PersonHit } from "../lib/tmdb";
 import { rememberQuery, rememberTitle, useSearchHistory } from "../lib/history";
 import { previewLight, tonesFor } from "../lib/light";
 import { getSettings, updateSettings } from "../lib/settings";
@@ -16,13 +19,15 @@ import type { Media } from "../lib/types";
 import { toggleList, useSaved, useWatchlist } from "../lib/watchlist";
 import { kindLabel, seedState } from "./Card";
 import { Icon } from "./Icon";
+import { personJob } from "./PeopleRow";
 
 interface Item {
   id: string;
-  group: "Recent" | "Titles" | "Actions";
+  group: "Recent" | "People" | "Titles" | "Actions";
   label: string;
   hint?: string;
   icon?: string;
+  photo?: string;
   media?: Media;
   run: () => void;
   /** Ctrl+Enter: start playing instead of opening the title page. */
@@ -65,6 +70,8 @@ function CommandPaletteInner({ open, onClose }: { open: boolean; onClose: () => 
   const nav = useNavigate();
   const [q, setQ] = useState("");
   const [results, setResults] = useState<Media[]>([]);
+  const [people, setPeople] = useState<{ q: string; hits: PersonHit[] }>({ q: "", hits: [] });
+  const openPerson = useOpenPerson();
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const [sel, setSel] = useState(0);
@@ -115,16 +122,22 @@ function CommandPaletteInner({ open, onClose }: { open: boolean; onClose: () => 
       return setResults([]);
     }
     // Already answered this session: show it on this keystroke, no debounce.
+    let live = true;
+    const findPeople = () => void searchPeople(term).then((hits) => live && setPeople({ q: term, hits: hits.slice(0, 3) }));
     const hit = peekSearch(term);
     if (hit) {
       setBusy(false);
-      return setResults(hit);
+      setResults(hit);
+      findPeople();
+      return () => {
+        live = false;
+      };
     }
-    let live = true;
     setBusy(true);
     const t = setTimeout(
-      () =>
-        searchAll(term)
+      () => {
+        findPeople();
+        void searchAll(term)
           .then((r) => {
             if (!live) return;
             setResults(r);
@@ -135,7 +148,8 @@ function CommandPaletteInner({ open, onClose }: { open: boolean; onClose: () => 
             setResults([]);
             setFailed(true);
             setBusy(false);
-          }),
+          });
+      },
       180,
     );
     return () => {
@@ -164,7 +178,7 @@ function CommandPaletteInner({ open, onClose }: { open: boolean; onClose: () => 
       { id: "autoplay", group: "Actions", label: `Autoplay next episode: turn ${s.autoplayNext ? "off" : "on"}`, icon: "next", run: () => updateSettings({ autoplayNext: !s.autoplayNext }) },
       { id: "motion", group: "Actions", label: `${s.reduceMotion ? "Enable" : "Reduce"} motion`, icon: "spark", run: () => updateSettings({ reduceMotion: !s.reduceMotion }) },
       getAuth().user
-        ? { id: "signout", group: "Actions", label: "Sign out", icon: "logout", run: () => void signOut() }
+        ? { id: "signout", group: "Actions", label: "Sign out", icon: "logout", run: () => void requestSignOut() }
         : { id: "signin", group: "Actions", label: "Sign in to sync", icon: "user", run: () => leaveGuest() },
     ];
     const title = (m: Media, hint: string, remember: boolean): Item => ({
@@ -217,7 +231,22 @@ function CommandPaletteInner({ open, onClose }: { open: boolean; onClose: () => 
       .slice(0, 4);
     const localKeys = new Set(localHits.map((x) => x.media.key));
 
+    const persons = (people.q === term ? people.hits : []).map((p): Item => ({
+      id: `p:${p.id}`,
+      group: "People",
+      label: p.name,
+      hint: [personJob(p), p.knownFor[0]].filter(Boolean).join(" · "),
+      icon: "user",
+      photo: p.photo,
+      run: () => {
+        rememberQuery(term);
+        openPerson({ id: p.id, source: "tmdb", name: p.name, photo: p.photo, role: personJob(p) });
+      },
+    }));
+    const personFirst = isPersonQuery(people.hits[0], term);
+
     return [
+      ...(personFirst ? persons : []),
       ...localHits.map(({ media, sourceHint }) => {
         const st = getTrackingState(media, progressByKey.get(media.key), airingMap[media.key], nowMs);
         return title(media, [sourceHint, st.badge].filter(Boolean).join(" · "), true);
@@ -229,11 +258,12 @@ function CommandPaletteInner({ open, onClose }: { open: boolean; onClose: () => 
       ...(results.length > 0
         ? [{ id: "all", group: "Titles", label: `See all ${results.length} results for “${term}”`, icon: "search", run: () => (rememberQuery(term), nav(`/search?q=${encodeURIComponent(term)}`, { viewTransition: true })) } satisfies Item]
         : []),
+      ...(personFirst ? [] : persons),
       ...actions.filter((a) => a.label.toLowerCase().includes(low)),
     ];
     // `open` refreshes the action labels (they read settings) each time the palette opens.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [low, results, history, open, dlItems, watchlist, allProgress, airingMap, nowMs]);
+  }, [low, results, people, history, open, dlItems, watchlist, allProgress, airingMap, nowMs]);
 
   useEffect(() => setSel(0), [q, results]);
   useEffect(() => {
@@ -363,6 +393,8 @@ function CommandPaletteInner({ open, onClose }: { open: boolean; onClose: () => 
                   >
                     {it.media ? (
                       <span className="pal-thumb" style={it.media.poster ? { backgroundImage: `url(${sized(it.media.poster, "w92")})` } : { ["--h" as string]: it.media.hue ?? 260 }} />
+                    ) : it.photo ? (
+                      <span className="pal-thumb round" style={{ backgroundImage: `url(${it.photo})` }} />
                     ) : (
                       <span className="pal-icon"><Icon name={it.icon ?? "arrowR"} size={16} /></span>
                     )}

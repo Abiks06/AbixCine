@@ -27,7 +27,9 @@ import {
   switchDownloadToNextServer,
   useDownloadsForMedia,
 } from "../lib/downloads";
+import { estimateDownloadSize, wontFit } from "../lib/downloadSize";
 import { fmtSize } from "../lib/library";
+import { freeBytes } from "../lib/smartOffline";
 import type { DownloadFormat, DownloadQualityPolicy } from "../lib/settings";
 import { toast } from "../lib/toast";
 import type { MediaDetail, PlaybackRequest } from "../lib/types";
@@ -67,6 +69,7 @@ export function DownloadMenu({
   const { jobs, items, root, switchingIds } = useDownloadsForMedia(canonicalKey, req.media.key);
   const [showServers, setShowServers] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [free, setFree] = useState<number>();
   const wrapRef = useRef<HTMLDivElement>(null);
   const resolveAbortRef = useRef<(() => void) | null>(null);
 
@@ -114,7 +117,27 @@ export function DownloadMenu({
     [snap, targetQuality],
   );
 
+  useEffect(() => {
+    if (!desktop || !open) return;
+    let live = true;
+    void freeBytes().then((n) => live && setFree(n ?? undefined));
+    return () => {
+      live = false;
+    };
+  }, [desktop, open, root]);
+
   if (!desktop) return null;
+
+  const best = ranked[0];
+  const sizeAt = (q: number) =>
+    estimateDownloadSize({
+      quality: q,
+      runtime: detail?.runtime,
+      fileBytes: q === targetQuality && best && candidateMeetsTargetQuality(best, q) ? best.sizeBytes : undefined,
+      saved: req.episode != null ? items : [],
+    });
+  const size1 = sizeAt(targetQuality);
+  const tight = wontFit(size1, free);
 
   const activeJob = findDownloadJob(req, undefined, jobs);
   const savedEntries = findDownloadedEntries(req, items);
@@ -343,7 +366,7 @@ export function DownloadMenu({
                     type="button"
                     className={`chip ${targetQuality === q ? "on" : ""}`}
                     onClick={() => dlPrefs.setQuality(q)}
-                    title={`Target ${q >= 2160 ? "4K" : `${q}p`}`}
+                    title={((s) => `Target ${q >= 2160 ? "4K" : `${q}p`}${s ? `, about ${fmtSize(s.bytes)}` : ""}`)(sizeAt(q))}
                   >
                     {q >= 2160 ? "4K" : `${q}p`}
                   </button>
@@ -391,6 +414,12 @@ export function DownloadMenu({
                 ))}
               </div>
             </div>
+            {!saved && (size1 || free != null) && (
+              <div className={`dl-size ${tight ? "warn" : ""}`} role={tight ? "status" : undefined}>
+                {[size1 && `${size1.exact ? "" : "About "}${fmtSize(size1.bytes)}`, free != null && `${fmtSize(free)} free on this drive`].filter(Boolean).join(" · ")}
+                {tight && ". It may not fit: free some space or pick a smaller quality."}
+              </div>
+            )}
           </div>
 
           {saved && (

@@ -4,10 +4,10 @@ import { encodeKey, isUnreleasedMedia } from "../lib/catalog";
 import { burst } from "../lib/burst";
 import { playHref } from "../lib/play";
 import { toggleList, useSaved } from "../lib/watchlist";
-import { peekSearch, searchAll } from "../lib/search";
+import { isPersonQuery, peekSearch, searchAll, searchPeople } from "../lib/search";
 import { loadHotAnime, peekHotAnime } from "../lib/anilist";
 import { mergeHot, type HotEntry } from "../lib/hot";
-import { hasTmdb, loadHotTmdb, peekHotTmdb } from "../lib/tmdb";
+import { hasTmdb, loadHotTmdb, peekHotTmdb, type PersonHit } from "../lib/tmdb";
 import { useAsync } from "../lib/useAsync";
 import { clearHistory, forgetQuery, rememberQuery, rememberTitle, useSearchHistory } from "../lib/history";
 import type { Media } from "../lib/types";
@@ -15,6 +15,7 @@ import { Ambient } from "../components/Ambient";
 import { Art } from "../components/Art";
 import { Card, CardSkeleton, kindLabel, seedState, tagForMorph } from "../components/Card";
 import { Icon } from "../components/Icon";
+import { PeopleRow } from "../components/PeopleRow";
 
 const TABS = [
   { id: "all", label: "All" },
@@ -85,9 +86,12 @@ export function Search() {
   const writeParams = useRef(setParams);
   writeParams.current = setParams;
   const urlQ = params.get("q") ?? "";
+  const urlQRef = useRef(urlQ);
+  urlQRef.current = urlQ;
   const [q, setQ] = useState(urlQ);
   const [tab, setTab] = useState<Tab>("all");
   const [results, setResults] = useState<Media[] | null>(() => (urlQ ? peekSearch(urlQ) ?? null : null));
+  const [people, setPeople] = useState<{ q: string; hits: PersonHit[] }>({ q: "", hits: [] });
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -108,20 +112,28 @@ export function Search() {
   // Debounced search across both catalogs; the latest query wins.
   useEffect(() => {
     const term = q.trim();
-    writeParams.current(term ? { q: term } : {}, { replace: true });
+    // Only when it changed: writing it back on arrival would drop the rest of the address.
+    if (term !== urlQRef.current) writeParams.current(term ? { q: term } : {}, { replace: true });
     setFailed(false);
     if (term.length < 2) {
       setBusy(false);
       return setResults(null);
     }
+    let live = true;
+    // Films, series and people come back in one TMDB answer, so asking for both costs nothing more.
+    const findPeople = () => void searchPeople(term).then((hits) => live && setPeople({ q: term, hits }));
     const hit = peekSearch(term);
     if (hit) {
       setBusy(false);
-      return setResults(hit);
+      setResults(hit);
+      findPeople();
+      return () => {
+        live = false;
+      };
     }
-    let live = true;
     setBusy(true);
     const t = setTimeout(async () => {
+      findPeople();
       try {
         const r = await searchAll(term);
         if (!live) return;
@@ -151,6 +163,10 @@ export function Search() {
     rememberQuery(q);
     rememberTitle(m);
   };
+  const shownPeople = results && active === "all" && people.q === q.trim() ? people.hits : [];
+  // Typed someone's name: they are the answer, above whatever titles share a word with it.
+  const personFirst = isPersonQuery(shownPeople[0], q);
+  const peopleRow = <PeopleRow people={shownPeople} onOpen={() => rememberQuery(q)} />;
   // The best match gets a banner of its own; the rest fill the grid.
   const top = shown[0];
   const rest = top?.backdrop ? shown.slice(1) : shown;
@@ -172,7 +188,7 @@ export function Search() {
               nav(`/title/${encodeKey(top.key)}`, { viewTransition: true, state: seedState(top) });
             }
           }}
-          placeholder="Search films, series and anime"
+          placeholder="Search films, series, anime and people"
           spellCheck={false}
           aria-label="Search"
         />
@@ -256,6 +272,8 @@ export function Search() {
             </button>
           </div>
         )
+      ) : shown.length === 0 && shownPeople.length > 0 ? (
+        peopleRow
       ) : shown.length === 0 ? (
         busy ? null : (
           <div className="empty">
@@ -266,6 +284,7 @@ export function Search() {
         )
       ) : (
         <div className={`results ${busy ? "stale" : ""}`}>
+          {personFirst && peopleRow}
           {top?.backdrop && (
             <div className="top-hit-box" key={top.key}>
             <Link className="top-hit" to={`/title/${encodeKey(top.key)}`} state={seedState(top)} viewTransition onClick={(e) => (tagForMorph(e), opened(top))}>
@@ -287,6 +306,7 @@ export function Search() {
             <TopHitActions media={top} onOpen={() => opened(top)} />
             </div>
           )}
+          {!personFirst && peopleRow}
           <div className="grid" key={`${active}`}>
             {rest.map((m, i) => (
               <Card key={m.key} media={m} index={i} onOpen={() => opened(m)} sub={m.seasonCount ? <><span className="badge">Series</span>All seasons</> : undefined} />

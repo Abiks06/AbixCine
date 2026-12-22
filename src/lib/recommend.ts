@@ -1,3 +1,4 @@
+import type { TasteSignals } from "./ratings";
 import { crewJobs, leadJob } from "./credits";
 import type { ProgressEntry } from "./progress";
 import { laneOf, tasteFrom, type Lane } from "./taste";
@@ -68,6 +69,12 @@ export function engagementWeight(p: ProgressEntry, now = Date.now()): number {
   return base * decay;
 }
 
+/** A title someone said they loved stays a strong signal for months, long after a mere watch has faded. */
+const LOVED_HALF_LIFE_DAYS = 180;
+export const lovedWeight = (at: number, now = Date.now()) => 2 * 0.5 ** (Math.max(0, (now - at) / DAY) / LOVED_HALF_LIFE_DAYS);
+
+const NO_SIGNALS: TasteSignals = { loved: [], disliked: [] };
+
 /** Started, barely watched, and left alone for a week: a mild signal against its genres. */
 export function isAbandoned(p: ProgressEntry, now = Date.now()): boolean {
   if (p.finished || p.caughtUp || p.upNext || completedEpisodes(p) > 0) return false;
@@ -75,11 +82,14 @@ export function isAbandoned(p: ProgressEntry, now = Date.now()): boolean {
   return ratio < 0.15 && (now - p.updatedAt) / DAY >= 7;
 }
 
+/** The same show under any of its seasons. */
+const titleId = (m: Media) => (m.kind === "anime" ? baseTitle(m.title ?? "") : m.title?.trim().toLowerCase()) || m.key;
+
 /** One progress entry per title (a series saves one per season), the most engaged one kept. */
 function bestEntryPerTitle(progress: ProgressEntry[], now: number): { entry: ProgressEntry; weight: number }[] {
   const byTitle = new Map<string, { entry: ProgressEntry; weight: number }>();
   for (const p of progress) {
-    const id = (p.media.kind === "anime" ? baseTitle(p.media.title ?? "") : p.media.title?.trim().toLowerCase()) || p.media.key;
+    const id = titleId(p.media);
     const weight = engagementWeight(p, now);
     const cur = byTitle.get(id);
     if (!cur || weight > cur.weight || (weight === cur.weight && p.updatedAt > cur.entry.updatedAt)) byTitle.set(id, { entry: p, weight });
@@ -90,7 +100,8 @@ function bestEntryPerTitle(progress: ProgressEntry[], now: number): { entry: Pro
 /**
  * The titles recommendations are built around: the most engaged recent watches (at most two per
  * lane first when looking across everything, so one binge can't crowd out film or series taste),
- * topped up from My List when there's little history.
+ * topped up from My List when there's little history. A title marked "Loved it" leads for months;
+ * one marked "Not for me" never seeds anything, however much of it was watched.
  */
 export function selectRecommendationSeeds(
   progress: ProgressEntry[],
@@ -98,10 +109,18 @@ export function selectRecommendationSeeds(
   lens: "all" | Lane,
   now = Date.now(),
   max = 5,
+  signals: TasteSignals = NO_SIGNALS,
 ): Media[] {
-  const ranked = bestEntryPerTitle(progress, now)
-    .filter((x) => x.weight > 0 && (lens === "all" || laneOf(x.entry.media) === lens))
-    .sort((a, b) => b.weight - a.weight || b.entry.updatedAt - a.entry.updatedAt);
+  const disliked = new Set(signals.disliked.map(titleId));
+  const byTitle = new Map(bestEntryPerTitle(progress, now).map(({ entry, weight }) => [titleId(entry.media), { media: entry.media, weight, at: entry.updatedAt }]));
+  for (const { media, at } of signals.loved) {
+    const watched = byTitle.get(titleId(media));
+    byTitle.set(titleId(media), { media: watched?.media ?? media, weight: Math.max(watched?.weight ?? 0, lovedWeight(at, now)), at: Math.max(watched?.at ?? 0, at) });
+  }
+  const ranked = [...byTitle.entries()]
+    .filter(([id, x]) => x.weight > 0 && !disliked.has(id) && (lens === "all" || laneOf(x.media) === lens))
+    .map(([, x]) => x)
+    .sort((a, b) => b.weight - a.weight || b.at - a.at);
   const picked: Media[] = [];
   const seen = new Set<string>();
   const take = (m: Media) => {
@@ -112,20 +131,20 @@ export function selectRecommendationSeeds(
   if (lens === "all") {
     const perLane = new Map<Lane, number>();
     for (const x of ranked) {
-      const lane = laneOf(x.entry.media);
+      const lane = laneOf(x.media);
       if ((perLane.get(lane) ?? 0) >= 2) continue;
       perLane.set(lane, (perLane.get(lane) ?? 0) + 1);
-      take(x.entry.media);
+      take(x.media);
     }
   }
-  for (const x of ranked) take(x.entry.media);
+  for (const x of ranked) take(x.media);
   if (picked.length < 4) {
     const touched = new Set(progress.map((p) => p.media.key));
     const saved = [...watchlist].sort((a, b) => b.addedAt - a.addedAt);
     let added = 0;
     for (const w of saved) {
       if (added >= 2 || picked.length >= max) break;
-      if (touched.has(w.media.key) || (lens !== "all" && laneOf(w.media) !== lens)) continue;
+      if (touched.has(w.media.key) || disliked.has(titleId(w.media)) || (lens !== "all" && laneOf(w.media) !== lens)) continue;
       const before = picked.length;
       take(w.media);
       if (picked.length > before) added++;
@@ -187,7 +206,7 @@ export function buildTasteProfile(
   watchlist: { media: Media; addedAt: number }[],
   seedDetails: readonly MediaDetail[],
   catalogByKey: Map<string, Media>,
-  opts: { now?: number; seedGenres?: readonly string[]; dismissedGenres?: readonly string[] } = {},
+  opts: { now?: number; seedGenres?: readonly string[]; dismissedGenres?: readonly string[]; signals?: TasteSignals } = {},
 ): TasteProfile {
   const now = opts.now ?? Date.now();
   const genres = extractGenreProfile(progress, watchlist, catalogByKey, now, opts);
@@ -198,6 +217,7 @@ export function buildTasteProfile(
 
   const weightByKey = new Map<string, number>();
   for (const p of progress) weightByKey.set(p.media.key, Math.max(weightByKey.get(p.media.key) ?? 0, engagementWeight(p, now)));
+  for (const { media, at } of opts.signals?.loved ?? []) weightByKey.set(media.key, Math.max(weightByKey.get(media.key) ?? 0, lovedWeight(at, now)));
 
   const keywords = new Map<string, Affinity>();
   const directors = new Map<string, Affinity>();
@@ -296,10 +316,23 @@ export function extractGenreProfile(
   watchlist: { media: Media; addedAt: number }[],
   catalogByKey: Map<string, Media>,
   now = Date.now(),
-  opts?: { seedGenres?: readonly string[]; dismissedGenres?: readonly string[] },
+  opts?: { seedGenres?: readonly string[]; dismissedGenres?: readonly string[]; signals?: TasteSignals },
 ): GenreWeight[] {
   const weights = new Map<string, number>();
   const seen = new Set<string>();
+  const addWatch = (genres: readonly string[], w: number) =>
+    genres.slice(0, 4).forEach((g, idx) => {
+      const factor = idx === 0 ? 1 : idx === 1 ? 0.72 : 0.48;
+      weights.set(g, (weights.get(g) ?? 0) + w * factor);
+    });
+
+  // What they said outright comes first, and stands in for having watched it.
+  const { loved, disliked } = opts?.signals ?? NO_SIGNALS;
+  for (const { media, at } of loved) {
+    seen.add(media.title?.toLowerCase() || media.key);
+    addWatch(normalizeGenres(media.genres?.length ? media.genres : catalogByKey.get(media.key)?.genres), lovedWeight(at, now));
+  }
+  for (const m of disliked) seen.add(m.title?.toLowerCase() || m.key);
 
   const abandonedGenres: string[] = [];
   for (const p of [...progress].sort((a, b) => b.updatedAt - a.updatedAt)) {
@@ -312,10 +345,7 @@ export function extractGenreProfile(
     if (isAbandoned(p, now)) abandonedGenres.push(...genres.slice(0, 2));
     const w = engagementWeight(p, now);
     if (w <= 0) continue;
-    genres.slice(0, 4).forEach((g, idx) => {
-      const factor = idx === 0 ? 1 : idx === 1 ? 0.72 : 0.48;
-      weights.set(g, (weights.get(g) ?? 0) + w * factor);
-    });
+    addWatch(genres, w);
   }
 
   for (const e of watchlist) {
@@ -334,7 +364,7 @@ export function extractGenreProfile(
     if (cur > 0) weights.set(g, Math.max(0.05, cur - 0.12));
   }
 
-  for (const g of normalizeGenres(opts?.dismissedGenres)) {
+  for (const g of [...normalizeGenres(opts?.dismissedGenres), ...disliked.flatMap((m) => normalizeGenres(m.genres).slice(0, 2))]) {
     const cur = weights.get(g) ?? 0;
     if (cur > 0) weights.set(g, Math.max(0.05, cur - 0.35));
   }
@@ -383,25 +413,32 @@ interface CandidateMeta {
 /**
  * Titles already watched or being watched, including other seasons and cours of an anime
  * (AniList gives each its own entry), so recommendations never suggest "Season 2" of a show.
+ * A rated title counts as watched: they have made up their mind about it.
  */
-function watchedFilter(progress: ProgressEntry[]) {
+function watchedFilter(progress: ProgressEntry[], signals: TasteSignals = NO_SIGNALS) {
   const finishedKeys = new Set<string>();
   const activeKeys = new Set<string>();
   const titles = new Set<string>();
   const animeBases = new Set<string>();
+  const known = (m: Media) => {
+    const titleNorm = m.title?.trim().toLowerCase();
+    if (titleNorm) titles.add(titleNorm);
+    if (laneOf(m) !== "anime") return;
+    for (const t of [m.title, m.originalTitle]) {
+      const b = t ? baseTitle(t) : "";
+      if (b.length >= 3) animeBases.add(b);
+    }
+  };
+  for (const m of [...signals.loved.map((l) => l.media), ...signals.disliked]) {
+    finishedKeys.add(m.key);
+    known(m);
+  }
   for (const p of progress) {
-    const titleNorm = p.media.title?.trim().toLowerCase();
     const engaged = p.finished || p.caughtUp || p.position > 15 || p.upNext;
     if (!engaged) continue;
     if (p.finished || p.caughtUp) finishedKeys.add(p.media.key);
     else activeKeys.add(p.media.key);
-    if (titleNorm) titles.add(titleNorm);
-    if (laneOf(p.media) === "anime") {
-      for (const t of [p.media.title, p.media.originalTitle]) {
-        const b = t ? baseTitle(t) : "";
-        if (b.length >= 3) animeBases.add(b);
-      }
-    }
+    known(p.media);
   }
   return (m: Media) => {
     if (finishedKeys.has(m.key) || activeKeys.has(m.key)) return true;
@@ -460,6 +497,8 @@ export function buildRecommendations(opts: {
   seedDetails?: readonly MediaDetail[];
   personPools?: readonly PersonPool[];
   discoverPools?: readonly DiscoverPool[];
+  /** Titles rated "Loved it" or "Not for me". */
+  signals?: TasteSignals;
 }): { picks: RecommendedPick[]; topGenres: string[]; hasSignals: boolean } {
   const {
     progress,
@@ -478,7 +517,9 @@ export function buildRecommendations(opts: {
     seedDetails = [],
     personPools = [],
     discoverPools = [],
+    signals = NO_SIGNALS,
   } = opts;
+  const lovedKeys = new Set(signals.loved.map((l) => l.media.key));
 
   const catalogByKey = new Map<string, Media>();
   const remember = (m: Media) => {
@@ -489,7 +530,7 @@ export function buildRecommendations(opts: {
   for (const w of watchlist) remember(w.media);
   for (const d of seedDetails) remember(d);
 
-  const watched = watchedFilter(progress);
+  const watched = watchedFilter(progress, signals);
   const isExcluded = (m: Media) => {
     if (dismissed.has(m.key) || isUnreleasedMedia(m) || watched(m)) return true;
     if (lens !== "all" && laneOf(m) !== lens) return true;
@@ -497,12 +538,15 @@ export function buildRecommendations(opts: {
   };
 
   const taste = tasteFrom(progress, watchlist, now);
-  const profile = buildTasteProfile(progress, watchlist, seedDetails, catalogByKey, { now, seedGenres, dismissedGenres });
+  const profile = buildTasteProfile(progress, watchlist, seedDetails, catalogByKey, { now, seedGenres, dismissedGenres, signals });
   const genreProfile = profile.genres;
   const topGenres = profile.topGenres;
   const genreWeightMap = new Map(genreProfile.map((g) => [g.genre, g.weight]));
   const maxGenreWeight = genreProfile[0]?.weight || 1;
-  const hasSignals = progress.length > 0 || watchlist.length > 0 || (seedGenres?.length ?? 0) > 0;
+  const lovedTitles = new Set(seedRelated.filter((sr) => lovedKeys.has(sr.source.key)).map((sr) => sr.source.title));
+  /** "Because you loved Arrival", or "watched" for something they only watched. */
+  const because = (titles: string[]) => `Because you ${titles.every((t) => lovedTitles.has(t)) ? "loved" : "watched"} ${titles.join(" & ")}`;
+  const hasSignals = progress.length > 0 || watchlist.length > 0 || signals.loved.length > 0 || (seedGenres?.length ?? 0) > 0;
 
   const candidates = new Map<string, CandidateMeta>();
   const ensure = (m: Media): CandidateMeta | null => {
@@ -636,13 +680,13 @@ export function buildRecommendations(opts: {
 
     // Most specific reason first.
     if (sources >= 2) {
-      reason = `Because you watched ${c.becauseSources[0]} & ${c.becauseSources[1]}`;
+      reason = because(c.becauseSources.slice(0, 2));
       badge = "because";
     } else if (c.director) reason = `More from ${c.director.name}`;
     else if (c.studio) reason = `From ${c.studio.name}`;
     else if (c.actor) reason = `Starring ${c.actor.name}`;
     else if (c.becauseOf) {
-      reason = `Because you watched ${c.becauseOf}`;
+      reason = because([c.becauseOf]);
       badge = "because";
     } else if (c.theme) reason = c.theme.genre && c.theme.genre !== c.theme.label ? `${c.theme.label} · ${c.theme.genre} for your taste` : `${c.theme.label} for your taste`;
 
@@ -687,7 +731,7 @@ export function buildRecommendations(opts: {
     } else if (mode === "because" && c.becauseOf) {
       score = 2.4 - c.becauseRank * 0.06 + Math.min(1.7, (sources - 1) * 0.85) + ratingScore * 0.9 + genreAffinity * 0.6 + people * 0.4;
       badge = "because";
-      reason = sources >= 2 ? `Because you watched ${c.becauseSources[0]} & ${c.becauseSources[1]}` : `Because you watched ${c.becauseOf}`;
+      reason = because(sources >= 2 ? c.becauseSources.slice(0, 2) : [c.becauseOf]);
     }
 
     const showMatchPct = hasSignals && (mode === "for-you" || mode === "because" || mode === "queue");
@@ -861,6 +905,7 @@ export function buildRecommendationRows(opts: {
   seedGenres?: readonly string[];
   /** Already on screen elsewhere (top picks, Continue watching). */
   excludeKeys?: ReadonlySet<string>;
+  signals?: TasteSignals;
   maxRows?: number;
   now?: number;
 }): RecommendationRow[] {
@@ -875,6 +920,7 @@ export function buildRecommendationRows(opts: {
     gemsFallback = [],
     dismissed = new Set<string>(),
     excludeKeys = new Set<string>(),
+    signals = NO_SIGNALS,
     maxRows = 6,
     now = Date.now(),
   } = opts;
@@ -885,10 +931,12 @@ export function buildRecommendationRows(opts: {
     now,
     seedGenres: opts.seedGenres,
     dismissedGenres: opts.dismissedGenres,
+    signals,
   });
+  const lovedKeys = new Set(signals.loved.map((l) => l.media.key));
   const genreWeightMap = new Map(profile.genres.map((g) => [g.genre, g.weight]));
   const maxGenreWeight = profile.genres[0]?.weight || 1;
-  const watched = watchedFilter(progress);
+  const watched = watchedFilter(progress, signals);
   const used = new Set<string>(excludeKeys);
   const seedKeys = new Set(seedDetails.map((d) => d.key));
 
@@ -931,7 +979,7 @@ export function buildRecommendationRows(opts: {
   const becauseRow = (d: MediaDetail | undefined) => {
     if (!d) return false;
     return commit(
-      { id: `because-${d.key}`, kind: "because", eyebrow: "Because you watched", title: "More like", accentWord: d.title },
+      { id: `because-${d.key}`, kind: "because", eyebrow: lovedKeys.has(d.key) ? "Because you loved" : "Because you watched", title: "More like", accentWord: d.title },
       rank(d.related),
     );
   };

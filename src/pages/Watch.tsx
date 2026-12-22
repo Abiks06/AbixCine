@@ -51,7 +51,7 @@ import { isFilm, reqKey, type PlaybackRequest } from "../lib/types";
 import { useAsync } from "../lib/useAsync";
 import { initStreamGateway, isUrlTokenExpired } from "../sources/native";
 import { candKey } from "../sources/registry";
-import { isBelowHd } from "../sources/hd";
+import { isBelowWanted } from "../sources/hd";
 import { acquireSession, type SourceSession } from "../sources/session";
 import { useSourceSession } from "../sources/useSourceSession";
 import type { StreamCandidate } from "../sources/types";
@@ -654,12 +654,12 @@ export function Watch() {
           <div className="race-pill" role="status" aria-live="polite">
             <span className={`race-pill-dot ${pick ? "ok" : ""}`} aria-hidden />
             <span className="race-pill-msg">
-              <b>{pick ? `Starting ${pick.providerName}` : d ? "Finding the fastest stream" : "Loading…"}</b>
+              <b>{pick ? `Starting ${pick.providerName}` : d ? "Finding the best stream" : "Loading…"}</b>
               {d && <small>{[d.title, chip].filter(Boolean).join(" · ")}</small>}
             </span>
             {!pick && best && !bestSuspect && (
               <button type="button" className="race-pill-btn" onClick={() => session?.pickNow()}>
-                Play {best.providerName}{isBelowHd(best) ? ` in ${qualityLabel(best)}` : ""}
+                Play {best.providerName}{isBelowWanted(best, settings.preferredQuality) ? ` in ${qualityLabel(best)}` : ""}
               </button>
             )}
             <button type="button" className="race-pill-btn quiet" onClick={() => setBoardOpen(true)}>

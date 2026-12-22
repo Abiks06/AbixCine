@@ -11,6 +11,7 @@ const KEY_RX = /^[a-z]+:[a-z0-9:]+$/i; // e.g. tmdb:movie:603, anilist:21
 const SYNCED_SETTINGS = [
   "preferredQuality",
   "autoplayNext",
+  "autoSkipIntro",
   "reduceMotion",
   "animeAudio",
   "audioByTitle",
@@ -108,7 +109,7 @@ function sanitizeSettings(body) {
     if (!SYNCED_SETTINGS.includes(k)) continue;
     if (k === "preferredQuality") {
       if (QUALITIES.has(v)) clean[k] = v;
-    } else if (k === "autoplayNext" || k === "reduceMotion") {
+    } else if (k === "autoplayNext" || k === "autoSkipIntro" || k === "reduceMotion") {
       if (typeof v === "boolean") clean[k] = v;
     } else if (k === "animeAudio") {
       if (AUDIO.has(v)) clean[k] = v;
@@ -270,7 +271,7 @@ export async function buildApp({ logger = true } = {}) {
   });
 
   app.post("/auth/refresh", authLimit, async (req, reply) => {
-    const r = await rotateRefresh(String(req.body?.refreshToken ?? ""), req.headers["user-agent"]);
+    const r = await rotateRefresh(String(req.body?.refreshToken ?? ""), req.headers["user-agent"], req.body?.retryId);
     if (!r) return reply.code(401).send({ error: "invalid_refresh" });
     return r;
   });

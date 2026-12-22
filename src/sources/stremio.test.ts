@@ -26,6 +26,10 @@ vi.mock("./native", async (importOriginal) => {
 
 const mockHttpFetch = vi.mocked(httpFetch);
 
+// The anime id maps come from GitHub: never the real network here, or a slow line fails the test.
+beforeEach(() => vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 503 }))));
+afterEach(() => vi.unstubAllGlobals());
+
 const HASH_CACHED = "c".repeat(40);
 const HASH_UNCACHED = "d".repeat(40);
 
