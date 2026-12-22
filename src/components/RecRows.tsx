@@ -39,10 +39,11 @@ export function useLaneRows(lane: Lane, extras: boolean, gemsFallback: readonly 
         dismissed,
         dismissedGenres,
         seedGenres,
+        signals: rec.signals,
         excludeKeys: new Set(cont.map((c) => c.media.key)),
         maxRows: 4,
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [rec.progress, rec.watchlist, lane, rec.seedDetails, rec.personPools, rec.discoverPools, rec.collection, ...gemsFallback, dismissed, dismissedGenres, seedGenres, cont],
+    [rec.progress, rec.watchlist, rec.signals, lane, rec.seedDetails, rec.personPools, rec.discoverPools, rec.collection, ...gemsFallback, dismissed, dismissedGenres, seedGenres, cont],
   );
 }

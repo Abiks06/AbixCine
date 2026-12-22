@@ -8,17 +8,12 @@ import { tmdbPerson, type PersonDetail } from "../lib/tmdb";
 import { useAsync } from "../lib/useAsync";
 import { useModalFocusTrap } from "../lib/useModalFocusTrap";
 import { useSlidingIndicator } from "../lib/useSlidingIndicator";
-import type { MediaKind } from "../lib/types";
+import type { PersonTarget } from "../lib/person";
+import { useProgressStore } from "../lib/progress";
+import { isUnreleasedMedia } from "../lib/catalog";
+import type { MediaKind, PersonCredit } from "../lib/types";
 import { Card } from "./Card";
 import { Icon } from "./Icon";
-
-export interface PersonTarget {
-  id?: number;
-  source?: "tmdb" | "anilist";
-  name: string;
-  photo?: string;
-  role?: string;
-}
 
 type CreditFilter = "all" | "directed" | MediaKind;
 
@@ -29,6 +24,9 @@ const FILTERS: { id: CreditFilter; label: string }[] = [
   { id: "tv", label: "Series" },
   { id: "anime", label: "Anime" },
 ];
+
+/** Newest first; undated titles last. */
+const byNewest = (a: PersonCredit, b: PersonCredit) => (b.releaseDate ?? String(b.year ?? "")).localeCompare(a.releaseDate ?? String(a.year ?? ""));
 
 /**
  * Interactive Cast & Filmmaker Spotlight modal:
@@ -44,6 +42,9 @@ function PersonModalBody({ person, onClose }: { person: PersonTarget; onClose: (
   const modalRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const filterInd = useSlidingIndicator();
+  const sortInd = useSlidingIndicator();
+  const [newest, setNewest] = useState(false);
+  const progress = useProgressStore();
   const [filter, setFilter] = useState<CreditFilter | null>(null);
   const [bioFull, setBioFull] = useState(false);
 
@@ -71,7 +72,9 @@ function PersonModalBody({ person, onClose }: { person: PersonTarget; onClose: (
   );
 
   const d = res.data;
-  const credits = useMemo(() => d?.credits ?? [], [d]);
+  const credits = useMemo(() => (d?.credits ?? []).filter((c) => !isUnreleasedMedia(c)), [d]);
+  const upcoming = useMemo(() => (d?.credits ?? []).filter((c) => isUnreleasedMedia(c)).sort((a, b) => byNewest(b, a)), [d]);
+  const seen = useMemo(() => credits.filter((c) => progress[c.key]?.finished || progress[c.key]?.caughtUp).length, [credits, progress]);
   const directed = useMemo(() => {
     const list = directedCredits(credits);
     // Worth its own filter only when it sets some titles apart from the rest.
@@ -87,8 +90,27 @@ function PersonModalBody({ person, onClose }: { person: PersonTarget; onClose: (
   const wanted = filter ?? (d?.knownFor === "Directing" ? "directed" : "all");
   const activeFilter: CreditFilter = counts[wanted] === 0 ? "all" : wanted;
   const shown = useMemo(
-    () => (activeFilter === "all" ? credits : activeFilter === "directed" ? directed : credits.filter((c) => c.kind === activeFilter)),
-    [credits, directed, activeFilter],
+    () => {
+      const xs = activeFilter === "all" ? credits : activeFilter === "directed" ? directed : credits.filter((c) => c.kind === activeFilter);
+      return newest ? [...xs].sort(byNewest) : xs;
+    },
+    [credits, directed, activeFilter, newest],
+  );
+
+  const card = (credit: PersonCredit, i: number) => (
+    <Card
+      key={credit.key}
+      media={credit}
+      index={i}
+      variant="poster"
+      sub={
+        credit.role || credit.year ? (
+          <span className="nw-card-why" title={credit.role}>
+            {[credit.year, credit.role].filter(Boolean).join(" · ")}
+          </span>
+        ) : undefined
+      }
+    />
   );
 
   const displayName = d?.name || person.name;
@@ -142,7 +164,19 @@ function PersonModalBody({ person, onClose }: { person: PersonTarget; onClose: (
 
         <div className="pm-body">
           <div className="pm-bar">
-            <h3>Known for {credits.length > 0 ? <small>({credits.length})</small> : null}</h3>
+            <h3>
+              {newest ? "Newest first" : "Known for"} {credits.length > 0 ? <small>{credits.length} titles{seen > 0 ? ` · you've seen ${seen}` : ""}</small> : null}
+            </h3>
+            <div className="pm-ctrls">
+            {credits.length > 3 && (
+              <div className="seg-pills" role="radiogroup" aria-label="Sort credits" ref={sortInd}>
+                {([[false, "Best known"], [true, "Newest"]] as const).map(([v, label]) => (
+                  <button key={label} type="button" role="radio" aria-checked={newest === v} className={newest === v ? "on" : ""} onClick={() => setNewest(v)}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
             {credits.length > 0 && (
               <div className="seg-pills" role="tablist" aria-label="Filter credits" ref={filterInd}>
                 {FILTERS.filter((f) => f.id === "all" || counts[f.id] > 0).map((f) => (
@@ -159,6 +193,7 @@ function PersonModalBody({ person, onClose }: { person: PersonTarget; onClose: (
                 ))}
               </div>
             )}
+            </div>
           </div>
 
           {res.loading && !credits.length ? (
@@ -168,38 +203,26 @@ function PersonModalBody({ person, onClose }: { person: PersonTarget; onClose: (
               ))}
             </div>
           ) : shown.length > 0 ? (
-            <div className="pm-grid">
-              {shown.map((credit, i) => (
-                <Card
-                  key={credit.key}
-                  media={credit}
-                  index={i}
-                  variant="poster"
-                  onOpen={onClose}
-                  sub={
-                    credit.role ? (
-                      <span className="nw-card-why" title={credit.role}>
-                        {credit.role}
-                      </span>
-                    ) : undefined
-                  }
-                />
-              ))}
-            </div>
-          ) : (
+            <div className="pm-grid">{shown.map(card)}</div>
+          ) : upcoming.length ? null : (
             <div className="pm-empty">
               <p>No detailed filmography is cached for {displayName} yet.</p>
               <button
                 type="button"
                 className="btn glass sm"
                 onClick={() => {
-                  onClose();
                   nav(`/search?q=${encodeURIComponent(displayName)}`, { viewTransition: true });
                 }}
               >
                 <Icon name="search" size={14} /> Search catalog for {displayName}
               </button>
             </div>
+          )}
+          {upcoming.length > 0 && activeFilter === "all" && (
+            <>
+              <div className="pm-bar pm-upcoming"><h3>Coming up</h3></div>
+              <div className="pm-grid">{upcoming.slice(0, 12).map(card)}</div>
+            </>
           )}
         </div>
       </div>

@@ -12,6 +12,7 @@ import {
   type SeedRelated,
   type TasteProfile,
 } from "./recommend";
+import { useTasteSignals } from "./ratings";
 import { laneOf, useTaste, type Lane } from "./taste";
 import { actingCredits, authoredCredits } from "./credits";
 import { hasTmdb, tmdbCollection, tmdbDiscover, tmdbGenreId, tmdbPerson } from "./tmdb";
@@ -180,9 +181,10 @@ export function useRecommendations(lens: "all" | Lane, extras: boolean) {
   const watchlist = useWatchlist();
   const taste = useTaste();
   const progress = useMemo(() => Object.values(store), [store]);
+  const signals = useTasteSignals();
   const tmdbOk = hasTmdb();
 
-  const seeds = useMemo(() => selectRecommendationSeeds(progress, watchlist, lens), [progress, watchlist, lens]);
+  const seeds = useMemo(() => selectRecommendationSeeds(progress, watchlist, lens, undefined, undefined, signals), [progress, watchlist, lens, signals]);
   const seedSig = seeds.map((s) => s.key).join("|");
 
   const details = useAsync(
@@ -206,8 +208,8 @@ export function useRecommendations(lens: "all" | Lane, extras: boolean) {
 
   const finishedKeys = useMemo(() => new Set(progress.filter((p) => p.finished).map((p) => p.media.key)), [progress]);
   const profile = useMemo(
-    () => buildTasteProfile(progress, watchlist, seedDetails, new Map(seedDetails.map((d) => [d.key, d]))),
-    [progress, watchlist, seedDetails],
+    () => buildTasteProfile(progress, watchlist, seedDetails, new Map(seedDetails.map((d) => [d.key, d])), { signals }),
+    [progress, watchlist, seedDetails, signals],
   );
   const plan = useMemo(() => planLookups(profile, seedDetails, finishedKeys, lens, tmdbOk), [profile, seedDetails, finishedKeys, lens, tmdbOk]);
   const lane: Lane = lens !== "all" ? lens : seedDetails[0] ? laneOf(seedDetails[0]) : taste.order[0];
@@ -237,6 +239,7 @@ export function useRecommendations(lens: "all" | Lane, extras: boolean) {
   return {
     progress,
     watchlist,
+    signals,
     seeds,
     seedDetails,
     seedRelated,

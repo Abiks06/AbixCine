@@ -103,7 +103,7 @@ export function Home() {
   // Rows below the Top 10 (and the lookups only they need) wait until they're scrolled near.
   const [laterRowsRef, laterRowsNear] = useNearViewport<HTMLDivElement>();
   const rec = useRecommendations(lens, laterRowsNear);
-  const { progress: progressList, watchlist, seeds, seedRelated, seedDetails } = rec;
+  const { progress: progressList, watchlist, signals, seeds, seedRelated, seedDetails } = rec;
 
   const d = feeds.items;
   const catalog = hasTmdb();
@@ -148,8 +148,9 @@ export function Home() {
         limit: 5,
         seedDetails,
         personPools: rec.eagerPersonPools,
+        signals,
       }),
-    [progressList, watchlist, seedRelated, seedDetails, rec.eagerPersonPools, d, hotFilms, hotShows, anime.data, animeTrending.data, animeTop.data, lens, effectiveRecMode, dismissedKeys, dismissedGenres, tasteSeeds, activeSeedKey, shuffleOffset],
+    [progressList, watchlist, signals, seedRelated, seedDetails, rec.eagerPersonPools, d, hotFilms, hotShows, anime.data, animeTrending.data, animeTop.data, lens, effectiveRecMode, dismissedKeys, dismissedGenres, tasteSeeds, activeSeedKey, shuffleOffset],
   );
 
   const pool = useMemo(() => {
@@ -235,9 +236,10 @@ export function Home() {
       dismissedGenres,
       seedGenres: tasteSeeds,
       excludeKeys: exclude,
+      signals,
       maxRows: 6,
     });
-  }, [recs.picks, cont, progressList, watchlist, lens, seedDetails, rec.personPools, rec.discoverPools, rec.collection, d, hotFilms, hotShows, animeTop.data, dismissedKeys, dismissedGenres, tasteSeeds]);
+  }, [recs.picks, cont, progressList, watchlist, signals, lens, seedDetails, rec.personPools, rec.discoverPools, rec.collection, d, hotFilms, hotShows, animeTop.data, dismissedKeys, dismissedGenres, tasteSeeds]);
 
   const handleRemoveReel = useCallback((p: ProgressEntry) => {
     const gone = removeProgress(p.media.key);

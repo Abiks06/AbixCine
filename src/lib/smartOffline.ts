@@ -482,7 +482,8 @@ function hasLiveJob(show: ShowRef, id: string, jobs: DownloadJob[]): boolean {
   return jobs.some((j) => isShowJob(show, j) && episodeId(j.season, j.episode!) === id && j.status !== "cancelled" && j.status !== "failed");
 }
 
-async function freeBytes(): Promise<number | null> {
+/** Room left on the drive holding the downloads folder, or null when it can't be told. */
+export async function freeBytes(): Promise<number | null> {
   const root = getSettings().downloadsPath;
   if (!root) return null;
   const n = await invoke<number>("disk_free_bytes", { path: root }).catch(() => null);

@@ -48,6 +48,7 @@ import type { Media, MediaDetail } from "../lib/types";
 import { normalizeVideoResolution } from "../lib/downloadRank";
 import { AudioToggle } from "./AudioToggle";
 import { Icon } from "./Icon";
+import { loadShowQuality, saveShowQuality } from "../lib/showQuality";
 import { loadShowSpeed, saveShowSpeed, showKeyFor } from "../lib/showSpeed";
 import { SubtitleOverlay } from "./SubtitleOverlay";
 import { SubtitleSheet } from "./SubtitleSheet";
@@ -174,6 +175,9 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     // Only write when the viewer changed it, so opening an episode never rewrites the entry.
     if (speed !== loadShowSpeed(showKey)) saveShowSpeed(showKey, speed);
   }, [speed, showKey]);
+  /** The picture size picked for this show (or, for a film, since it opened): every server starts at it. */
+  const [rememberedHeight] = useState(() => loadShowQuality(showKey));
+  const pinnedHeightRef = useRef(rememberedHeight);
   const [waiting, setWaiting] = useState(true);
   /** The stream died and the session is looking for another one. */
   const [recovering, setRecovering] = useState(false);
@@ -638,6 +642,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     originalLanguage,
     patchTrackData,
     pendingSeekRef,
+    pinnedHeightRef,
     preparingLocal,
     preparingTorrent,
     refreshCtlRef,
@@ -1424,6 +1429,8 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
 
   /** Quality buttons: -1 hands the choice back to the engine's ABR, otherwise pin that rung. */
   const chooseLevel = (i: number) => {
+    pinnedHeightRef.current = i === -1 ? undefined : dashHeightsRef.current[i] ?? levels[i]?.height;
+    saveShowQuality(showKey, pinnedHeightRef.current);
     if (hlsRef.current) {
       hlsRef.current.currentLevel = i;
       setLevel(i);

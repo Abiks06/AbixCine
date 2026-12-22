@@ -6,6 +6,7 @@ import { CardHoverPreview } from "./components/CardHoverPreview";
 import { CommandPalette } from "./components/CommandPalette";
 import { DownloadFolderModal } from "./components/DownloadFolderModal";
 import { DownloadQualityModal } from "./components/DownloadQualityModal";
+import { PersonModal } from "./components/PersonModal";
 import { QuickDossier } from "./components/QuickDossier";
 import { SignOutDialog } from "./components/SignOutDialog";
 import { Splash } from "./components/Splash";
@@ -18,6 +19,7 @@ import { getDownloadJobs, initDownloads, subscribeDownloads } from "./lib/downlo
 import { installTaskbarProgress } from "./lib/taskbarProgress";
 import { installSmartOffline } from "./lib/smartOffline";
 import { closeHoverPreviewNow } from "./lib/hoverPreview";
+import { useShownPerson } from "./lib/person";
 import { syncThemeLight } from "./lib/light";
 import { getSettings, useSettings } from "./lib/settings";
 import { applyThemeToDom, resolveTheme } from "./lib/themes";
@@ -163,6 +165,12 @@ const osReduced = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").
 const SKIP_SPLASH = getSettings().reduceMotion || osReduced();
 const SCROLL_MEMORY = 60;
 
+/** The cast or crew member open over the current page (lib/person.ts). */
+function PersonHost() {
+  const { person, close } = useShownPerson();
+  return <PersonModal person={person} onClose={close} />;
+}
+
 function Shell() {
   const loc = useLocation();
   const s = useSettings();
@@ -219,6 +227,12 @@ function Shell() {
   useLayoutEffect(() => {
     document.documentElement.dataset.nav = navType === "POP" ? "back" : "forward";
   }, [loc.key, navType]);
+  // The same page under a new address (a person opened over it) is still scrolled where it was.
+  const lastPath = useRef(loc.pathname);
+  useLayoutEffect(() => {
+    if (lastPath.current === loc.pathname && main.current && !scrolls.current.has(loc.key)) scrolls.current.set(loc.key, main.current.scrollTop);
+    lastPath.current = loc.pathname;
+  }, [loc.key, loc.pathname]);
   useLayoutEffect(() => {
     const el = main.current;
     if (!el) return;
@@ -348,6 +362,7 @@ function Shell() {
             </RouteErrorBoundary>
           </main>
           <QuickDossier />
+          <PersonHost />
           <CardHoverPreview />
           <DownloadFolderModal />
           <DownloadQualityModal />
