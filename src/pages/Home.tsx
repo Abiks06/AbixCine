@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
 import { ActiveReel } from "../components/ActiveReel";
+import { CatalogActions, catalogReason } from "../components/CatalogNeeded";
 import { AiringStrip } from "../components/AiringStrip";
 import { ChartLedger, type ChartTab } from "../components/ChartLedger";
 import { DownloadsVault } from "../components/DownloadsVault";
@@ -249,7 +249,8 @@ export function Home() {
 
   return (
     <div className="page-flush">
-      <Hero items={stage} label={heroLabel} loading={staging} />
+      {/* With something to resume, the hero is shorter so the Resume button is on screen at launch. */}
+      <Hero items={stage} label={heroLabel} loading={staging} compact={cont.length > 0} />
 
       {/* Resuming is the most frequent task on Home, so the reel sits right under the hero
           (HCI: order by frequency); the lens header and discovery rows follow it. */}
@@ -269,11 +270,11 @@ export function Home() {
         {!isOnline && hasDownloads && <DownloadsVault compact limit={8} />}
 
         {!catalog && (
-          <Link to="/settings#catalog" className="notice" viewTransition>
+          <div className="notice">
             <Icon name="info" />
-            <span>Films and series need the AbixCine server or your own TMDB key. Anime works either way. Open Settings to connect.</span>
-            <Icon name="chevR" />
-          </Link>
+            <span>{catalogReason()}</span>
+            <CatalogActions />
+          </div>
         )}
 
         <AiringStrip lens={lens} />

@@ -11,6 +11,7 @@ import { matchParts, peekSearch, searchAll } from "../lib/search";
 import { rememberQuery, rememberTitle, useSearchHistory } from "../lib/history";
 import { previewLight, tonesFor } from "../lib/light";
 import { getSettings, updateSettings } from "../lib/settings";
+import { findSettings, SECTION_NAMES } from "../lib/settingsIndex";
 import { useSlidingIndicator } from "../lib/useSlidingIndicator";
 import type { Media } from "../lib/types";
 import { toggleList, useSaved, useWatchlist } from "../lib/watchlist";
@@ -19,7 +20,7 @@ import { Icon } from "./Icon";
 
 interface Item {
   id: string;
-  group: "Recent" | "Titles" | "Actions";
+  group: "Recent" | "Titles" | "Actions" | "Settings";
   label: string;
   hint?: string;
   icon?: string;
@@ -216,6 +217,18 @@ function CommandPaletteInner({ open, onClose }: { open: boolean; onClose: () => 
       .filter(({ media }) => `${media.title} ${media.originalTitle ?? ""}`.toLowerCase().includes(low))
       .slice(0, 4);
     const localKeys = new Set(localHits.map((x) => x.media.key));
+    const actionHits = actions.filter((a) => a.label.toLowerCase().includes(low));
+    const settingHits = findSettings(low, 6)
+      // An action above already changes it on the spot.
+      .filter((ref) => !actionHits.some((a) => a.label.toLowerCase().startsWith(ref.label.toLowerCase())))
+      .map((ref): Item => ({
+        id: `s:${ref.section}:${ref.label}`,
+        group: "Settings",
+        label: ref.label,
+        hint: SECTION_NAMES[ref.section],
+        icon: "gear",
+        run: () => nav(`/settings#${ref.section}`, { viewTransition: true, state: { setting: ref.label } }),
+      }));
 
     return [
       ...localHits.map(({ media, sourceHint }) => {
@@ -229,7 +242,8 @@ function CommandPaletteInner({ open, onClose }: { open: boolean; onClose: () => 
       ...(results.length > 0
         ? [{ id: "all", group: "Titles", label: `See all ${results.length} results for “${term}”`, icon: "search", run: () => (rememberQuery(term), nav(`/search?q=${encodeURIComponent(term)}`, { viewTransition: true })) } satisfies Item]
         : []),
-      ...actions.filter((a) => a.label.toLowerCase().includes(low)),
+      ...actionHits,
+      ...settingHits,
     ];
     // `open` refreshes the action labels (they read settings) each time the palette opens.
     // eslint-disable-next-line react-hooks/exhaustive-deps
