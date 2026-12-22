@@ -88,10 +88,13 @@ describe("versions this PC can't show", () => {
 
 describe("a server chosen by hand", () => {
   it("isn't marked down for its bitrate", () => {
+    // Recent plays count for a little less every millisecond: compare at one instant.
+    vi.spyOn(Date, "now").mockReturnValue(Date.now());
     const at = (thin?: number) => score({ ...cand("mine"), probe: { ok: true, latencyMs: 300, quality: 1080, ...(thin ? { thin } : {}) } }, 1080, 0, req).score!;
     expect(at(0.9)).toBeLessThan(at());
     recordPlayback(req, cand("mine"), true, { manual: true });
     expect(at(0.9)).toBe(at());
+    vi.restoreAllMocks();
   });
 });
 
