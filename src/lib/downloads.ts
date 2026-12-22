@@ -299,6 +299,19 @@ export function useDownloadedItems(): DownloadedEntry[] {
   );
 }
 
+/** The open downloads folder; immune to download ticks. */
+export function useDownloadsRoot(): string | null {
+  return useSyncExternalStore(subscribeDownloads, () => state.root);
+}
+
+/** A job that still belongs in the transfers list: running, on hold, waiting for an answer or failed. */
+export const isLiveJob = (j: DownloadJob): boolean => j.status !== "completed" && j.status !== "cancelled";
+
+/** Whether anything is in the transfers list; immune to download ticks. */
+export function useHasLiveJobs(): boolean {
+  return useSyncExternalStore(subscribeDownloads, () => state.jobs.some(isLiveJob));
+}
+
 let awaitingSnap: { sig: string; jobs: DownloadJob[] } = { sig: "", jobs: [] };
 
 /** Selector returning only jobs currently awaiting a quality-mismatch decision; immune to download ticks. */

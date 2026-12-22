@@ -43,7 +43,8 @@ static MANAGER: OnceLock<Arc<DownloadManager>> = OnceLock::new();
 /// next start. A job the viewer paused never gets it, and stays paused.
 pub(crate) const RESTART_PAUSE_STAGE: &str = "Paused (app restarted)";
 /// One write to the queue or index at a time: they share a temporary file and a backup.
-static STORE_WRITE: Mutex<()> = Mutex::new(());
+/// Holds which copy of each was saved last (see `next_store_order`).
+static STORE_SAVED: Mutex<std::collections::BTreeMap<PathBuf, u64>> = Mutex::new(std::collections::BTreeMap::new());
 static DL_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 
 fn now_ms() -> u64 {
@@ -2033,17 +2034,16 @@ fn index_path(root: &Path) -> PathBuf {
     meta_dir(root).join("index.json")
 }
 
-/// Writes `val` beside `path` and flushes it to disk, so the rename that follows can never leave a
+/// Writes `bytes` beside `path` and flushes it to disk, so the rename that follows can never leave a
 /// file whose contents were still in memory when the power went.
-fn write_json_beside<T: Serialize>(path: &Path, val: &T) -> Result<PathBuf, String> {
+fn write_beside(path: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
     use std::io::Write;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let bytes = serde_json::to_vec(val).map_err(|e| e.to_string())?;
     let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
     let written = std::fs::File::create(&tmp).and_then(|mut f| {
-        f.write_all(&bytes)?;
+        f.write_all(bytes)?;
         f.sync_all()
     });
     if let Err(e) = written {
@@ -2054,7 +2054,8 @@ fn write_json_beside<T: Serialize>(path: &Path, val: &T) -> Result<PathBuf, Stri
 }
 
 fn write_json_atomic<T: Serialize>(path: &Path, val: &T) -> Result<(), String> {
-    let tmp = write_json_beside(path, val)?;
+    let bytes = serde_json::to_vec(val).map_err(|e| e.to_string())?;
+    let tmp = write_beside(path, &bytes)?;
     std::fs::rename(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         e.to_string()
@@ -2066,10 +2067,33 @@ fn store_backup_path(path: &Path) -> PathBuf {
     path.with_extension("bak.json")
 }
 
-/// Saves the queue or the index, keeping the version it replaces as the backup.
+/// Numbers the copies of the lists in the order they were taken. Take the number under the same lock
+/// as the copy.
+fn next_store_order() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::SeqCst)
+}
+
+/// Saves the queue or the index as it is now.
 fn save_store<T: Serialize>(path: &Path, val: &T) -> Result<(), String> {
-    let _one_at_a_time = STORE_WRITE.lock().unwrap_or_else(|e| e.into_inner());
-    let tmp = write_json_beside(path, val)?;
+    save_store_copy(path, val, next_store_order())
+}
+
+/// Saves a copy of the queue or the index that was taken earlier (`order`, from
+/// [`next_store_order`]), keeping the version it replaces as the backup. Does nothing if a newer
+/// copy was saved meanwhile, or if the file already holds the same: most changes touch only one of
+/// the two lists, and every write waits for the disk.
+fn save_store_copy<T: Serialize>(path: &Path, val: &T, order: u64) -> Result<(), String> {
+    let bytes = serde_json::to_vec(val).map_err(|e| e.to_string())?;
+    let mut saved = STORE_SAVED.lock().unwrap_or_else(|e| e.into_inner());
+    if saved.get(path).is_some_and(|&newest| newest > order) {
+        return Ok(());
+    }
+    if std::fs::read(path).is_ok_and(|current| current == bytes) {
+        saved.insert(path.to_path_buf(), order);
+        return Ok(());
+    }
+    let tmp = write_beside(path, &bytes)?;
     let backup = store_backup_path(path);
     // If the app stops between the two renames, loading finds the backup.
     let rotated = std::fs::rename(path, &backup).is_ok();
@@ -2079,7 +2103,9 @@ fn save_store<T: Serialize>(path: &Path, val: &T) -> Result<(), String> {
             let _ = std::fs::rename(&backup, path);
         }
         e.to_string()
-    })
+    })?;
+    saved.insert(path.to_path_buf(), order);
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -2852,7 +2878,7 @@ impl DownloadManager {
             let persist_payload = g
                 .root
                 .clone()
-                .map(|r| (r, g.jobs.clone(), g.items.clone(), !removed.is_empty()));
+                .map(|r| (r, g.jobs.clone(), g.items.clone(), !removed.is_empty(), next_store_order()));
             let snap = DownloadSnapshot {
                 root: g.root.as_ref().map(|p| p.to_string_lossy().into_owned()),
                 jobs: g.jobs.iter().map(DownloadJobView::from).collect(),
@@ -2862,10 +2888,10 @@ impl DownloadManager {
             (removed, remaining, discovered_subs, persist_payload, snap)
         };
 
-        if let Some((r, jobs, items, write_queue)) = persist_payload {
-            let _ = save_store(&index_path(&r), &IndexStore { items });
+        if let Some((r, jobs, items, write_queue, order)) = persist_payload {
+            let _ = save_store_copy(&index_path(&r), &IndexStore { items }, order);
             if write_queue {
-                let _ = save_store(&queue_path(&r), &QueueStore { jobs });
+                let _ = save_store_copy(&queue_path(&r), &QueueStore { jobs }, order);
             }
         }
         for entry in &removed {
@@ -3031,14 +3057,14 @@ impl DownloadManager {
                         }
                     }
                     if changed {
-                        g.root.clone().map(|r| (r, g.items.clone()))
+                        g.root.clone().map(|r| (r, g.items.clone(), next_store_order()))
                     } else {
                         None
                     }
                 };
-                if let Some((root, items)) = index_write {
+                if let Some((root, items, order)) = index_write {
                     let _ = tauri::async_runtime::spawn_blocking(move || {
-                        let _ = save_store(&index_path(&root), &IndexStore { items });
+                        let _ = save_store_copy(&index_path(&root), &IndexStore { items }, order);
                     })
                     .await;
                 }
@@ -3887,15 +3913,15 @@ impl DownloadManager {
                 out = Some(DownloadJobView::from(&*j));
             }
             let qw = if emit {
-                g.root.clone().map(|r| (r, g.jobs.clone()))
+                g.root.clone().map(|r| (r, g.jobs.clone(), next_store_order()))
             } else {
                 None
             };
             (out, qw)
         };
-        if let Some((root, jobs)) = queue_write {
+        if let Some((root, jobs, order)) = queue_write {
             // Persist only queue.json (items never change during job updates) outside the global mutex.
-            let _ = save_store(&queue_path(&root), &QueueStore { jobs });
+            let _ = save_store_copy(&queue_path(&root), &QueueStore { jobs }, order);
         }
         if emit {
             if let Some(v) = view {
@@ -9405,6 +9431,33 @@ seg2.m4s
         let mut kept = set_aside(&root);
         kept.sort();
         assert_eq!(kept, [b"".to_vec(), b"{\"items\":[{\"id\":".to_vec()]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_older_copy_never_replaces_a_newer_one() {
+        let root = store_dir("store_order");
+        let path = index_path(&root);
+        let (first, second) = (next_store_order(), next_store_order());
+        save_store_copy(&path, &index_with(&["a", "b"]), second).unwrap();
+        save_store_copy(&path, &index_with(&["a"]), first).unwrap();
+        assert_eq!(ids(&load_index(&root).unwrap().0), ["a", "b"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn saving_the_same_again_keeps_the_backup_useful() {
+        let root = store_dir("store_same");
+        let path = index_path(&root);
+        save_store(&path, &index_with(&["a"])).unwrap();
+        save_store(&path, &index_with(&["a", "b"])).unwrap();
+        save_store(&path, &index_with(&["a", "b"])).unwrap();
+        let StoreRead::Ok(backup) = read_store::<IndexStore>(&store_backup_path(&path)) else { panic!("no backup") };
+        assert_eq!(ids(&backup), ["a"]);
+        // Damaged since: the same contents are written again.
+        std::fs::write(&path, b"").unwrap();
+        save_store(&path, &index_with(&["a", "b"])).unwrap();
+        assert_eq!(ids(&load_index(&root).unwrap().0), ["a", "b"]);
         let _ = std::fs::remove_dir_all(&root);
     }
 

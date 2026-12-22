@@ -80,6 +80,11 @@ fn stamp() -> String {
 
 /// Append one line to startup.log. Never fails loudly: diagnostics must not cause a crash.
 pub fn log(msg: impl AsRef<str>) {
+    // Unit tests cause failures on purpose: those don't belong in the log of the installed app.
+    if cfg!(test) {
+        eprintln!("{}", msg.as_ref());
+        return;
+    }
     let Some(path) = log_path() else { return };
     if std::fs::metadata(&path).map(|m| m.len() > MAX_LOG_BYTES).unwrap_or(false) {
         let _ = std::fs::rename(&path, path.with_extension("log.old"));

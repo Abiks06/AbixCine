@@ -17,6 +17,7 @@ import {
   formatDownloadTransferLabel,
   formatQualityTag,
   groupDownloadedTitles,
+  isLiveJob,
   openDownloadsFolder,
   organizeDownloadedVault,
   pauseAllDownloads,
@@ -30,9 +31,10 @@ import {
   switchDownloadToNextServer,
   useDownloadedItems,
   useDownloads,
+  useDownloadsRoot,
+  useHasLiveJobs,
   type DownloadedEntry,
   type DownloadedTitleGroup,
-  type DownloadJob,
   type DownloadVaultSort,
 } from "../lib/downloads";
 import { fmtSize, qualityBadge } from "../lib/library";
@@ -117,58 +119,19 @@ interface DownloadsVaultProps {
   showSetupWhenEmpty?: boolean;
 }
 
-const EMPTY_JOBS: DownloadJob[] = [];
-const EMPTY_SWITCHING: ReadonlySet<string> = new Set();
-
-export function DownloadsVault(props: DownloadsVaultProps) {
-  return props.compact ? <DownloadsVaultCompact {...props} /> : <DownloadsVaultFull {...props} />;
-}
-
-function DownloadsVaultCompact(props: DownloadsVaultProps) {
+/**
+ * Draws the saved titles, which progress ticks (several a second while downloading) don't change:
+ * whatever follows a running job belongs in `Transfers`.
+ */
+export function DownloadsVault({ compact = false, limit, showSetupWhenEmpty = false }: DownloadsVaultProps) {
   const items = useDownloadedItems();
-  const s = useSettings();
-  return (
-    <DownloadsVaultInner
-      {...props}
-      jobs={EMPTY_JOBS}
-      items={items}
-      root={s.downloadsPath ?? null}
-      switchingIds={EMPTY_SWITCHING}
-    />
-  );
-}
-
-function DownloadsVaultFull(props: DownloadsVaultProps) {
-  const { jobs, items, root, switchingIds } = useDownloads();
-  return (
-    <DownloadsVaultInner
-      {...props}
-      jobs={jobs}
-      items={items}
-      root={root}
-      switchingIds={switchingIds}
-    />
-  );
-}
-
-function DownloadsVaultInner({
-  compact = false,
-  limit,
-  showSetupWhenEmpty = false,
-  jobs,
-  items,
-  root,
-  switchingIds,
-}: DownloadsVaultProps & {
-  jobs: DownloadJob[];
-  items: DownloadedEntry[];
-  root: string | null;
-  switchingIds: ReadonlySet<string>;
-}) {
+  const openRoot = useDownloadsRoot();
+  const hasLiveJobs = useHasLiveJobs();
   const desktop = isTauri();
   const s = useSettings();
   const online = useOnlineStatus();
-  const batch = useBatchDownloads();
+  const root = compact ? (s.downloadsPath ?? null) : openRoot;
+  const transferring = useBatchDownloads().active || hasLiveJobs;
   const nav = useNavigate();
   const progressStore = useProgressStore();
 
@@ -189,8 +152,6 @@ function DownloadsVaultInner({
   const [confirmGroup, setConfirmGroup] = useState<string | null>(null);
   const [confirmCleanGroup, setConfirmCleanGroup] = useState<string | null>(null);
   const [confirmEntry, setConfirmEntry] = useState<string | null>(null);
-  const [confirmStopAll, setConfirmStopAll] = useState(false);
-  const [confirmSeasonKey, setConfirmSeasonKey] = useState<string | null>(null);
   const [fetchingSubId, setFetchingSubId] = useState<string | null>(null);
 
   const handleTidyVault = async () => {
@@ -221,26 +182,6 @@ function DownloadsVaultInner({
       setFetchingSubId((cur) => (cur === entry.id ? null : cur));
     }
   };
-
-  const liveJobs = useMemo(
-    () =>
-      jobs.filter(
-        (j) =>
-          j.status === "queued" ||
-          j.status === "downloading" ||
-          j.status === "remuxing" ||
-          j.status === "paused" ||
-          j.status === "awaitingQuality" ||
-          j.status === "failed",
-      ),
-    [jobs],
-  );
-  const activeCount = liveJobs.filter(
-    (j) => j.status === "queued" || j.status === "downloading" || j.status === "remuxing",
-  ).length;
-  const pausedCount = liveJobs.filter((j) => j.status === "paused").length;
-  const awaitingCount = liveJobs.filter((j) => j.status === "awaitingQuality").length;
-  const failedCount = liveJobs.filter((j) => j.status === "failed").length;
 
   const groups = useMemo(() => groupDownloadedTitles(items), [items]);
   const filtered = useMemo(() => {
@@ -278,7 +219,7 @@ function DownloadsVaultInner({
 
   if (!desktop) return null;
 
-  if (groups.length === 0 && (compact || (liveJobs.length === 0 && !batch.active))) {
+  if (groups.length === 0 && (compact || !transferring)) {
     if (!showSetupWhenEmpty) return null;
     return (
       <section className="shelf dlv-section" id="downloads-vault">
@@ -381,7 +322,7 @@ function DownloadsVaultInner({
         }
       />
 
-      {!compact && (groups.length > 0 || liveJobs.length > 0) && (
+      {!compact && (groups.length > 0 || hasLiveJobs) && (
         <div className="dlv-overview" aria-label="Offline library overview">
           <div className="dlv-ov-stat">
             <span>Saved storage</span>
@@ -402,313 +343,7 @@ function DownloadsVaultInner({
         </div>
       )}
 
-      {!compact && (liveJobs.length > 0 || batch.active) && (
-        <div className="dlv-queue glass" aria-label="Active and failed transfers">
-          <div className="dlv-queue-head">
-            <span>
-              TRANSFERS · {liveJobs.length}
-              {awaitingCount > 0 ? ` (${awaitingCount} need a choice)` : ""}
-              {failedCount > 0 ? ` (${failedCount} failed)` : ""}
-            </span>
-            <div className="dlv-queue-acts">
-              {awaitingCount > 0 && (
-                <button type="button" className="chip dlq-badge-warn" onClick={() => openQualityReviewModal()}>
-                  <Icon name="info" size={11} /> Review quality ({awaitingCount})
-                </button>
-              )}
-              {activeCount > 0 && (
-                <button type="button" className="chip" onClick={() => void pauseAllDownloads()}>
-                  <Icon name="pause" size={11} /> Pause all
-                </button>
-              )}
-              {(pausedCount > 0 || failedCount > 0) && (
-                <button type="button" className="chip" onClick={() => void resumeAllDownloads()}>
-                  <Icon name="play" size={11} /> Resume all
-                </button>
-              )}
-              {failedCount > 0 && (
-                <button type="button" className="chip" onClick={() => void clearFailedDownloads()}>
-                  Clear failed
-                </button>
-              )}
-              {confirmStopAll && liveJobs.length > 1 ? (
-                <>
-                  <button
-                    type="button"
-                    className="chip danger"
-                    onClick={() => {
-                      setConfirmStopAll(false);
-                      void cancelAllDownloads();
-                    }}
-                  >
-                    Stop all ({liveJobs.length})
-                  </button>
-                  <button type="button" className="chip" onClick={() => setConfirmStopAll(false)}>
-                    Keep
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  className="chip danger"
-                  onClick={() => {
-                    if (liveJobs.length > 1) setConfirmStopAll(true);
-                    else void cancelAllDownloads();
-                  }}
-                >
-                  <Icon name="x" size={11} /> Stop &amp; clear all
-                </button>
-              )}
-            </div>
-          </div>
-          {batch.active && (
-            <div className="dlq-batch">
-              <div>
-                <strong>Finding streams · {batch.title}</strong>
-                <small>
-                  {batch.season != null ? `Season ${batch.season} · ` : ""}
-                  E{batch.currentEp ?? "…"} · {batch.queued}/{batch.total} queued
-                </small>
-              </div>
-              <button
-                type="button"
-                className="chip danger"
-                onClick={() => void cancelAllDownloads({ canonicalKey: batch.canonicalKey, season: batch.season })}
-              >
-                Stop
-              </button>
-            </div>
-          )}
-          {(() => {
-            const seasonGroups = new Map<string, { title: string; cKey: string; season: number; jobs: typeof liveJobs }>();
-            for (const j of liveJobs) {
-              if (j.isFilm || j.episode == null) continue;
-              const cKey = j.canonicalKey || j.mediaKey;
-              const sNum = j.season ?? 1;
-              const gKey = `${cKey}|${sNum}`;
-              const g = seasonGroups.get(gKey);
-              if (g) g.jobs.push(j);
-              else seasonGroups.set(gKey, { title: j.title, cKey, season: sNum, jobs: [j] });
-            }
-            for (const bs of Object.values(batch.seasons)) {
-              const gKey = `${bs.canonicalKey}|${bs.season}`;
-              if (!seasonGroups.has(gKey)) {
-                seasonGroups.set(gKey, { title: bs.title, cKey: bs.canonicalKey, season: bs.season, jobs: [] });
-              }
-            }
-            const shownSeasons = [...seasonGroups.values()].filter((g) => {
-              const bs = batch.seasons[`${g.cKey}|${g.season}`];
-              const savedCount = items.filter(
-                (it) => !it.isFilm && (it.canonicalKey === g.cKey || it.mediaKey === g.cKey) && (it.season ?? 1) === g.season,
-              ).length;
-              return Boolean(bs) || g.jobs.length > 1 || (savedCount > 0 && g.jobs.length >= 1);
-            });
-            if (!shownSeasons.length) return null;
-            return (
-              <div className="dlv-seasons" aria-label="Bulk season downloads">
-                {shownSeasons.map((g) => {
-                  const bs = batch.seasons[`${g.cKey}|${g.season}`];
-                  const savedCount = items.filter(
-                    (it) => !it.isFilm && (it.canonicalKey === g.cKey || it.mediaKey === g.cKey) && (it.season ?? 1) === g.season,
-                  ).length;
-                  const totalCount = bs ? Math.max(bs.total, savedCount + g.jobs.length) : savedCount + g.jobs.length;
-                  const frac =
-                    savedCount + g.jobs.reduce((acc, j) => acc + (j.status === "failed" ? 0 : (j.percent || 0) / 100), 0);
-                  const pct = totalCount > 0 ? Math.min(100, Math.round((frac / totalCount) * 100)) : 0;
-                  const activeInS = g.jobs.filter(
-                    (j) => j.status === "queued" || j.status === "downloading" || j.status === "remuxing",
-                  );
-                  const pausedOrFailedInS = g.jobs.filter((j) => j.status === "paused" || j.status === "failed");
-                  const spd = fmtSpeed(activeInS.reduce((s, j) => s + (j.speedBps || 0), 0));
-                  return (
-                    <div key={`${g.cKey}|${g.season}`} className="dlv-season-row">
-                      <div className="dlv-sr-main">
-                        <div className="dlv-sr-top">
-                          <strong>{g.title} · Season {g.season}</strong>
-                          <small>
-                            {savedCount}/{totalCount} offline
-                            {bs ? ` · resolving (${bs.queued}/${bs.total})` : ""}
-                            {activeInS.length > 0 ? ` · ${activeInS.length} active` : ""}
-                            {pausedOrFailedInS.length > 0 ? ` · ${pausedOrFailedInS.length} paused/failed` : ""}
-                            {spd ? ` · ${spd}` : ""}
-                          </small>
-                          <b>{pct}%</b>
-                        </div>
-                        <div className="dl-bar">
-                          <i style={{ transform: `scaleX(${Math.max(0.02, pct / 100)})` }} />
-                        </div>
-                      </div>
-                      <div className="dlv-sr-acts">
-                        {activeInS.length > 0 && (
-                          <button
-                            type="button"
-                            className="chip"
-                            onClick={() => void pauseAllDownloads({ canonicalKey: g.cKey, season: g.season })}
-                          >
-                            <Icon name="pause" size={11} /> Pause S{g.season}
-                          </button>
-                        )}
-                        {pausedOrFailedInS.length > 0 && (
-                          <button
-                            type="button"
-                            className="chip"
-                            onClick={() => void resumeAllDownloads({ canonicalKey: g.cKey, season: g.season })}
-                          >
-                            <Icon name="play" size={11} /> Resume S{g.season}
-                          </button>
-                        )}
-                        {confirmSeasonKey === `${g.cKey}|${g.season}` && (g.jobs.length > 1 || Boolean(bs)) ? (
-                          <>
-                            <button
-                              type="button"
-                              className="chip danger"
-                              onClick={() => {
-                                setConfirmSeasonKey(null);
-                                void cancelAllDownloads({ canonicalKey: g.cKey, season: g.season });
-                              }}
-                            >
-                              Confirm cancel
-                            </button>
-                            <button type="button" className="chip" onClick={() => setConfirmSeasonKey(null)}>
-                              Keep
-                            </button>
-                          </>
-                        ) : (
-                          <button
-                            type="button"
-                            className="chip danger"
-                            onClick={() => {
-                              if (g.jobs.length > 1 || Boolean(bs)) setConfirmSeasonKey(`${g.cKey}|${g.season}`);
-                              else void cancelAllDownloads({ canonicalKey: g.cKey, season: g.season });
-                            }}
-                            title={`Stop & clear Season ${g.season} downloads`}
-                          >
-                            <Icon name="x" size={11} /> Cancel S{g.season}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            );
-          })()}
-          <div className="dlv-queue-list">
-            {liveJobs.map((j) => {
-              const busy = j.status === "queued" || j.status === "downloading" || j.status === "remuxing";
-              const qInfo = formatDownloadQuality(j);
-              const isSwitching = switchingIds.has(j.id);
-              const epTag =
-                !j.isFilm && j.episode != null
-                  ? `S${String(j.season ?? 1).padStart(2, "0")}E${String(j.episode).padStart(2, "0")}`
-                  : null;
-              const spd = fmtSpeed(j.speedBps);
-              const eta = fmtEta(j.etaSec);
-              const sizeStr =
-                j.bytesDownloaded > 0
-                  ? j.totalBytes
-                    ? `${fmtSize(j.bytesDownloaded)} / ${fmtSize(j.totalBytes)}`
-                    : fmtSize(j.bytesDownloaded)
-                  : null;
-              return (
-                <div key={j.id} className={`dlv-qrow ${j.status}`}>
-                  <div className="dlq-main">
-                    <div className="dlq-title">
-                      <strong>{j.title}</strong>
-                      {epTag && <span className="badge dim">{epTag}</span>}
-                      <b className="dlq-pct">{Math.round(j.percent)}%</b>
-                    </div>
-                    <div className="dlq-badges">
-                      {qInfo.label && (
-                        <span className={`dlq-badge-q ${qInfo.verified ? "verified" : ""}`} title={qInfo.title}>
-                          {qInfo.label}
-                          {qInfo.verified ? " ✓" : ""}
-                        </span>
-                      )}
-                      {j.videoCodec && <span className="dlq-badge-dim">{j.videoCodec}</span>}
-                      <span className="dlq-badge-dim">{formatDownloadTransferLabel(j)}</span>
-                      {((j.attemptIndex ?? 1) > 1 || (j.totalSources ?? 1) > 1) && (
-                        <span className="dlq-badge-dim">
-                          Server {j.attemptIndex ?? 1}/{Math.max(j.attemptIndex ?? 1, j.totalSources ?? 1)}
-                        </span>
-                      )}
-                    </div>
-                    <small>
-                      {[
-                        j.providerName,
-                        j.error || j.stage || j.status,
-                        j.segmentsDone != null && j.segmentsTotal ? `${j.segmentsDone}/${j.segmentsTotal} segs` : null,
-                        sizeStr,
-                        spd || null,
-                        eta ? `${eta} left` : null,
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    </small>
-                    {j.failoverNotes && j.failoverNotes.length > 0 && (
-                      <span className="dlq-fail-note">
-                        Switched after: {j.failoverNotes[j.failoverNotes.length - 1]}
-                      </span>
-                    )}
-                    <div className="dl-bar">
-                      <i style={{ transform: `scaleX(${Math.max(0.02, j.percent / 100)})` }} />
-                    </div>
-                  </div>
-                  <div className="dlq-acts">
-                    {j.status === "awaitingQuality" ? (
-                      <button
-                        type="button"
-                        className="chip dlq-badge-warn"
-                        onClick={() =>
-                          void resolveQualityMismatch(
-                            [j.id],
-                            "accept",
-                            j.availableQuality ?? j.resolvedQuality ?? j.quality,
-                          )
-                        }
-                      >
-                        <Icon name="download" size={11} /> Download{" "}
-                        {formatResolution(j.availableQuality ?? j.resolvedQuality ?? j.quality) || "best"}
-                      </button>
-                    ) : busy ? (
-                      <button
-                        type="button"
-                        className="chip"
-                        disabled={j.status === "remuxing"}
-                        onClick={() => void pauseDownload(j.id)}
-                      >
-                        <Icon name="pause" size={11} /> Pause
-                      </button>
-                    ) : (
-                      <button type="button" className="chip" onClick={() => void resumeDownload(j.id)}>
-                        <Icon name={j.status === "failed" ? "refresh" : "play"} size={11} />{" "}
-                        {j.status === "failed" ? "Retry" : "Resume"}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="chip"
-                      disabled={j.status === "remuxing" || isSwitching}
-                      onClick={() => void switchDownloadToNextServer(j)}
-                      title="Switch to another server"
-                    >
-                      <Icon name="shuffle" size={11} /> {isSwitching ? "Finding…" : "Try another server"}
-                    </button>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      aria-label={`Cancel ${j.title}`}
-                      onClick={() => void cancelDownload(j.id)}
-                    >
-                      <Icon name="x" size={13} />
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
+      {!compact && transferring && <Transfers items={items} />}
 
       {!compact && groups.length > 0 && (
         <div className="dlv-toolbar">
@@ -1157,5 +792,329 @@ function DownloadsVaultInner({
       </div>
       )}
     </section>
+  );
+}
+
+/** The running, held and failed downloads. Redrawn on every progress tick. */
+function Transfers({ items }: { items: DownloadedEntry[] }) {
+  const { jobs, switchingIds } = useDownloads();
+  const batch = useBatchDownloads();
+  const [confirmStopAll, setConfirmStopAll] = useState(false);
+  const [confirmSeasonKey, setConfirmSeasonKey] = useState<string | null>(null);
+
+  const liveJobs = jobs.filter(isLiveJob);
+  const activeCount = liveJobs.filter(
+    (j) => j.status === "queued" || j.status === "downloading" || j.status === "remuxing",
+  ).length;
+  const pausedCount = liveJobs.filter((j) => j.status === "paused").length;
+  const awaitingCount = liveJobs.filter((j) => j.status === "awaitingQuality").length;
+  const failedCount = liveJobs.filter((j) => j.status === "failed").length;
+
+  return (
+    <div className="dlv-queue glass" aria-label="Active and failed transfers">
+      <div className="dlv-queue-head">
+        <span>
+          TRANSFERS · {liveJobs.length}
+          {awaitingCount > 0 ? ` (${awaitingCount} need a choice)` : ""}
+          {failedCount > 0 ? ` (${failedCount} failed)` : ""}
+        </span>
+        <div className="dlv-queue-acts">
+          {awaitingCount > 0 && (
+            <button type="button" className="chip dlq-badge-warn" onClick={() => openQualityReviewModal()}>
+              <Icon name="info" size={11} /> Review quality ({awaitingCount})
+            </button>
+          )}
+          {activeCount > 0 && (
+            <button type="button" className="chip" onClick={() => void pauseAllDownloads()}>
+              <Icon name="pause" size={11} /> Pause all
+            </button>
+          )}
+          {(pausedCount > 0 || failedCount > 0) && (
+            <button type="button" className="chip" onClick={() => void resumeAllDownloads()}>
+              <Icon name="play" size={11} /> Resume all
+            </button>
+          )}
+          {failedCount > 0 && (
+            <button type="button" className="chip" onClick={() => void clearFailedDownloads()}>
+              Clear failed
+            </button>
+          )}
+          {confirmStopAll && liveJobs.length > 1 ? (
+            <>
+              <button
+                type="button"
+                className="chip danger"
+                onClick={() => {
+                  setConfirmStopAll(false);
+                  void cancelAllDownloads();
+                }}
+              >
+                Stop all ({liveJobs.length})
+              </button>
+              <button type="button" className="chip" onClick={() => setConfirmStopAll(false)}>
+                Keep
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="chip danger"
+              onClick={() => {
+                if (liveJobs.length > 1) setConfirmStopAll(true);
+                else void cancelAllDownloads();
+              }}
+            >
+              <Icon name="x" size={11} /> Stop &amp; clear all
+            </button>
+          )}
+        </div>
+      </div>
+      {batch.active && (
+        <div className="dlq-batch">
+          <div>
+            <strong>Finding streams · {batch.title}</strong>
+            <small>
+              {batch.season != null ? `Season ${batch.season} · ` : ""}
+              E{batch.currentEp ?? "…"} · {batch.queued}/{batch.total} queued
+            </small>
+          </div>
+          <button
+            type="button"
+            className="chip danger"
+            onClick={() => void cancelAllDownloads({ canonicalKey: batch.canonicalKey, season: batch.season })}
+          >
+            Stop
+          </button>
+        </div>
+      )}
+      {(() => {
+        const seasonGroups = new Map<string, { title: string; cKey: string; season: number; jobs: typeof liveJobs }>();
+        for (const j of liveJobs) {
+          if (j.isFilm || j.episode == null) continue;
+          const cKey = j.canonicalKey || j.mediaKey;
+          const sNum = j.season ?? 1;
+          const gKey = `${cKey}|${sNum}`;
+          const g = seasonGroups.get(gKey);
+          if (g) g.jobs.push(j);
+          else seasonGroups.set(gKey, { title: j.title, cKey, season: sNum, jobs: [j] });
+        }
+        for (const bs of Object.values(batch.seasons)) {
+          const gKey = `${bs.canonicalKey}|${bs.season}`;
+          if (!seasonGroups.has(gKey)) {
+            seasonGroups.set(gKey, { title: bs.title, cKey: bs.canonicalKey, season: bs.season, jobs: [] });
+          }
+        }
+        const shownSeasons = [...seasonGroups.values()].filter((g) => {
+          const bs = batch.seasons[`${g.cKey}|${g.season}`];
+          const savedCount = items.filter(
+            (it) => !it.isFilm && (it.canonicalKey === g.cKey || it.mediaKey === g.cKey) && (it.season ?? 1) === g.season,
+          ).length;
+          return Boolean(bs) || g.jobs.length > 1 || (savedCount > 0 && g.jobs.length >= 1);
+        });
+        if (!shownSeasons.length) return null;
+        return (
+          <div className="dlv-seasons" aria-label="Bulk season downloads">
+            {shownSeasons.map((g) => {
+              const bs = batch.seasons[`${g.cKey}|${g.season}`];
+              const savedCount = items.filter(
+                (it) => !it.isFilm && (it.canonicalKey === g.cKey || it.mediaKey === g.cKey) && (it.season ?? 1) === g.season,
+              ).length;
+              const totalCount = bs ? Math.max(bs.total, savedCount + g.jobs.length) : savedCount + g.jobs.length;
+              const frac =
+                savedCount + g.jobs.reduce((acc, j) => acc + (j.status === "failed" ? 0 : (j.percent || 0) / 100), 0);
+              const pct = totalCount > 0 ? Math.min(100, Math.round((frac / totalCount) * 100)) : 0;
+              const activeInS = g.jobs.filter(
+                (j) => j.status === "queued" || j.status === "downloading" || j.status === "remuxing",
+              );
+              const pausedOrFailedInS = g.jobs.filter((j) => j.status === "paused" || j.status === "failed");
+              const spd = fmtSpeed(activeInS.reduce((s, j) => s + (j.speedBps || 0), 0));
+              return (
+                <div key={`${g.cKey}|${g.season}`} className="dlv-season-row">
+                  <div className="dlv-sr-main">
+                    <div className="dlv-sr-top">
+                      <strong>{g.title} · Season {g.season}</strong>
+                      <small>
+                        {savedCount}/{totalCount} offline
+                        {bs ? ` · resolving (${bs.queued}/${bs.total})` : ""}
+                        {activeInS.length > 0 ? ` · ${activeInS.length} active` : ""}
+                        {pausedOrFailedInS.length > 0 ? ` · ${pausedOrFailedInS.length} paused/failed` : ""}
+                        {spd ? ` · ${spd}` : ""}
+                      </small>
+                      <b>{pct}%</b>
+                    </div>
+                    <div className="dl-bar">
+                      <i style={{ transform: `scaleX(${Math.max(0.02, pct / 100)})` }} />
+                    </div>
+                  </div>
+                  <div className="dlv-sr-acts">
+                    {activeInS.length > 0 && (
+                      <button
+                        type="button"
+                        className="chip"
+                        onClick={() => void pauseAllDownloads({ canonicalKey: g.cKey, season: g.season })}
+                      >
+                        <Icon name="pause" size={11} /> Pause S{g.season}
+                      </button>
+                    )}
+                    {pausedOrFailedInS.length > 0 && (
+                      <button
+                        type="button"
+                        className="chip"
+                        onClick={() => void resumeAllDownloads({ canonicalKey: g.cKey, season: g.season })}
+                      >
+                        <Icon name="play" size={11} /> Resume S{g.season}
+                      </button>
+                    )}
+                    {confirmSeasonKey === `${g.cKey}|${g.season}` && (g.jobs.length > 1 || Boolean(bs)) ? (
+                      <>
+                        <button
+                          type="button"
+                          className="chip danger"
+                          onClick={() => {
+                            setConfirmSeasonKey(null);
+                            void cancelAllDownloads({ canonicalKey: g.cKey, season: g.season });
+                          }}
+                        >
+                          Confirm cancel
+                        </button>
+                        <button type="button" className="chip" onClick={() => setConfirmSeasonKey(null)}>
+                          Keep
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        className="chip danger"
+                        onClick={() => {
+                          if (g.jobs.length > 1 || Boolean(bs)) setConfirmSeasonKey(`${g.cKey}|${g.season}`);
+                          else void cancelAllDownloads({ canonicalKey: g.cKey, season: g.season });
+                        }}
+                        title={`Stop & clear Season ${g.season} downloads`}
+                      >
+                        <Icon name="x" size={11} /> Cancel S{g.season}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        );
+      })()}
+      <div className="dlv-queue-list">
+        {liveJobs.map((j) => {
+          const busy = j.status === "queued" || j.status === "downloading" || j.status === "remuxing";
+          const qInfo = formatDownloadQuality(j);
+          const isSwitching = switchingIds.has(j.id);
+          const epTag =
+            !j.isFilm && j.episode != null
+              ? `S${String(j.season ?? 1).padStart(2, "0")}E${String(j.episode).padStart(2, "0")}`
+              : null;
+          const spd = fmtSpeed(j.speedBps);
+          const eta = fmtEta(j.etaSec);
+          const sizeStr =
+            j.bytesDownloaded > 0
+              ? j.totalBytes
+                ? `${fmtSize(j.bytesDownloaded)} / ${fmtSize(j.totalBytes)}`
+                : fmtSize(j.bytesDownloaded)
+              : null;
+          return (
+            <div key={j.id} className={`dlv-qrow ${j.status}`}>
+              <div className="dlq-main">
+                <div className="dlq-title">
+                  <strong>{j.title}</strong>
+                  {epTag && <span className="badge dim">{epTag}</span>}
+                  <b className="dlq-pct">{Math.round(j.percent)}%</b>
+                </div>
+                <div className="dlq-badges">
+                  {qInfo.label && (
+                    <span className={`dlq-badge-q ${qInfo.verified ? "verified" : ""}`} title={qInfo.title}>
+                      {qInfo.label}
+                      {qInfo.verified ? " ✓" : ""}
+                    </span>
+                  )}
+                  {j.videoCodec && <span className="dlq-badge-dim">{j.videoCodec}</span>}
+                  <span className="dlq-badge-dim">{formatDownloadTransferLabel(j)}</span>
+                  {((j.attemptIndex ?? 1) > 1 || (j.totalSources ?? 1) > 1) && (
+                    <span className="dlq-badge-dim">
+                      Server {j.attemptIndex ?? 1}/{Math.max(j.attemptIndex ?? 1, j.totalSources ?? 1)}
+                    </span>
+                  )}
+                </div>
+                <small>
+                  {[
+                    j.providerName,
+                    j.error || j.stage || j.status,
+                    j.segmentsDone != null && j.segmentsTotal ? `${j.segmentsDone}/${j.segmentsTotal} segs` : null,
+                    sizeStr,
+                    spd || null,
+                    eta ? `${eta} left` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </small>
+                {j.failoverNotes && j.failoverNotes.length > 0 && (
+                  <span className="dlq-fail-note">
+                    Switched after: {j.failoverNotes[j.failoverNotes.length - 1]}
+                  </span>
+                )}
+                <div className="dl-bar">
+                  <i style={{ transform: `scaleX(${Math.max(0.02, j.percent / 100)})` }} />
+                </div>
+              </div>
+              <div className="dlq-acts">
+                {j.status === "awaitingQuality" ? (
+                  <button
+                    type="button"
+                    className="chip dlq-badge-warn"
+                    onClick={() =>
+                      void resolveQualityMismatch(
+                        [j.id],
+                        "accept",
+                        j.availableQuality ?? j.resolvedQuality ?? j.quality,
+                      )
+                    }
+                  >
+                    <Icon name="download" size={11} /> Download{" "}
+                    {formatResolution(j.availableQuality ?? j.resolvedQuality ?? j.quality) || "best"}
+                  </button>
+                ) : busy ? (
+                  <button
+                    type="button"
+                    className="chip"
+                    disabled={j.status === "remuxing"}
+                    onClick={() => void pauseDownload(j.id)}
+                  >
+                    <Icon name="pause" size={11} /> Pause
+                  </button>
+                ) : (
+                  <button type="button" className="chip" onClick={() => void resumeDownload(j.id)}>
+                    <Icon name={j.status === "failed" ? "refresh" : "play"} size={11} />{" "}
+                    {j.status === "failed" ? "Retry" : "Resume"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="chip"
+                  disabled={j.status === "remuxing" || isSwitching}
+                  onClick={() => void switchDownloadToNextServer(j)}
+                  title="Switch to another server"
+                >
+                  <Icon name="shuffle" size={11} /> {isSwitching ? "Finding…" : "Try another server"}
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label={`Cancel ${j.title}`}
+                  onClick={() => void cancelDownload(j.id)}
+                >
+                  <Icon name="x" size={13} />
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
   );
 }
