@@ -1,0 +1,99 @@
+# Type check and tests for the app, the Rust side and the server.
+# Runs on every push to main and every pull request, and release.yml calls it before it builds:
+# a failing test here means nothing gets signed or uploaded.
+#
+# Read-only, and no signing secrets: callers must not pass `secrets: inherit`.
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+# A new push to a pull request replaces its running checks. Runs on main and for releases have a
+# group of their own, so nothing ever cancels them.
+concurrency:
+  group: checks-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  client:
+    name: Client (types and tests)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type check
+        run: npx tsc --noEmit
+
+      # Vitest's 5 s default is tight on a busy runner: some tests load modules as they run.
+      - name: Test
+        run: npx vitest run --testTimeout=20000
+
+  # Needs neither the bundled FFmpeg nor a built dist/: the tests that use FFmpeg are #[ignore]d,
+  # the tracked resources/ffmpeg/.keep satisfies tauri-build, and debug builds point at the dev
+  # server instead of embedding dist/.
+  rust:
+    name: Rust tests
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: src-tauri
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Test
+        run: cargo test --lib --locked
+
+      # What the installer ships: without the feature, torrent.rs compiles to a stub.
+      - name: Test with torrent streaming
+        run: cargo test --lib --locked --features torrent
+
+  # Linux, like the Render service it is deployed to.
+  server:
+    name: Server tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Test
+        run: npm test

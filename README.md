@@ -68,6 +68,8 @@ $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = Get-Content -Raw "$HOME/.tauri/abixcin
 npm run package        # → src-tauri/target/release/bundle/nsis/AbixCine_<version>_x64-setup.exe (+ .sig)
 ```
 
+**Checks:** every push to `main` and every pull request runs the type check and the client, Rust and server tests (`.github/workflows/checks.yml`). A release runs the same checks first and stops if any fail.
+
 **Publish a release** (GitHub Actions builds, signs and uploads it, including `latest.json` for the updater):
 
 ```powershell

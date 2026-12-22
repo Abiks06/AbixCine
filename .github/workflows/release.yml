@@ -35,7 +35,14 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The same checks as every push to main. The build below only starts once they all pass.
+  checks:
+    uses: ./.github/workflows/checks.yml
+    permissions:
+      contents: read
+
   windows:
+    needs: checks
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
