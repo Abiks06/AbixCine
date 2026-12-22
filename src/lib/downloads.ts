@@ -14,6 +14,7 @@ import {
   type DownloadQualityPolicy,
 } from "./settings";
 import { langBase, loadSubPref, type SubPref } from "./subtitles";
+import { createLanes } from "./lanes";
 import { toast } from "./toast";
 import { isUnairedEpisode } from "./normalizer";
 import { isFilm, type Episode, type Media, type MediaDetail, type PlaybackRequest } from "./types";
@@ -133,6 +134,8 @@ export interface DownloadSnapshot {
   root?: string | null;
   jobs: DownloadJob[];
   items: DownloadedEntry[];
+  /** Something the viewer should know about how the list loaded (it was damaged, say). */
+  notice?: string;
 }
 
 export interface DownloadsStoreState {
@@ -294,6 +297,19 @@ export function useDownloadedItems(): DownloadedEntry[] {
     },
     () => state.items,
   );
+}
+
+/** The open downloads folder; immune to download ticks. */
+export function useDownloadsRoot(): string | null {
+  return useSyncExternalStore(subscribeDownloads, () => state.root);
+}
+
+/** A job that still belongs in the transfers list: running, on hold, waiting for an answer or failed. */
+export const isLiveJob = (j: DownloadJob): boolean => j.status !== "completed" && j.status !== "cancelled";
+
+/** Whether anything is in the transfers list; immune to download ticks. */
+export function useHasLiveJobs(): boolean {
+  return useSyncExternalStore(subscribeDownloads, () => state.jobs.some(isLiveJob));
 }
 
 let awaitingSnap: { sig: string; jobs: DownloadJob[] } = { sig: "", jobs: [] };
@@ -515,6 +531,19 @@ export async function getDefaultDownloadsDir(): Promise<string | null> {
   }
 }
 
+/**
+ * Automatic recoveries, two at a time (as many as download at once). After a restart every saved
+ * link can have expired, and a season's worth of jobs would otherwise search all sources together.
+ */
+const inRecoveryLane = createLanes(2);
+function recoverInTurn(job: DownloadJob): Promise<boolean> {
+  return inRecoveryLane(async () => {
+    // Cancelled, or retried by hand, while it waited.
+    if (state.jobs.find((j) => j.id === job.id)?.status !== "failed") return true;
+    return switchDownloadToNextServer(job, { auto: true });
+  });
+}
+
 async function attachProgressListener() {
   if (listenerReady || !isTauri()) return;
   listenerReady = true;
@@ -548,7 +577,7 @@ async function attachProgressListener() {
         const isPolicyError = /exact\s+\S+\s+unavailable/i.test(msg);
         if (!isLocalError && !isPolicyError && !autoRecoveryAttempted.has(job.id)) {
           autoRecoveryAttempted.add(job.id);
-          void switchDownloadToNextServer(job, { auto: true }).then((switched) => {
+          void recoverInTurn(job).then((switched) => {
             if (!switched) {
               toast(`Download failed: ${msg || job.title}`, { icon: "info" });
             }
@@ -626,6 +655,7 @@ export async function configureDownloadsRoot(dir: string): Promise<string | null
   }
   applySnapshot(snap);
   notifyDownloadsChanged();
+  folderOpened(snap);
   return initializedRoot;
 }
 
@@ -646,7 +676,41 @@ export async function migrateDownloadsFolder(
   }
   applySnapshot(res.snapshot);
   notifyDownloadsChanged();
+  if (res.snapshot.notice) toast(res.snapshot.notice, { icon: "info", lifeMs: NOTICE_MS });
   return { root: initializedRoot, movedFiles: res.movedFiles, migrated: res.migrated };
+}
+
+/** Lets startup settle (settings, sources, the network) before downloads compete with it. */
+const RESUME_DELAY_MS = 5_000;
+/** Messages about a damaged list are long, and matter. */
+const NOTICE_MS = 12_000;
+let resumeTimer: ReturnType<typeof setTimeout> | undefined;
+
+/**
+ * After a folder is opened: start again the downloads that stopped only because the app closed.
+ * Offline, every one of them would fail and use up its backup servers, so that waits for a connection.
+ */
+function scheduleInterruptedResume(): void {
+  clearTimeout(resumeTimer);
+  resumeTimer = setTimeout(() => {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      window.addEventListener("online", scheduleInterruptedResume, { once: true });
+      return;
+    }
+    void resumeInterruptedDownloads();
+  }, RESUME_DELAY_MS);
+}
+
+/** What a freshly opened folder brings: a message about its list, and downloads to go on with. */
+function folderOpened(snap: DownloadSnapshot): void {
+  if (snap.notice) toast(snap.notice, { icon: "info", lifeMs: NOTICE_MS });
+  scheduleInterruptedResume();
+}
+
+/** The folder is there but its download list couldn't be read (see `load_store` in downloads.rs). */
+function unreadableListMessage(e: unknown): string | null {
+  const msg = e instanceof Error ? e.message : String(e);
+  return msg.startsWith("The download list can't be read") ? msg : null;
 }
 
 let initPromise: Promise<void> | null = null;
@@ -694,8 +758,11 @@ async function initDownloadsOnce(): Promise<void> {
       }
       applySnapshot(snap);
       notifyDownloadsChanged();
-    } catch {
+      folderOpened(snap);
+    } catch (e: unknown) {
       /* folder unreachable (unplugged drive): keep configured path without losing settings */
+      const unreadable = unreadableListMessage(e);
+      if (unreadable) toast(unreadable, { icon: "info", lifeMs: NOTICE_MS });
     }
   }
 }
@@ -708,8 +775,8 @@ export function ensureDownloadFolder(): Promise<string | null> {
     if (normalizePathKey(initializedRoot) !== normalizePathKey(saved)) {
       if (!folderInitInFlight) {
         folderInitInFlight = configureDownloadsRoot(saved)
-          .catch(() => {
-            toast("Downloads folder is unreachable. Reconnect it or choose a new folder in Settings.", {
+          .catch((e: unknown) => {
+            toast(unreadableListMessage(e) ?? "Downloads folder is unreachable. Reconnect it or choose a new folder in Settings.", {
               icon: "info",
             });
             return null;
@@ -1521,7 +1588,7 @@ export async function pauseDownload(id: string): Promise<void> {
   }
 }
 
-export async function resumeDownload(id: string, opts?: { silent?: boolean }): Promise<void> {
+export async function resumeDownload(id: string): Promise<void> {
   if (!isTauri()) return;
   try {
     const job = await invoke<DownloadJob | null>("download_resume", { id });
@@ -1530,7 +1597,20 @@ export async function resumeDownload(id: string, opts?: { silent?: boolean }): P
       emit();
     }
   } catch (e: unknown) {
-    if (!opts?.silent) toast(`Couldn't resume download: ${e instanceof Error ? e.message : String(e)}`, { icon: "info" });
+    toast(`Couldn't resume download: ${e instanceof Error ? e.message : String(e)}`, { icon: "info" });
+  }
+}
+
+/**
+ * Start again downloads that stopped only because the app closed (`ids`: just these). The engine
+ * checks each one's state, so jobs the viewer paused, or that already run again, are left alone.
+ */
+export async function resumeInterruptedDownloads(ids?: string[]): Promise<void> {
+  if (!isTauri()) return;
+  try {
+    applySnapshot(await invoke<DownloadSnapshot>("download_resume_interrupted", { ids: ids ?? null }));
+  } catch {
+    /* they stay paused, with their Resume button */
   }
 }
 

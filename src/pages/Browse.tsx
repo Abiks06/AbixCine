@@ -3,6 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { Ambient } from "../components/Ambient";
 import { Card, CardSkeleton } from "../components/Card";
 import { ChartLedger } from "../components/ChartLedger";
+import { CatalogActions, catalogHeading, catalogReason } from "../components/CatalogNeeded";
 import { Hero } from "../components/Hero";
 import { RecRows, useLaneRows } from "../components/RecRows";
 import { GENRES, GenreShelf, LocalShelf, ProviderShelf } from "../components/DiscoverShelves";
@@ -35,10 +36,10 @@ function NothingHere({ catalog, busy, onRetry }: { catalog: boolean; busy: boole
     return (
       <div className="empty">
         <span className="empty-ic"><Icon name="film" size={28} /></span>
-        <h3>Connect a film catalog</h3>
-        <p>Films and series come from the AbixCine server or your own TMDB key. Anime works either way.</p>
+        <h3>{catalogHeading()}</h3>
+        <p>{catalogReason()}</p>
         <div className="empty-acts">
-          <Link to="/settings#catalog" className="btn play sm" viewTransition><Icon name="gear" size={15} /> Open Settings</Link>
+          <CatalogActions />
           <Link to="/anime" className="btn glass sm" viewTransition><Icon name="spark" size={15} /> Browse anime</Link>
         </div>
       </div>

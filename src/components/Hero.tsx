@@ -39,7 +39,14 @@ const length = (m: Featured) =>
  *     TitleArt, hairline spec ledger, synopsis, sharp CTA blocks, and numbered Filmstrip switcher.
  *   Right (~60%): Unobstructed, un-scrimmed widescreen cinema viewport framed by optical brackets.
  */
-export function Hero({ items, label, onActive, loading = true }: { items: Media[]; label: string; onActive?: (m: Media) => void; loading?: boolean }) {
+export function Hero({ items, label, onActive, loading = true, compact = false }: {
+  items: Media[];
+  label: string;
+  onActive?: (m: Media) => void;
+  loading?: boolean;
+  /** Shorter, to leave room for what comes after it. */
+  compact?: boolean;
+}) {
   const picks = useFeatured(items.filter((m) => m.backdrop || m.poster || m.hue != null).slice(0, 6));
   const [i, setI] = useState(0);
   const [paused, setPaused] = useState(false);
@@ -104,12 +111,12 @@ export function Hero({ items, label, onActive, loading = true }: { items: Media[
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [m?.key, m?.backdrop]);
 
-  if (!m) return loading ? <section className="hero hero-skeleton" ref={root} aria-busy aria-label={`Featured ${label}`} /> : null;
+  if (!m) return loading ? <section className={`hero hero-skeleton ${compact ? "compact" : ""}`} ref={root} aria-busy aria-label={`Featured ${label}`} /> : null;
 
   return (
     <>
       <section
-        className={`hero ${away ? "away" : ""}`}
+        className={`hero ${compact ? "compact" : ""} ${away ? "away" : ""}`}
         ref={root}
         data-media-key={m.key}
         aria-roledescription="carousel"

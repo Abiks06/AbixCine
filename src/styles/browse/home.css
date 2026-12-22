@@ -220,7 +220,7 @@
   flex-wrap: wrap;
 }
 .taste-kicker {
-  font: 600 10px var(--f-mono);
+  font: 600 11px var(--f-mono);
   letter-spacing: 0.16em;
   color: var(--fg3);
 }
@@ -236,7 +236,7 @@
 .tb-series { background: var(--tone); }
 .tb-anime { background: var(--tone-2, var(--gold)); }
 .taste-stats {
-  font: 500 10.5px var(--f-mono);
+  font: 500 11px var(--f-mono);
   letter-spacing: 0.08em;
   color: var(--fg2);
   font-variant-numeric: tabular-nums;
@@ -409,7 +409,7 @@
 .lg-tag {
   padding: 1px 6px;
   border-radius: 999px;
-  font: 600 10px var(--f-mono);
+  font: 600 11px var(--f-mono);
   letter-spacing: 0.04em;
   color: var(--tone-ink);
   background: color-mix(in oklab, var(--tone) 16%, transparent);
@@ -481,7 +481,7 @@
   border-radius: 999px;
   background: rgb(10 11 16 / 0.80);
   box-shadow: var(--glass-media-rim);
-  font: 600 9.5px var(--f-mono);
+  font: 600 11px var(--f-mono);
   letter-spacing: 0.14em;
   color: var(--art-ink);
 }
@@ -615,7 +615,7 @@
   z-index: 3;
   padding: 4px 9px;
   border-radius: 999px;
-  font: 700 10px/1 var(--f-mono);
+  font: 700 11px/1 var(--f-mono);
   letter-spacing: 0.12em;
 }
 .nw-match {
@@ -641,7 +641,7 @@
   border-radius: 6px;
   background: rgb(10 11 16 / 0.80);
   box-shadow: var(--glass-media-rim);
-  font: 700 9px/1 var(--f-mono);
+  font: 700 11px/1 var(--f-mono);
   letter-spacing: 0.1em;
   color: var(--tone);
 }
@@ -660,7 +660,7 @@
   display: inline-flex; align-items: center; gap: 7px;
   background-color: var(--glass-bg-subtle); background-image: var(--glass-sheen);
   box-shadow: var(--glass-rim);
-  font: 600 10.5px/1 var(--f-mono); letter-spacing: 0.1em; color: var(--fg2);
+  font: 600 11px/1 var(--f-mono); letter-spacing: 0.1em; color: var(--fg2);
   transition: background-color var(--fast), box-shadow var(--fast), color var(--fast);
 }
 .fr-pill:hover, .fr-speed:hover { background-color: var(--glass-bg); box-shadow: var(--glass-rim-hi); color: var(--fg); }
@@ -708,11 +708,11 @@
   padding: 2px 7px;
   border-radius: 999px;
   background: color-mix(in oklab, var(--bg) 62%, transparent);
-  font: 600 9.5px/1 var(--f-mono);
+  font: 600 11px/1 var(--f-mono);
   letter-spacing: 0.16em;
   color: var(--fg3);
 }
-.fr-hint { font-size: 9px; letter-spacing: 0.14em; opacity: 0.78; }
+.fr-hint { font-size: 11px; letter-spacing: 0.14em; opacity: 0.78; }
 .fr-gate-mark {
   position: absolute;
   left: 50%;
@@ -806,7 +806,7 @@
   gap: 6px;
   margin-bottom: 6px;
   padding-inline: 2px;
-  font: 600 10px/1 var(--f-mono);
+  font: 600 11px/1 var(--f-mono);
   color: var(--fg3);
 }
 .fr-code { letter-spacing: 0.1em; color: var(--fg3); }
@@ -921,7 +921,7 @@
   right: 10px;
   padding: 2px 8px;
   border-radius: 999px;
-  font: 700 9.5px var(--f-mono);
+  font: 700 11px var(--f-mono);
   letter-spacing: 0.01em;
   color: #fff;
   background: rgb(0 0 0 / 0.45);

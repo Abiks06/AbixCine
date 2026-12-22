@@ -29,6 +29,8 @@ import { PlaybackSettings } from "./settings/PlaybackSettings";
 import { SubtitleSettings } from "./settings/SubtitleSettings";
 import { PROVIDERS } from "../sources/registry";
 import { ServerTable } from "../components/ServerTable";
+import { SettingsSearch } from "../components/SettingsSearch";
+import { settingRow } from "../lib/settingsIndex";
 import { invalidateSessions } from "../sources/session";
 import {
   addStremioAddon,
@@ -80,6 +82,7 @@ export function Settings() {
   // Section nav: highlights whichever panel is nearest the top of the viewport.
   const bodyRef = useRef<HTMLDivElement>(null);
   const [active, setActive] = useState<string>("account");
+  const [searching, setSearching] = useState(false);
   useEffect(() => {
     const root = bodyRef.current?.closest(".main");
     const panels = [...(bodyRef.current?.querySelectorAll<HTMLElement>(":scope > section[id]") ?? [])];
@@ -411,11 +414,28 @@ export function Settings() {
     if (!id) return;
     // Wait a frame: on first arrival the page hasn't laid out yet.
     const reduce = s.reduceMotion || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    const raf = requestAnimationFrame(() =>
-      document.getElementById(id)?.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "start" }),
-    );
-    return () => cancelAnimationFrame(raf);
-  }, [loc.hash, s.reduceMotion]);
+    const label = (loc.state as { setting?: unknown } | null)?.setting;
+    let found: HTMLElement | null = null;
+    let timer = 0;
+    const raf = requestAnimationFrame(() => {
+      found = typeof label === "string" ? settingRow({ section: id, label }) : null;
+      if (!found) return document.getElementById(id)?.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "start" });
+      // Found by name (search, Ctrl+K): show the row itself, point it out, and put the keyboard there.
+      found.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "center" });
+      found.classList.add("setting-found");
+      // Never onto a button inside it: a held Enter would press "Clear" or "Disconnect".
+      const field = found.querySelector<HTMLElement>("input, select, textarea");
+      if (!field && found.tagName !== "BUTTON") found.tabIndex = -1;
+      (field ?? found).focus({ preventScroll: true });
+      timer = window.setTimeout(() => found?.classList.remove("setting-found"), 2600);
+    });
+    return () => {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+      found?.classList.remove("setting-found");
+    };
+    // Once per navigation: changing Reduce motion on the page must not scroll it.
+  }, [loc.key]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const addFolder = async () => {
     try {
@@ -473,7 +493,9 @@ export function Settings() {
           <h1 className="page-title">Your <em>settings</em></h1>
         </div>
       </div>
-      <nav className="set-nav" aria-label="Settings sections" ref={navInd}>
+      <div className="set-side">
+      <SettingsSearch onActive={setSearching} />
+      <nav className="set-nav" aria-label="Settings sections" ref={navInd} hidden={searching}>
         {GROUPS.map((g) => (
           <div className="set-nav-group" role="group" aria-label={g.label} key={g.label}>
             <span className="set-nav-lbl" aria-hidden>{g.label}</span>
@@ -485,6 +507,7 @@ export function Settings() {
           </div>
         ))}
       </nav>
+      </div>
       <div className="set-body" ref={bodyRef}>
 
       {!user && (
@@ -833,7 +856,7 @@ export function Settings() {
       <section className="panel" id="catalog">
         <h2>Catalog</h2>
         <p className="muted">
-          {tmdbProxy ? "Movies and series come through your AbixCine server, no key needed. " : "Movies and series come from TMDB. "}
+          {!tmdbProxy ? "Movies and series come from TMDB. " : user ? "Movies and series come through your AbixCine server, no key needed. " : "Sign in and movies and series come through the AbixCine server, no key needed. "}
           Anime comes from AniList. You can use your own TMDB key instead (themoviedb.org → Settings → API).
         </p>
         <label className="field">

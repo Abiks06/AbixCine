@@ -421,8 +421,9 @@ a.file:hover,
 
 body { font: 400 14px/1.5 var(--f-ui); letter-spacing: -0.003em; font-feature-settings: "ss01" off; text-rendering: optimizeLegibility; }
 :focus-visible { outline: 2px solid var(--tone-ink); outline-offset: 3px; border-radius: 6px; }
-kbd { font: 600 10.5px/1.4 var(--f-ui); border-radius: 5px; background: var(--mat-thin); box-shadow: inset 0 0 0 1px var(--line-2); }
+kbd { font: 600 11px/1.4 var(--f-ui); border-radius: 5px; background: var(--mat-thin); box-shadow: inset 0 0 0 1px var(--line-2); }
 code { font-family: var(--f-code); }
+small { font-size: max(11px, 0.85em); }
 
 /* ---------- living light: two colours from the artwork in focus, behind everything ---------- */
 .light {
@@ -497,7 +498,7 @@ code { font-family: var(--f-code); }
 .navtab-ind.none { opacity: 0; }
 .navtab-badge {
   min-width: 17px; height: 17px; padding: 0 5px; border-radius: 999px; display: inline-grid; place-items: center;
-  font: 700 10px/1 var(--f-ui); font-variant-numeric: tabular-nums;
+  font: 700 11px/1 var(--f-ui); font-variant-numeric: tabular-nums;
   background: var(--grad-brand); color: var(--on-tone);
 }
 .navtab-badge.warn { background: var(--warn); }
@@ -580,7 +581,7 @@ code { font-family: var(--f-code); }
 .chip:active { transform: scale(0.97); }
 .chip.on { background: var(--fg); color: var(--on-fg); box-shadow: none; }
 .chip.cert { font: 700 11px var(--f-ui); border-radius: 6px; }
-.badge { font: 650 10.5px/1 var(--f-ui); letter-spacing: 0.01em; padding: 4px 7px; border-radius: 6px; }
+.badge { font: 650 11px/1 var(--f-ui); letter-spacing: 0.01em; padding: 4px 7px; border-radius: 6px; }
 .seg-pills, .seg3, .sub-seg { border-radius: 999px; border: 0; padding: 3px; background-color: var(--mat-thin); box-shadow: var(--edge-hi); }
 .seg-pills button, .seg3 button, .sub-seg button { height: 30px; padding: 0 14px; border-radius: 999px; font: 600 12.5px var(--f-ui); }
 .seg { border-radius: 999px; background: var(--mat-thin); box-shadow: var(--edge-hi); }
@@ -678,6 +679,14 @@ input[type="text"], input[type="search"], input[type="url"], input[type="passwor
 /* ---------- hero: art fills the stage, copy floats over a soft scrim ---------- */
 .hero { min-height: clamp(560px, 82vh, 820px); }
 @media (max-height: 680px) { .hero { min-height: clamp(420px, 68vh, 520px); } }
+/* Something to resume: the button on the reel below has to fit in the first screen. */
+.hero.compact { min-height: clamp(300px, 50vh, 620px); }
+.hero.compact .hero-plinth { margin-top: calc(var(--top) + 8px); margin-bottom: 30px; padding-top: 0; gap: 12px; }
+.hero.compact .hero-copy { gap: 11px; }
+.hero.compact .title-type { font-size: clamp(28px, 3.2vw, 46px); max-width: 22ch; }
+.hero.compact .title-logo { max-height: 92px; }
+.hero.compact .desc { -webkit-line-clamp: 2; }
+@media (max-height: 760px) { .hero.compact .desc { display: none; } }
 .hero-plinth { margin-bottom: 36px; gap: 22px; max-width: 620px; }
 .hero-copy { gap: 16px; }
 .hero-copy > * { animation-duration: 520ms; }
@@ -753,7 +762,6 @@ input[type="text"], input[type="search"], input[type="url"], input[type="passwor
 .hw-pill:hover { background: var(--mat-thin-hi); border: 0; }
 .hw-pill:active { transform: scale(0.97); }
 .notice { border: 0; border-radius: var(--r-lg); padding: 12px 16px; background: var(--mat-thin); box-shadow: var(--edge-hi); font-size: 13px; color: var(--fg2); }
-.notice:hover { background: var(--mat-thin-hi); color: var(--fg); }
 .shelf-note { font: var(--t-cap); letter-spacing: 0; color: var(--fg3); }
 
 /* ---------- On the reel: lead card + a readable single-column queue ---------- */
@@ -761,10 +769,13 @@ input[type="text"], input[type="search"], input[type="url"], input[type="passwor
 .reel-lead { border-radius: 18px; background: var(--mat-thin); box-shadow: var(--edge-hi); }
 .reel-lead:hover { box-shadow: var(--edge-hi-strong), var(--lift); }
 .reel-lead:active { transform: scale(0.995); }
-.reel-code { font: 650 11px var(--f-ui); letter-spacing: 0; color: var(--fg); background: rgb(10 11 16 / 0.8); }
+/* Dark in every theme (it sits on artwork), so its text is light in every theme. */
+.reel-code { font: 650 11px var(--f-ui); letter-spacing: 0; color: var(--art-ink); background: rgb(10 11 16 / 0.8); }
 .reel-kicker { font: var(--t-cap); letter-spacing: 0; }
 .reel-lead-body h3 { font: 700 24px/1.1 var(--f-ui); letter-spacing: -0.025em;}
 .reel-timecode { font: 500 12.5px var(--f-ui); font-variant-numeric: tabular-nums; }
+/* Short window: the card is as tall as the queue beside it, so centred text puts Resume below the fold. */
+@media (max-height: 760px) { .reel-lead-body { justify-content: flex-start; } }
 .reel-prog, .reel-prog i { height: 4px; }
 .reel-prog i { background: var(--grad-brand); }
 .reel-queue { grid-template-columns: 1fr; gap: 6px; }
@@ -807,7 +818,7 @@ input[type="text"], input[type="search"], input[type="url"], input[type="passwor
 /* ---------- player chrome ---------- */
 .scrub .c i { background: #fff; }
 .scrub .c { border-radius: 999px; }
-.scrub-tip em { font: 700 10.5px var(--f-ui); }
+.scrub-tip em { font: 700 11px var(--f-ui); }
 .ptitle { gap: 4px; }
 
 /* ---------- player: "Still watching?" and end-of-series closure ---------- */

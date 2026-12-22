@@ -12,17 +12,22 @@ import {
   type RawAnilistNode,
   type ReconciledSeasons,
 } from "./normalizer";
+import { createIdBatch } from "./idBatch";
+import { createLanes } from "./lanes";
 import { baseTitle } from "./titleBase";
 import type { Episode, Media, MediaDetail, PersonCredit, PersonDetail } from "./types";
 
 export { baseTitle };
 
-// AniList's public GraphQL API needs no key (rate limit ~90 req/min).
+// AniList's public GraphQL API needs no key. It allows 30 requests a minute (its x-ratelimit-limit
+// header, December 2026; 90 before that), and refuses bursts sooner.
 const API = "https://graphql.anilist.co";
 const HOUR = 3600_000;
 
 /** Transport-level in-flight deduplication for identical GraphQL queries. */
 const inflightGql = new Map<string, Promise<unknown>>();
+/** A dozen at the same moment gets some of them refused (HTTP 429). */
+const inGqlLane = createLanes(5);
 
 interface AnilistRelationNode {
   id: number;
@@ -88,7 +93,7 @@ async function gql<T = unknown>(query: string, variables: Record<string, unknown
   const existing = inflightGql.get(sig);
   if (existing) return existing as Promise<T>;
 
-  const req = (async () => {
+  const req = inGqlLane(async () => {
     for (let attempt = 0; ; attempt++) {
       const res = await fetch(API, {
         method: "POST",
@@ -106,7 +111,7 @@ async function gql<T = unknown>(query: string, variables: Record<string, unknown
       if (j.errors) throw new Error(j.errors[0]?.message ?? "AniList error");
       return j.data as T;
     }
-  })().finally(() => inflightGql.delete(sig));
+  }).finally(() => inflightGql.delete(sig));
 
   inflightGql.set(sig, req);
   return req;
@@ -312,6 +317,23 @@ const FRANCHISE_CACHE_PREFIX = "anilist:franchise:v3:";
 const STREAMING_EPS_CACHE_PREFIX = "anilist:streaming-eps:v1:";
 const AIRING_REFRESH_COOLDOWN_MS = 2 * 60_000;
 
+// Home asks about several shows at once (its slides, the recommendations): one at a time, that was
+// some twenty requests on its own.
+const relationsByIds = createIdBatch(async (ids) => {
+  const d = await gql<{ Page?: { media?: AnilistRelationNode[] } }>(
+    `query($ids:[Int]){ Page(perPage:50){ media(id_in:$ids,type:ANIME){ id format ${relQuery(4)} } } }`,
+    { ids },
+  );
+  return d.Page?.media ?? [];
+});
+const franchiseNodesByIds = createIdBatch(async (ids) => {
+  const d = await gql<{ Page?: { media?: RawAnilistNode[] } }>(
+    `query($ids:[Int]){ Page(perPage:50){ media(id_in:$ids,type:ANIME){ id idMal format status episodes duration seasonYear startDate { year month day } title { romaji english native } synonyms nextAiringEpisode { episode airingAt } } } }`,
+    { ids },
+  );
+  return d.Page?.media ?? [];
+});
+
 /**
  * Fetch raw franchise nodes for an AniList entry and seed the cache for every discovered
  * member ID so switching seasons or opening a sequel entry never re-queries the graph.
@@ -328,10 +350,7 @@ export async function animeFranchiseNodes(key: string): Promise<RawAnilistNode[]
       const ids = new Set<number>([start]);
       let frontier = [start];
       for (let round = 0; round < 6 && frontier.length; round++) {
-        const d = await gql<{ Page?: { media?: AnilistRelationNode[] } }>(
-          `query($ids:[Int]){ Page(perPage:50){ media(id_in:$ids,type:ANIME){ id format ${relQuery(4)} } } }`,
-          { ids: frontier },
-        );
+        const rows = await relationsByIds(frontier);
         const next: number[] = [];
         const walk = (node: AnilistRelationNode) => {
           for (const e of node.relations?.edges ?? []) {
@@ -343,15 +362,11 @@ export async function animeFranchiseNodes(key: string): Promise<RawAnilistNode[]
             walk(e.node);
           }
         };
-        for (const m of d.Page?.media ?? []) walk(m);
+        for (const m of rows) walk(m);
         frontier = next;
         if (ids.size > 40) break;
       }
-      const d = await gql<{ Page?: { media?: RawAnilistNode[] } }>(
-        `query($ids:[Int]){ Page(perPage:50){ media(id_in:$ids,type:ANIME){ id idMal format status episodes duration seasonYear startDate { year month day } title { romaji english native } synonyms nextAiringEpisode { episode airingAt } } } }`,
-        { ids: [...ids] },
-      );
-      const nodes: RawAnilistNode[] = (d.Page?.media ?? []).filter(
+      const nodes: RawAnilistNode[] = (await franchiseNodesByIds([...ids])).filter(
         (m) => (m.format && SEASON_FORMATS.has(m.format)) || m.id === start,
       );
       const now = Date.now();

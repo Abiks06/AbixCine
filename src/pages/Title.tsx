@@ -56,6 +56,7 @@ import { toast } from "../lib/toast";
 import { isFilm, type CanonicalSeason, type Episode, type Media, type MediaDetail } from "../lib/types";
 import { useAsync } from "../lib/useAsync";
 import { hasTmdb, tmdbCollection } from "../lib/tmdb";
+import { CatalogActions, catalogHeading, catalogReason } from "../components/CatalogNeeded";
 import { ApiError, errorMessage } from "../lib/account";
 import { useSlidingIndicator } from "../lib/useSlidingIndicator";
 import { burst } from "../lib/burst";
@@ -272,18 +273,18 @@ export function Title() {
     // retry, so say what to do instead of showing a raw "unauthorized".
     const needsCatalog = !hasTmdb() && /^(tmdb|tvdb|imdb)[:]/i.test(key ?? "");
     const why = needsCatalog
-      ? "Films and series come from TMDB. Sign in to your AbixCine server, or add your own TMDB key in Settings."
+      ? catalogReason()
       : error instanceof ApiError
         ? errorMessage(error)
         : error.message || "The catalog didn't answer.";
     return (
       <div className="page empty">
         <span className="empty-ic"><Icon name="info" size={28} /></span>
-        <h3>{needsCatalog ? "Connect a film catalog" : "Couldn't load this title"}</h3>
+        <h3>{needsCatalog ? catalogHeading() : "Couldn't load this title"}</h3>
         <p>{why}</p>
         <div className="acts">
           {needsCatalog ? (
-            <button className="btn play sm" onClick={() => nav("/settings#catalog")}><Icon name="gear" size={15} /> Open Settings</button>
+            <CatalogActions />
           ) : (
             <button className="btn play sm" onClick={reload}><Icon name="refresh" size={15} /> Try again</button>
           )}

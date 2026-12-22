@@ -60,7 +60,7 @@
   border-radius: 6px;
   background: rgb(10 10 15 / 0.78);
   color: var(--art-ink);
-  font: 700 10px/1.1 var(--f-mono);
+  font: 700 11px/1.1 var(--f-mono);
   box-shadow: 0 0 0 1px rgb(255 255 255 / 0.14);
 }
 .tp-col-seen {
@@ -91,7 +91,7 @@
   white-space: nowrap;
 }
 .tp-col-meta small {
-  font: 500 10.5px var(--f-mono);
+  font: 500 11px var(--f-mono);
   color: var(--fg3);
 }
 .tp-col-card.current .tp-col-meta small { color: var(--tone-ink); }
@@ -260,7 +260,7 @@
   display: inline-flex;
 }
 .col-pick-btn small {
-  font: 700 10px/1 var(--f-mono);
+  font: 700 11px/1 var(--f-mono);
   padding: 2px 5px;
   border-radius: 999px;
   background: color-mix(in oklab, var(--tone) 22%, transparent);
@@ -338,7 +338,7 @@
   white-space: nowrap;
   font-weight: 550;
 }
-.col-pick-item small { font: 500 10.5px var(--f-mono); color: var(--fg3); }
+.col-pick-item small { font: 500 11px var(--f-mono); color: var(--fg3); }
 .col-pick-empty {
   margin: 0;
   font-size: 12px;
@@ -382,7 +382,7 @@
   min-width: 0;
 }
 .ml-stat span {
-  font: 600 10px/1.1 var(--f-mono);
+  font: 600 11px/1.1 var(--f-mono);
   letter-spacing: 0.01em;
   color: var(--fg3);
 }
