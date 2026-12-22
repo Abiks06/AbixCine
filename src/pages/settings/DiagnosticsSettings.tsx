@@ -75,7 +75,7 @@ export function DiagnosticsSettings() {
         <div>
           <strong>Playback cache</strong>
           <span className="muted">
-            Converted copies and seek previews of files on this PC{usage ? `: ${size(total)}` : ""}. They are made again when needed; your files and downloads aren't touched.
+            Converted copies and seek previews of files on this PC{usage ? `: ${size(total)}` : ""}. Converted copies you haven't watched for 30 days are deleted. Both are made again when needed; your files and downloads aren't touched.
           </span>
         </div>
         <div className="field-row">

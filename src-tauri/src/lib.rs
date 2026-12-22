@@ -36,6 +36,9 @@ type FfprobeCacheKey = (PathBuf, u64, u128);
 static FFPROBE_CACHE: OnceLock<Mutex<Vec<(FfprobeCacheKey, serde_json::Value)>>> = OnceLock::new();
 const FFPROBE_CACHE_MAX: usize = 32;
 const LOCAL_MEDIA_CACHE_CAP_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+/// A converted copy nobody has watched for this long goes, however much room is left. Watching the
+/// film again makes a new one.
+const LOCAL_MEDIA_CACHE_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 3600);
 
 fn ffprobe_cache_get_from(
     entries: &mut Vec<(FfprobeCacheKey, serde_json::Value)>,
@@ -1276,7 +1279,25 @@ fn sweep_partials(dir: &Path) {
     }
 }
 
-/// Evict oldest completed conversions in `local-media` once total size exceeds `max_bytes`.
+/// Remember that a converted copy (a file or a folder) is being watched now: its modified time says
+/// when it was last used, which is what pruning goes by.
+fn mark_cache_used(path: &Path) {
+    let mut opts = std::fs::OpenOptions::new();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES};
+        // Only the right to change the time, and the flag Windows wants for opening a folder.
+        opts.access_mode(FILE_WRITE_ATTRIBUTES.0).custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0);
+    }
+    #[cfg(not(windows))]
+    opts.read(true);
+    // Failing (it doesn't exist yet, say) only means it counts as used when it was made.
+    let _ = opts.open(path).and_then(|f| f.set_modified(std::time::SystemTime::now()));
+}
+
+/// Remove finished conversions in `local-media` that weren't used for `LOCAL_MEDIA_CACHE_MAX_AGE`,
+/// then the least recently used ones while the total size exceeds `max_bytes`.
 fn prune_local_media_cache(cache_dir: &Path, max_bytes: u64, preserve: &[PathBuf]) {
     let Ok(entries) = std::fs::read_dir(cache_dir) else { return };
     let mut items: Vec<(PathBuf, bool, u64, std::time::SystemTime)> = Vec::new();
@@ -1302,12 +1323,11 @@ fn prune_local_media_cache(cache_dir: &Path, max_bytes: u64, preserve: &[PathBuf
         let modified = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
         items.push((path, is_dir, len, modified));
     }
-    if total <= max_bytes {
-        return;
-    }
     items.sort_by_key(|(_, _, _, modified)| *modified);
-    for (path, is_dir, len, _) in items {
-        if total <= max_bytes {
+    for (path, is_dir, len, modified) in items {
+        // A time in the future (the clock was changed) isn't old.
+        let expired = modified.elapsed().is_ok_and(|age| age > LOCAL_MEDIA_CACHE_MAX_AGE);
+        if total <= max_bytes && !expired {
             break;
         }
         if is_dir {
@@ -1707,6 +1727,45 @@ mod local_media_tests {
         assert!(f1.is_file(), "preserved file should not be evicted");
         assert!(!f2.is_file(), "oldest non-preserved file should be evicted");
         assert!(f3.is_file(), "newest file should remain under budget");
+    }
+
+    #[test]
+    fn prunes_converted_copies_nobody_watched_for_a_month() {
+        let dir = TempDirGuard::new("local-media-age");
+        let entry = |name: &str, days: u64| {
+            let path = dir.0.join(name);
+            if name.starts_with("hls-") {
+                std::fs::create_dir_all(&path).unwrap();
+                std::fs::write(path.join("seg_00000.ts"), b"x").unwrap();
+            } else {
+                std::fs::write(&path, b"x").unwrap();
+            }
+            let then = std::time::SystemTime::now() - std::time::Duration::from_secs(days * 24 * 3600);
+            let mut opts = std::fs::OpenOptions::new();
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                opts.access_mode(0x100).custom_flags(0x0200_0000);
+            }
+            #[cfg(not(windows))]
+            opts.read(true);
+            opts.open(&path).unwrap().set_modified(then).unwrap();
+            path
+        };
+        let (old, old_dir) = (entry("old.mp4", 31), entry("hls-old", 31));
+        let recent = entry("recent.mp4", 29);
+        let playing = entry("playing.mp4", 90);
+        // Made long ago, but watched just now.
+        let (rewatched, rewatched_dir) = (entry("rewatched.mp4", 90), entry("hls-rewatched", 90));
+        mark_cache_used(&rewatched);
+        mark_cache_used(&rewatched_dir);
+        mark_cache_used(&dir.0.join("not-made-yet.mp4"));
+
+        prune_local_media_cache(&dir.0, u64::MAX, std::slice::from_ref(&playing));
+        assert!(!old.exists() && !old_dir.exists(), "unwatched for over 30 days");
+        assert!(recent.exists() && playing.exists());
+        assert!(rewatched.exists() && rewatched_dir.exists());
+        assert!(!dir.0.join("not-made-yet.mp4").exists());
     }
 
     #[test]
@@ -2478,6 +2537,7 @@ static PLAYBACK_CACHE_CLAIM: AtomicU64 = AtomicU64::new(0);
 /// Playback is about to read `path` from the cache: protect it, and keep the cache under its cap
 /// (cache hits prune too, so a pre-warmed binge can't grow past it).
 fn use_playback_cache(cache_dir: &Path, path: &Path) -> u64 {
+    mark_cache_used(path);
     let claim = set_playback_cache_path(Some(path.to_path_buf()));
     spawn_prune_local_media_cache(cache_dir.to_path_buf(), vec![path.to_path_buf()]);
     claim
@@ -4030,7 +4090,7 @@ pub fn run() {
                 register_local_media_cache_root(&dir);
                 std::thread::spawn(move || {
                     sweep_partials(&dir);
-                    prune_local_media_cache(&dir, LOCAL_MEDIA_CACHE_CAP_BYTES, &[]);
+                    prune_local_media_cache(&dir, LOCAL_MEDIA_CACHE_CAP_BYTES, &protected_cache_paths(Vec::new()));
                 });
             }
             // Ad, tracker and pop-up shield on the main window, covering every embedded frame.
