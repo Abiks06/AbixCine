@@ -7,6 +7,10 @@
  * MediaElementSource is silence), so the graph is only built the first time any effect or boost
  * (>100%) is turned on and is then kept with its stages set to neutral when off. Every stream
  * plays with crossOrigin="anonymous", so the audio is never CORS-tainted (which would also be silence).
+ *
+ * The sound also drives the video's clock: an element whose graph isn't being played (cut off, or its
+ * context stopped) shows one still picture for good, with everything loaded and no error. So an
+ * element is bound once, stays connected while it is in use, and a stopped context is started again.
  */
 export interface AudioFx {
   /** Compress loud and quiet passages together: explosions down, whispers up. */
@@ -46,6 +50,9 @@ export function saveAudioFx(fx: AudioFx): void {
 }
 
 interface Graph {
+  ctx: AudioContext;
+  /** Released graphs are kept: the element can never be given a second source. */
+  connected: boolean;
   source: MediaElementAudioSourceNode;
   lowcut: BiquadFilterNode;
   dialogue: BiquadFilterNode;
@@ -54,6 +61,11 @@ interface Graph {
   limiter: DynamicsCompressorNode;
 }
 
+/** "interrupted" is newer than TypeScript's list of states. */
+const wake = (c: AudioContext) => {
+  if ((c.state as string) !== "running" && c.state !== "closed") void c.resume().catch(() => {});
+};
+
 let ctx: AudioContext | null = null;
 const graphs = new WeakMap<HTMLMediaElement, Graph>();
 
@@ -61,7 +73,10 @@ function context(): AudioContext | null {
   if (ctx) return ctx;
   const Ctor = (globalThis as { AudioContext?: typeof AudioContext }).AudioContext;
   if (!Ctor) return null;
-  ctx = new Ctor({ latencyHint: "playback" });
+  const c = new Ctor({ latencyHint: "playback" });
+  ctx = c;
+  // Stopped from outside (sleep, the sound device going away): nothing plays until it runs again.
+  c.onstatechange = () => wake(c);
   try {
     if (ctx.destination && ctx.destination.maxChannelCount >= 2) {
       ctx.destination.channelCount = 2;
@@ -87,7 +102,7 @@ function apply(g: Graph, fx: AudioFx, at: number) {
   g.limiter.ratio.setTargetAtTime(active ? 20 : 1, at, 0.02);
 }
 
-/** True once this element's audio runs through the effects graph. */
+/** True once this element's audio runs through the effects graph, which is for good: keep applying effects to it. */
 export function hasAudioFx(el: HTMLMediaElement): boolean {
   return graphs.has(el);
 }
@@ -126,34 +141,46 @@ export function setAudioFx(el: HTMLMediaElement, fx: AudioFx): boolean {
       limiter.release.value = 0.06;
       limiter.threshold.value = 0;
       limiter.ratio.value = 1;
-      source.connect(lowcut).connect(dialogue).connect(night).connect(makeup).connect(limiter).connect(c.destination);
-      g = { source, lowcut, dialogue, night, makeup, limiter };
+      lowcut.connect(dialogue).connect(night).connect(makeup).connect(limiter);
+      g = { ctx: c, connected: false, source, lowcut, dialogue, night, makeup, limiter };
       graphs.set(el, g);
     } catch {
       return false;
     }
   }
-  const c = ctx!;
-  if (c.state === "suspended") void c.resume().catch(() => {});
-  apply(g, fx, c.currentTime);
+  if (!g.connected) {
+    g.source.connect(g.lowcut);
+    g.limiter.connect(g.ctx.destination);
+    g.connected = true;
+  }
+  wake(g.ctx);
+  apply(g, fx, g.ctx.currentTime);
   return true;
 }
 
-/** The element is going away: release its nodes. */
+/** The element is going away: cut its nodes loose. Never while it still plays (its clock would stop). */
 export function releaseAudioFx(el: HTMLMediaElement): void {
   const g = graphs.get(el);
-  if (!g) return;
+  if (!g?.connected) return;
+  g.connected = false;
   try {
     g.source.disconnect();
-    g.makeup.disconnect();
     g.limiter.disconnect();
   } catch {
     /* already gone */
   }
-  graphs.delete(el);
+}
+
+/** Playback froze and the sound may be why: the next element starts on a new context. */
+export function dropAudioContext(): void {
+  const old = ctx;
+  ctx = null;
+  if (!old) return;
+  old.onstatechange = null;
+  void old.close().catch(() => {});
 }
 
 /** Autoplay policy: a context created before a gesture starts suspended. Call on play. */
 export function resumeAudioFx(): void {
-  if (ctx?.state === "suspended") void ctx.resume().catch(() => {});
+  if (ctx) wake(ctx);
 }

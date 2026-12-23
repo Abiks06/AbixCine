@@ -23,7 +23,11 @@ import { codecToSubtitleFormat, inferSubtitleMeta, type EmbeddedSubtitle, type S
 import { type UnifiedSubTrack } from "../SubtitleSheet";
 import { SUB_FILE_EXT_RX, cueSignature, inferUserSubLang, textTrackToCues, type ExtractedSubtitleResult, type TrackCueCache, type EpisodeNav } from "./shared";
 import type { MutableRefObject, RefObject } from "react";
+import { couldNot, plainReason } from "../../lib/errorText";
 import type { PlayerMedia } from "./shared";
+
+/** What the ids of subtitles found online start with. */
+const ONLINE_ID = "online-";
 
 export interface SubtitlesContext {
   media: PlayerMedia | undefined;
@@ -47,10 +51,12 @@ export interface SubtitlesContext {
   dashCollectorRef: MutableRefObject<DashCueCollector | null>;
   activeKey: string;
   mediaOffsetRef?: MutableRefObject<number>;
+  /** Changes when the <video> element itself is replaced. */
+  videoGen: number;
 }
 
 export function useSubtitles(ctx: SubtitlesContext) {
-  const { media, flash, cur, mountedRef, isEmbed, title, originalLanguage, video, hlsRef, curRef, playing, episodes, dashSubIdRef, audio, shakaRef, season, initPtsRef, episode, dashCollectorRef, activeKey, mediaOffsetRef } = ctx;
+  const { media, flash, cur, mountedRef, isEmbed, title, originalLanguage, video, hlsRef, curRef, playing, episodes, dashSubIdRef, audio, shakaRef, season, initPtsRef, episode, dashCollectorRef, activeKey, mediaOffsetRef, videoGen } = ctx;
   /* -------------------------------------------------------------- subtitles */
 
   const [pref, setPref] = useState<SubPref>(() => loadSubPref());
@@ -137,6 +143,8 @@ export function useSubtitles(ctx: SubtitlesContext) {
   const streamIdentityRef = useRef(streamIdentity);
   streamIdentityRef.current = streamIdentity;
   const subsIdentityRef = useRef("");
+  /** The film or episode the loaded subtitles are for. */
+  const subsTitleRef = useRef("");
   const attachIdentityRef = useRef("");
   /** Set when a refresh replaced the URL of a paused stream, so the new one doesn't autoplay. */
   const keepPausedRef = useRef(false);
@@ -359,10 +367,10 @@ export function useSubtitles(ctx: SubtitlesContext) {
         patchTrackData(activeUrl, track.id, { cues: parsed.cues, raw: res.content, format: parsed.format, loading: false, error: undefined });
       } catch (e) {
         if (ctl.signal.aborted || gen !== sourceGenRef.current || !mountedRef.current) return;
-        const msg = e instanceof Error ? e.message : String(e);
+        const msg = plainReason(e) || "it couldn't be read";
         patchTrackData(activeUrl, track.id, { loading: false, error: msg });
         if (selectedSubRef.current === track.id || secondarySubRef.current === track.id) {
-          flash(`Couldn't extract subtitle: ${msg}`);
+          flash(couldNot("read that subtitle", e));
         }
       } finally {
         if (trackCtlsRef.current.get(track.id) === ctl) trackCtlsRef.current.delete(track.id);
@@ -377,16 +385,16 @@ export function useSubtitles(ctx: SubtitlesContext) {
     const gen = sourceGenRef.current;
     patchTrackData(activeUrl, track.id, { loading: true, error: undefined });
     try {
-      const parsed = await fetchAndParseSubtitle(url, { formatHint: track.format, signal: ctl.signal });
+      const parsed = await fetchAndParseSubtitle(url, { formatHint: track.format, lang: track.lang, signal: ctl.signal });
       if (ctl.signal.aborted || gen !== sourceGenRef.current || !mountedRef.current) return;
       patchTrackData(activeUrl, track.id, { cues: parsed.cues, raw: parsed.raw, format: parsed.format, loading: false, error: undefined });
     } catch (e) {
       if (ctl.signal.aborted || (e instanceof DOMException && e.name === "AbortError")) return;
       if (gen !== sourceGenRef.current || !mountedRef.current) return;
-      const msg = e instanceof Error ? e.message : String(e);
+      const msg = plainReason(e) || "it couldn't be read";
       patchTrackData(activeUrl, track.id, { loading: false, error: msg });
       if (selectedSubRef.current === track.id || secondarySubRef.current === track.id) {
-        flash(`Couldn't load subtitle: ${msg}`);
+        flash(couldNot("load that subtitle", e));
       }
     } finally {
       if (trackCtlsRef.current.get(track.id) === ctl) trackCtlsRef.current.delete(track.id);
@@ -507,18 +515,20 @@ export function useSubtitles(ctx: SubtitlesContext) {
     // Same stream with a fresh URL (token refresh): keep what the viewer chose, the online
     // subtitles they loaded and the cues already parsed. Only a different stream starts over.
     const sameStream = !!streamIdentityRef.current && subsIdentityRef.current === streamIdentityRef.current;
+    // Another server for the same film: subtitles found online belong to the film, so they stay
+    // (the memory of what was chosen picks them again). The old stream's own tracks don't.
+    const sameTitle = sameStream || (!!subMemoryKeyRef.current && subsTitleRef.current === subMemoryKeyRef.current);
+    subsTitleRef.current = subMemoryKeyRef.current;
+    // Whatever was still loading has just been stopped: without this it would say "loading" for good.
+    const kept = (data: Record<string, TrackCueCache>) =>
+      Object.fromEntries(Object.entries(data).filter(([id, d]) => !d.loading && (sameStream || (sameTitle && id.startsWith(ONLINE_ID)))));
     subsIdentityRef.current = streamIdentityRef.current;
 
     setHlsReady(false);
     setHlsSubsState({ url: activeCurUrl, tracks: [] });
     setNativeSubsState({ url: activeCurUrl, tracks: [] });
-    if (sameStream) {
-      setOnlineSubsState((prev) => ({ url: activeCurUrl, tracks: prev.tracks }));
-      setTrackDataState((prev) => ({ url: activeCurUrl, data: prev.data }));
-    } else {
-      setOnlineSubsState({ url: activeCurUrl, tracks: [] });
-      setTrackDataState({ url: activeCurUrl, data: {} });
-    }
+    setOnlineSubsState((prev) => ({ url: activeCurUrl, tracks: sameTitle ? prev.tracks : [] }));
+    setTrackDataState((prev) => ({ url: activeCurUrl, data: kept(prev.data) }));
     setOnlineResults([]);
     setOnlineLoading(false);
     setOnlineSearched(false);
@@ -527,7 +537,7 @@ export function useSubtitles(ctx: SubtitlesContext) {
     setSavingTrackId(null);
     setSavedTrackIds(new Set());
     if (sameStream) return;
-    setLoadedOnlineMap(new Map());
+    if (!sameTitle) setLoadedOnlineMap(new Map());
     manualSub.current = false;
     manualSecondary.current = false;
     lastActiveSubRef.current = null;
@@ -610,6 +620,15 @@ export function useSubtitles(ctx: SubtitlesContext) {
     applySubPair(prim?.id ?? null, sec?.id ?? null);
   }, [activeCurUrl, trackStructureKey, subMemoryKey, audio, originalLanguage, applySubPair, chooseSub, chooseSecondary, findPreferredSub, findSecondaryForLang]);
 
+  // The same stream opened anew (a reconnect, a repaired freeze, a fresh link) lists the same tracks
+  // on a new player, which shows none of them until it is told which one again.
+  useEffect(() => {
+    const again = [...hlsSubs, ...nativeSubs];
+    if (again.some((t) => t.id === selectedSubRef.current || t.id === secondarySubRef.current)) {
+      applySubPair(selectedSubRef.current, secondarySubRef.current);
+    }
+  }, [hlsSubs, nativeSubs, applySubPair]);
+
   // Reset user-dropped files when moving to another title or episode, while keeping them across server switches.
   useEffect(() => {
     setAddedSubs([]);
@@ -670,7 +689,7 @@ export function useSubtitles(ctx: SubtitlesContext) {
     for (const file of valid) {
       try {
         const buf = await file.arrayBuffer();
-        const raw = decodeSubtitle(buf);
+        const raw = decodeSubtitle(buf, inferUserSubLang(file.name));
         const extMatch = file.name.match(SUB_FILE_EXT_RX);
         const hint = extMatch ? (extMatch[1].toLowerCase() as SubtitleFormat) : undefined;
         const parsed = parseSubtitles(raw, hint);
@@ -687,7 +706,7 @@ export function useSubtitles(ctx: SubtitlesContext) {
           cues: parsed.cues,
         });
       } catch (e) {
-        flash(`Couldn't load ${file.name}: ${e instanceof Error ? e.message : "invalid file"}`);
+        flash(couldNot(`load ${file.name}`, e));
       }
     }
     if (loadedTracks.length && mountedRef.current) {
@@ -826,9 +845,9 @@ export function useSubtitles(ctx: SubtitlesContext) {
     const activeUrl = activeCurUrlRef.current;
     setLoadingOnlineId(res.id);
     try {
-      const parsed = await fetchAndParseSubtitle(res.url, { formatHint: res.format, signal: ctl.signal, episode: epRef.current });
+      const parsed = await fetchAndParseSubtitle(res.url, { formatHint: res.format, lang: res.lang, signal: ctl.signal, episode: epRef.current });
       if (ctl.signal.aborted || gen !== sourceGenRef.current || !mountedRef.current) return;
-      const trackId = `online-${res.id}`;
+      const trackId = `${ONLINE_ID}${res.id}`;
       const label = res.release ? `${res.langName || res.lang} · ${res.release}` : (res.langName || res.lang);
       const track: UnifiedSubTrack = {
         id: trackId,
@@ -855,7 +874,7 @@ export function useSubtitles(ctx: SubtitlesContext) {
     } catch (e) {
       if (ctl.signal.aborted || (e instanceof DOMException && e.name === "AbortError")) return;
       if (mountedRef.current) {
-        flash(`Online subtitle failed: ${e instanceof Error ? e.message : "download error"}`);
+        flash(couldNot("load that subtitle", e));
       }
     } finally {
       loadOnlineCtlsRef.current.delete(ctl);
@@ -880,7 +899,7 @@ export function useSubtitles(ctx: SubtitlesContext) {
         ext = "vtt";
       }
       if (!content && track.url) {
-        const parsed = await fetchAndParseSubtitle(track.url, { formatHint: track.format });
+        const parsed = await fetchAndParseSubtitle(track.url, { formatHint: track.format, lang: track.lang });
         content = parsed.raw;
         ext = parsed.format;
       }
@@ -912,7 +931,7 @@ export function useSubtitles(ctx: SubtitlesContext) {
       flash(`Saved ${filename} next to video`);
     } catch (e) {
       if (mountedRef.current) {
-        flash(`Save failed: ${e instanceof Error ? e.message : String(e)}`);
+        flash(couldNot("save the subtitle", e));
       }
     } finally {
       if (mountedRef.current) setSavingTrackId(null);
@@ -973,10 +992,12 @@ export function useSubtitles(ctx: SubtitlesContext) {
         if (ctl.signal.aborted || gen !== sourceGenRef.current || !mountedRef.current || !results.length) return;
         setOnlineResults(results);
         setOnlineSearched(true);
-        const top = results[0];
-        const parsed = await fetchAndParseSubtitle(top.url, { formatHint: top.format, signal: ctl.signal, episode: epRef.current });
+        // Turned on without being asked: only the viewer's own language, and the whole dialogue.
+        const top = results.find((r) => langBase(r.lang) === wantLang && !r.forced);
+        if (!top) return;
+        const parsed = await fetchAndParseSubtitle(top.url, { formatHint: top.format, lang: top.lang, signal: ctl.signal, episode: epRef.current });
         if (ctl.signal.aborted || gen !== sourceGenRef.current || !mountedRef.current || manualSub.current) return;
-        const trackId = `online-${top.id}`;
+        const trackId = `${ONLINE_ID}${top.id}`;
         const label = top.release ? `${top.langName || top.lang} · ${top.release}` : (top.langName || top.lang);
         const track: UnifiedSubTrack = {
           id: trackId,
@@ -1153,7 +1174,7 @@ export function useSubtitles(ctx: SubtitlesContext) {
       boundPrimary?.removeEventListener("cuechange", run);
       boundSecondary?.removeEventListener("cuechange", run);
     };
-  }, [cur?.url, isEmbed, selectedSub, secondarySub, findHlsTextTrack]);
+  }, [cur?.url, videoGen, isEmbed, selectedSub, secondarySub, findHlsTextTrack]);
 
   // Cue sync while playing. Tracks with parsed cues (files, online and stream subtitles) sleep
   // until the next cue boundary instead of waking every 60 ms; HLS / native text tracks, whose cue
@@ -1231,10 +1252,16 @@ export function useSubtitles(ctx: SubtitlesContext) {
     v.addEventListener("seeked", onTime);
     return () => {
       loader.dispose();
+      // It only has the lines around where it was read; as the main subtitle hls.js brings them all.
+      setTrackDataState((prev) => {
+        if (prev.url !== activeUrl || !prev.data[track.id]) return prev;
+        const { [track.id]: _, ...data } = prev.data;
+        return { ...prev, data };
+      });
       v.removeEventListener("timeupdate", onTime);
       v.removeEventListener("seeked", onTime);
     };
-  }, [sideHlsTrack, activeCurUrl, patchTrackData]);
+  }, [sideHlsTrack, activeCurUrl, videoGen, patchTrackData]);
 
   // Re-evaluate immediately when offset, selection, or cached parsed cues change (even while paused).
   useEffect(() => {

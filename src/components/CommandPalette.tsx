@@ -19,6 +19,7 @@ import { useSlidingIndicator } from "../lib/useSlidingIndicator";
 import type { Media } from "../lib/types";
 import { toggleList, useSaved, useWatchlist } from "../lib/watchlist";
 import { kindLabel, seedState } from "./Card";
+import { pushModalLayer } from "../lib/useModalFocusTrap";
 import { Icon } from "./Icon";
 import { personJob } from "./PeopleRow";
 
@@ -85,6 +86,9 @@ function CommandPaletteInner({ open, onClose }: { open: boolean; onClose: () => 
   const allProgress = useAllProgress();
   const airingMap = useAiringMap();
   const nowMs = useNowMinute();
+  // In front of a quick view or profile it was opened over, which would take the focus back.
+  useEffect(() => (open && box.current ? pushModalLayer(box.current) : undefined), [open]);
+
   const qRef = useRef(q);
   qRef.current = q;
   const onCloseRef = useRef(onClose);

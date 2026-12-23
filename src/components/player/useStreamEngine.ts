@@ -19,7 +19,9 @@ import type { SourceSession } from "../../sources/session";
 import { type UnifiedSubTrack } from "../SubtitleSheet";
 import { candKey, type TrackCueCache } from "./shared";
 import { canDecodeHevc, isHevcCodec, noteHevcFailed } from "../../lib/hevcSupport";
-import { afterRefusedStart, bufferedTotal, createPictureWatch, createStartGuard, isStuck, playbackLogLine, START_CAP_MS } from "../../lib/playbackWatch";
+import { dropAudioContext, resumeAudioFx } from "../../lib/audioFx";
+import { bufferedAhead } from "./shared";
+import { afterRefusedStart, bufferedTotal, createFreezeWatch, createPictureWatch, createStartGuard, isStuck, playbackLogLine, START_CAP_MS } from "../../lib/playbackWatch";
 import { logPlayback } from "../../lib/startup";
 import {
   canConvertOnline,
@@ -59,12 +61,16 @@ export interface StreamEngineContext {
   dashCollectorRef: React.MutableRefObject<DashCueCollector | null>;
   dashHeightsRef: React.MutableRefObject<number[]>;
   dashSubIdRef: React.MutableRefObject<string | null>;
+  /** Turn sound effects and boost off for this visit; false when none run on the current video. */
+  dropSoundEffects: () => boolean;
   embedPos: React.MutableRefObject<{ time: number; duration: number; }>;
   evaluateCuesRef: React.MutableRefObject<() => void>;
   failover: (why: string, forSession?: number, detail?: string) => void;
   flash: (msg: string) => void;
   forceLocalRemuxRef: React.MutableRefObject<boolean>;
   hlsRef: React.MutableRefObject<Hls | null>;
+  /** Paused on purpose before anything played: opening it must not start it. */
+  intentionallyPausedRef: React.MutableRefObject<boolean>;
   initPtsRef: React.MutableRefObject<number | null>;
   keepPausedRef: React.MutableRefObject<boolean>;
   knownDurationRef: React.MutableRefObject<number>;
@@ -75,6 +81,8 @@ export interface StreamEngineContext {
   mountedRef: React.MutableRefObject<boolean>;
   originalLanguage: string | undefined;
   patchTrackData: (url: string, id: string, entry: TrackCueCache) => void;
+  /** The failed stream was paused: the server that takes over stays paused too. */
+  carryPausedRef: React.MutableRefObject<boolean>;
   /** Where the viewer asked to go, until the stream is there. */
   pendingSeekRef: React.MutableRefObject<number | null>;
   /** The picture size the viewer picked, kept across servers and episodes; undefined is Auto. */
@@ -111,6 +119,7 @@ export interface StreamEngineContext {
   setRetrySeq: React.Dispatch<React.SetStateAction<number>>;
   setSelectedAudioTrack: React.Dispatch<React.SetStateAction<number>>;
   setTime: (t: number) => void;
+  setVideoGen: React.Dispatch<React.SetStateAction<number>>;
   setVideoHeight: React.Dispatch<React.SetStateAction<number | undefined>>;
   setWaiting: React.Dispatch<React.SetStateAction<boolean>>;
   shakaRef: React.MutableRefObject<shaka.Player | null>;
@@ -119,6 +128,8 @@ export interface StreamEngineContext {
   stopActiveTorrent: () => void;
   streamIdentityRef: React.MutableRefObject<string>;
   video: React.RefObject<HTMLVideoElement>;
+  /** Changes when the <video> element itself is replaced. */
+  videoGen: number;
 }
 
 /** A track inside a file, as the audio menu lists it. */
@@ -137,12 +148,14 @@ export function useStreamEngine(ctx: StreamEngineContext) {
     attachStartRef,
     audio,
     audioTracks,
+    carryPausedRef,
     clearStall,
     cur,
     curRef,
     dashCollectorRef,
     dashHeightsRef,
     dashSubIdRef,
+    dropSoundEffects,
     embedPos,
     evaluateCuesRef,
     failover,
@@ -150,6 +163,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
     forceLocalRemuxRef,
     hlsRef,
     initPtsRef,
+    intentionallyPausedRef,
     keepPausedRef,
     knownDurationRef,
     localAudioModeRef,
@@ -193,6 +207,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
     setRetrySeq,
     setSelectedAudioTrack,
     setTime,
+    setVideoGen,
     setVideoHeight,
     setWaiting,
     shakaRef,
@@ -201,13 +216,18 @@ export function useStreamEngine(ctx: StreamEngineContext) {
     stopActiveTorrent,
     streamIdentityRef,
     video,
+    videoGen,
   } = ctx;
   /* ----------------------------------------------------------------- audio */
 
   const plainMediaActiveRef = useRef(false);
   const shakaDestroyRef = useRef<Promise<void> | null>(null);
-  const intentionallyPausedRef = useRef(false);
   const gatewayFallbackKeyRef = useRef<string | null>(null);
+  /** The audio track chosen by hand, to find it again when the same stream is opened anew. */
+  const pickedAudioRef = useRef<{ lang?: string; name?: string } | null>(null);
+  /** Audio tracks of this attach whose playlist won't load. */
+  const deadAudioRef = useRef(new Set<number>());
+  const seekAndPlayRef = useRef<() => void>(() => {});
 
   /** The online conversion running for this attach, 0 when there is none. */
   const remoteTokenRef = useRef(0);
@@ -228,11 +248,22 @@ export function useStreamEngine(ctx: StreamEngineContext) {
     if (pendingSeekRef.current != null) resumeAt.current = pendingSeekRef.current;
     else if (v.currentTime > 1) resumeAt.current = mediaOffsetRef.current + v.currentTime;
   };
+  /** Paused by the viewer, or about to open paused: a new attach mustn't start playing by itself. */
+  const isHeldPaused = (v: HTMLVideoElement | null) =>
+    keepPausedRef.current || intentionallyPausedRef.current || Boolean(started.current && v?.paused && !v.ended);
+  /** The same attach opens its stream another way: same spot, and it has to prove itself again. */
+  const beginAgain = (v: HTMLVideoElement) => {
+    rememberSpot(v);
+    keepPausedRef.current = isHeldPaused(v);
+    started.current = false;
+    setHasStarted(false);
+    setWaiting(true);
+  };
   /** Attach the same stream again, from `at` when given. */
   const reattach = (at?: number) => {
     const v = video.current;
     if (at != null) pendingSeekRef.current = at;
-    keepPausedRef.current = Boolean(started.current && v?.paused && !v.ended);
+    keepPausedRef.current = isHeldPaused(v);
     activeSessionRef.current += 1;
     setWaiting(true);
     setRetrySeq((n) => n + 1);
@@ -288,7 +319,14 @@ export function useStreamEngine(ctx: StreamEngineContext) {
     if (!remoteTokenRef.current || !v) return false;
     const at = mediaOffsetRef.current + v.currentTime;
     if (!wasCutShort(at, knownDurationRef.current)) return false;
-    if (remoteCutAtRef.current >= 0 && Math.abs(at - remoteCutAtRef.current) < 30) return false;
+    if (remoteCutAtRef.current >= 0 && Math.abs(at - remoteCutAtRef.current) < 30) {
+      // Near the end the stated length was simply wrong. Anywhere else the server stopped there, and
+      // the film mustn't count as watched.
+      const left = knownDurationRef.current - at;
+      if (left < 120 || at > knownDurationRef.current * 0.9) return false;
+      failover("stream was cut short", activeSessionRef.current);
+      return true;
+    }
     remoteCutAtRef.current = at;
     reattach(at);
     keepPausedRef.current = false;
@@ -328,12 +366,19 @@ export function useStreamEngine(ctx: StreamEngineContext) {
     }
   };
 
-  /** On a dual-audio stream, play the track that matches sub (Japanese) or dub (English). */
+  /** The track to play: the one chosen by hand if there is one, else what matches sub (Japanese) or dub (English). */
+  const wantedAudioTrack = (tracks: { lang?: string; name?: string }[]) => {
+    if (!manualAudio.current) return preferredAudioTrackIndex(tracks, audio, originalLanguage);
+    const want = pickedAudioRef.current;
+    if (!want) return -1;
+    const same = tracks.findIndex((t) => t.lang === want.lang && t.name === want.name);
+    return same >= 0 || !want.lang ? same : tracks.findIndex((t) => t.lang === want.lang);
+  };
+  /** On a stream with several audio tracks, play the right one. */
   const pickAudioTrack = () => {
-    if (manualAudio.current) return;
     const hls = hlsRef.current;
     if (hls && hls.audioTracks.length > 1) {
-      const i = preferredAudioTrackIndex(hls.audioTracks, audio, originalLanguage);
+      const i = wantedAudioTrack(hls.audioTracks.map((t, n) => (deadAudioRef.current.has(n) ? {} : { lang: t.lang, name: t.name })));
       if (i >= 0) {
         if (i !== hls.audioTrack) hls.audioTrack = i;
         setSelectedAudioTrack(i);
@@ -344,11 +389,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
     if (sp) {
       const dashAudio = sp.getAudioTracks();
       if (dashAudio.length > 1) {
-        const i = preferredAudioTrackIndex(
-          dashAudio.map((t) => ({ name: t.label ?? undefined, lang: t.language })),
-          audio,
-          originalLanguage,
-        );
+        const i = wantedAudioTrack(dashAudio.map((t) => ({ name: t.label ?? undefined, lang: t.language })));
         if (i >= 0 && dashAudio[i]) {
           if (!dashAudio[i].active) sp.selectAudioTrack(dashAudio[i]);
           setSelectedAudioTrack(i);
@@ -356,9 +397,9 @@ export function useStreamEngine(ctx: StreamEngineContext) {
       }
       return;
     }
-    const tracks = (video.current as (HTMLVideoElement & { audioTracks?: ArrayLike<{ language?: string; enabled: boolean }> }) | null)?.audioTracks;
+    const tracks = (video.current as (HTMLVideoElement & { audioTracks?: ArrayLike<{ label?: string; language?: string; enabled: boolean }> }) | null)?.audioTracks;
     if (tracks && tracks.length > 1) {
-      const found = preferredAudioTrackIndex(Array.from(tracks, (track) => ({ lang: track.language })), audio, originalLanguage);
+      const found = wantedAudioTrack(Array.from(tracks, (track) => ({ lang: track.language, name: track.label })));
       if (found >= 0) {
         for (let i = 0; i < tracks.length; i++) tracks[i].enabled = i === found;
         setSelectedAudioTrack(found);
@@ -386,16 +427,19 @@ export function useStreamEngine(ctx: StreamEngineContext) {
     }
     if (hls?.audioTracks[id]) {
       manualAudio.current = true;
+      pickedAudioRef.current = { lang: hls.audioTracks[id].lang, name: hls.audioTracks[id].name };
       hls.audioTrack = id;
     } else if (sp) {
       const dashAudio = sp.getAudioTracks();
       if (!dashAudio[id]) return;
       manualAudio.current = true;
+      pickedAudioRef.current = { lang: dashAudio[id].language, name: dashAudio[id].label ?? undefined };
       sp.selectAudioTrack(dashAudio[id]);
     } else {
-      const tracks = (video.current as (HTMLVideoElement & { audioTracks?: ArrayLike<{ enabled: boolean }> }) | null)?.audioTracks;
+      const tracks = (video.current as (HTMLVideoElement & { audioTracks?: ArrayLike<{ label?: string; language?: string; enabled: boolean }> }) | null)?.audioTracks;
       if (!tracks?.[id]) return;
       manualAudio.current = true;
+      pickedAudioRef.current = { lang: tracks[id].language, name: tracks[id].label };
       for (let i = 0; i < tracks.length; i++) tracks[i].enabled = i === id;
     }
     setSelectedAudioTrack(id);
@@ -493,12 +537,14 @@ export function useStreamEngine(ctx: StreamEngineContext) {
       audioList?.removeEventListener("removetrack", refreshAudio);
       audioList?.removeEventListener("change", refreshAudio);
     };
-  }, [cur?.url]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [cur?.url, videoGen]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /* --------------------------------------------------------------- watchdog */
 
   // A server that passed its checks can still fail to start or stall for good mid-episode.
   // Then move on to the next one at the same spot instead of spinning forever.
+  /** With more than this in the buffer, a stream that stops loading isn't given up on yet. */
+  const KEEP_TRYING_ABOVE_SEC = 12;
   const START_TIMEOUT = 20_000;
   const STALL_TIMEOUT = 15_000;
   const LOCAL_STALL_TIMEOUT = 30_000;
@@ -508,13 +554,21 @@ export function useStreamEngine(ctx: StreamEngineContext) {
     const v = video.current;
     if (!v || intentionallyPausedRef.current || (v.paused && started.current)) return;
     const armedSession = activeSessionRef.current;
+    const wait = started.current ? (curRef.current?.localPath ? LOCAL_STALL_TIMEOUT : STALL_TIMEOUT) : startGuardRef.current.left(performance.now());
+    const dueAt = Date.now() + wait;
     stallTimer.current = window.setTimeout(() => {
       if (armedSession !== activeSessionRef.current || intentionallyPausedRef.current) return;
       const vv = video.current;
+      // Long overdue: the computer slept. The stream had no chance to load meanwhile, so it gets one now.
+      if (Date.now() - dueAt > 5000) {
+        if (!started.current) startGuardRef.current.reset(performance.now(), START_TIMEOUT);
+        armStallRef.current();
+        return;
+      }
       if (vv && isStuck({ started: started.current, paused: vv.paused, readyState: vv.readyState })) {
         failover(started.current ? "stalled" : "didn't start", armedSession);
       }
-    }, started.current ? (curRef.current?.localPath ? LOCAL_STALL_TIMEOUT : STALL_TIMEOUT) : startGuardRef.current.left(performance.now()));
+    }, wait);
   }, [clearStall, failover]);
   const armStallRef = useRef(armStall);
   armStallRef.current = armStall;
@@ -599,10 +653,14 @@ export function useStreamEngine(ctx: StreamEngineContext) {
     const knownBefore = knownDurationRef.current;
     const sameStream = !!streamIdentityRef.current && attachIdentityRef.current === streamIdentityRef.current;
     attachIdentityRef.current = streamIdentityRef.current;
+    deadAudioRef.current.clear();
+    const carryPaused = carryPausedRef.current;
+    carryPausedRef.current = false;
     if (!sameStream) {
       setSelectedAudioTrack(-1);
       manualAudio.current = false;
-      keepPausedRef.current = false;
+      pickedAudioRef.current = null;
+      keepPausedRef.current = carryPaused;
       intentionallyPausedRef.current = false;
       localAudioRef.current = null;
       gatewayFallbackKeyRef.current = null;
@@ -666,6 +724,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
       intentionallyPausedRef.current = false;
       startPlayback(v);
     };
+    seekAndPlayRef.current = seekAndPlay;
     let cancelled = false;
     const isCurrentAttach = () => !cancelled && sessionNo === activeSessionRef.current;
     const failCurrent = (why: string, detail?: string) => {
@@ -681,11 +740,9 @@ export function useStreamEngine(ctx: StreamEngineContext) {
     ) => {
       const targetId = candKey(target);
       lastRefreshedAtRef.current.set(targetId, Date.now());
-      if (v.currentTime > 1) resumeAt.current = mediaOffsetRef.current + v.currentTime;
-      keepPausedRef.current = v.paused && v.currentTime > 1;
       saveNowRef.current();
+      beginAgain(v);
       clearStall();
-      setWaiting(true);
       flash(`Refreshing ${target.providerName} stream link…`);
 
       disposeCurrent();
@@ -768,6 +825,9 @@ export function useStreamEngine(ctx: StreamEngineContext) {
       let recoveries = 0;
       let netRecoveries = 0;
       let lastRecoveryAt = 0;
+      let parseRetries = 0;
+      let lastParseErrorAt = 0;
+      let loadRetryTimer = 0;
       let midStreamRefreshing = false;
       let lastNetErrCode: number | undefined;
       const isLiveHls = () => isCurrentAttach() && hlsRef.current === hls;
@@ -796,7 +856,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
         // The server answered: a slow line gets the full time for its first segment too.
         if (!started.current && stallTimer.current && startGuardRef.current.loaded(performance.now())) armStallRef.current();
         setHlsReady(true);
-        setLevels(d.levels.map((l) => ({ height: l.height })));
+        setLevels(d.levels.map((l) => ({ height: l.height, width: l.width || undefined })));
         const pinned = levelForHeight(
           d.levels.map((l) => ({ height: decodesHere(l.videoCodec, l.height) ? l.height : 0 })),
           pinnedHeightRef.current,
@@ -877,6 +937,19 @@ export function useStreamEngine(ctx: StreamEngineContext) {
           return;
         }
 
+        // One garbled segment is usually a bad download: fetch it again before touching the decoder.
+        if (d.details === H.ErrorDetails.FRAG_PARSING_ERROR) {
+          if (performance.now() - lastParseErrorAt > 60_000) parseRetries = 0;
+          lastParseErrorAt = performance.now();
+          if (parseRetries < 2) {
+            parseRetries += 1;
+            window.setTimeout(() => {
+              if (isLiveHls()) hls.startLoad();
+            }, 1500);
+            return;
+          }
+        }
+
         // Media errors get two local repair attempts (the second also swaps the audio codec), then the next source.
         if (d.type === H.ErrorTypes.MEDIA_ERROR && recoveries < 2) {
           lastRecoveryAt = performance.now();
@@ -906,10 +979,40 @@ export function useStreamEngine(ctx: StreamEngineContext) {
         ) {
           gatewayFallbackKeyRef.current = targetId;
           void reportGatewayFailure();
+          beginAgain(v);
           if (hlsRef.current === hls) hlsRef.current = null;
           hls.destroy();
-          attachHls(H, target.url, target);
+          attachHls(H, target.url, target, resumeAt.current > 0 ? { startPosition: resumeAt.current } : undefined);
           restartStartTimer();
+          return;
+        }
+
+        // Another audio track of the same stream beats another server.
+        if (d.details === H.ErrorDetails.AUDIO_TRACK_LOAD_ERROR || d.details === H.ErrorDetails.AUDIO_TRACK_LOAD_TIMEOUT) {
+          deadAudioRef.current.add(hls.audioTrack);
+          const others = hls.audioTracks.map((t, i) => (deadAudioRef.current.has(i) ? {} : { lang: t.lang, name: t.name }));
+          const wanted = wantedAudioTrack(others);
+          const next = wanted >= 0 ? wanted : others.findIndex((_, i) => !deadAudioRef.current.has(i));
+          if (next >= 0) {
+            hls.audioTrack = next;
+            setSelectedAudioTrack(next);
+            hls.startLoad();
+            flash(`That audio track won't load · playing ${hls.audioTracks[next].name || hls.audioTracks[next].lang || "another one"}`);
+            return;
+          }
+        }
+
+        // Plenty left to watch: keep asking until it runs low. Most outages are over by then.
+        if (
+          d.type === H.ErrorTypes.NETWORK_ERROR &&
+          !isAuthOrExpired &&
+          started.current &&
+          bufferedAhead(v) - v.currentTime > KEEP_TRYING_ABOVE_SEC
+        ) {
+          clearTimeout(loadRetryTimer);
+          loadRetryTimer = window.setTimeout(() => {
+            if (isLiveHls()) hls.startLoad();
+          }, 5000);
           return;
         }
 
@@ -1068,6 +1171,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
         ) {
           gatewayFallbackKeyRef.current = targetId;
           void reportGatewayFailure();
+          beginAgain(v);
           if (shakaRef.current === player) {
             shakaRef.current = null;
             dashHeightsRef.current = [];
@@ -1219,7 +1323,8 @@ export function useStreamEngine(ctx: StreamEngineContext) {
           async (m) => {
             if (shakaDestroyRef.current) await shakaDestroyRef.current;
             if (!isCurrentAttach()) return;
-            attachHls(m.default, playbackUrl(target.url), target);
+            // Straight to the viewer's spot, not the film's first segment first.
+            attachHls(m.default, playbackUrl(target.url), target, resumeAt.current > 0 ? { startPosition: resumeAt.current } : undefined);
           },
           () => failCurrent("player failed to load"),
         );
@@ -1347,7 +1452,8 @@ export function useStreamEngine(ctx: StreamEngineContext) {
             }
           })
             .then((fn) => {
-              if (!isCurrentAttach()) {
+              // Already prepared, or a different stream by now: nothing left to report.
+              if (!isCurrentAttach() || !prepareActive) {
                 fn();
                 return;
               }
@@ -1588,6 +1694,52 @@ export function useStreamEngine(ctx: StreamEngineContext) {
     };
   }, [cur?.url, cur?.kind, cur?.localPath, retrySeq, failover]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  /* ------------------------------------------------------------ still picture */
+
+  // Loaded, "playing", and not moving: nothing reports that, so the clock itself is watched. One
+  // watch for the whole visit, so a stream that freezes again after a rebuild moves on.
+  const freezeWatchRef = useRef(createFreezeWatch());
+  useEffect(() => {
+    if (!cur || cur.kind === "embed") return;
+    const sessionNo = activeSessionRef.current;
+    const timer = window.setInterval(() => {
+      const v = video.current;
+      if (!v || !started.current || sessionNo !== activeSessionRef.current) return;
+      const verdict = freezeWatchRef.current.sample({
+        at: performance.now(),
+        currentTime: v.currentTime,
+        readyState: v.readyState,
+        paused: v.paused,
+        seeking: v.seeking,
+        ended: v.ended,
+        rate: v.playbackRate,
+        hidden: document.hidden,
+      });
+      if (verdict === "ok") return;
+      logPlayback(playbackLogLine("froze", curRef.current, { why: verdict, readyState: v.readyState, afterMs: performance.now() - attachStartRef.current }));
+      if (verdict === "nudge") {
+        resumeAudioFx();
+        // A seek to where it already is empties and restarts the decoders.
+        const here = v.currentTime;
+        v.currentTime = here;
+        return;
+      }
+      // Again, on a new element and a new sound output: without sound effects once, then elsewhere.
+      const quieter = verdict === "switch" && dropSoundEffects();
+      if (verdict === "switch" && !quieter) {
+        failover("picture froze", sessionNo);
+        return;
+      }
+      // What going back and opening the title again would do, without leaving: a new element and a new
+      // sound output. The attach effect's cleanup remembers the spot.
+      flash(quieter ? "Playback froze again · restarting it without sound effects" : "Playback froze · restarting it here");
+      dropAudioContext();
+      setVideoGen((n) => n + 1);
+      reattach();
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [cur?.url, cur?.kind, cur?.localPath, retrySeq, failover]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const handleLocalMediaError = useCallback((): boolean => {
     if (
       !localDirectPathRef.current ||
@@ -1642,10 +1794,11 @@ export function useStreamEngine(ctx: StreamEngineContext) {
       ) {
         gatewayFallbackKeyRef.current = candKey(target);
         void reportGatewayFailure();
+        beginAgain(v);
         v.crossOrigin = "anonymous";
         v.src = target.url;
+        v.addEventListener("loadedmetadata", seekAndPlayRef.current, { once: true });
         v.load();
-        startPlayback(v);
         restartStartTimer();
         return;
       }

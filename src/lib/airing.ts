@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { courOffsetSync } from "./animeMapping";
 import { fetchAnilistAiringBatch, type AnilistAiringBatchNode } from "./anilist";
 import { fmtAirBadge, fmtCountdown, fmtEpCode, toAiringMs } from "./format";
 import { isNextAiringInFuture, resolveAnilistEpisodeCount } from "./normalizer";
@@ -123,6 +124,9 @@ export function useAiringFor(key?: string): AiringSnapshot | undefined {
   );
 }
 
+/** What is known about a show's episodes right now, outside React. */
+export const airingSnapshot = (key?: string): AiringSnapshot | undefined => (key ? store[key] : undefined);
+
 function isFresh(snap: AiringSnapshot | undefined, key: string, nowMs = Date.now()): boolean {
   if (!snap) return false;
   if (snap.nextAiring) {
@@ -176,6 +180,8 @@ export function getTrackingState(
   const epMap = entry ? getEpisodesMap(entry.media.key, [media.key]) : {};
   const watchedList = Object.values(epMap).filter((ep) => ep.completed || isDone(ep.position, ep.duration));
   const watchedCount = watchedList.length;
+  // What has aired is counted within one season, so what was watched has to be as well.
+  const watchedIn = (season: number | undefined) => watchedList.filter((ep) => (ep.season ?? 1) === (season ?? 1)).length;
 
   const status = snap?.status ?? entry?.media.status ?? media.status;
   const nextAiring = snap?.nextAiring ?? entry?.media.nextAiring ?? media.nextAiring;
@@ -194,10 +200,12 @@ export function getTrackingState(
     };
   }
 
-  const maxWatchedCursor = watchedList.reduce<{ season?: number; episode: number } | undefined>((best, cur) => {
+  const later = (best: { season?: number; episode: number } | undefined, cur: { season?: number; episode?: number }) => {
     const c = { season: cur.season, episode: cur.episode ?? 1 };
     return !best || isCompareNewer(c, best) ? c : best;
-  }, entry?.season != null || entry?.episode != null ? { season: entry.season, episode: entry.episode ?? 1 } : undefined);
+  };
+  const lastWatched = watchedList.reduce<{ season?: number; episode: number } | undefined>(later, undefined);
+  const maxWatchedCursor = watchedList.reduce<{ season?: number; episode: number } | undefined>(later, entry?.season != null || entry?.episode != null ? { season: entry.season, episode: entry.episode ?? 1 } : undefined);
 
   const nextJustAired = Boolean(
     nextAiring &&
@@ -223,7 +231,10 @@ export function getTrackingState(
 
   if (entry?.caughtUp && (nextJustAired || serverHasNewLast || serverAiredAhead)) {
     const targetEp = serverHasNewLast && snap?.lastEpisode
-      ? { season: snap.lastEpisode.season, episode: snap.lastEpisode.episode }
+      ? // The first one not seen: several can have come out since.
+        (snap.lastEpisode.season ?? 1) === (maxWatchedCursor?.season ?? 1)
+        ? { season: snap.lastEpisode.season, episode: (maxWatchedCursor?.episode ?? 0) + 1 }
+        : { season: snap.lastEpisode.season, episode: 1 }
       : serverAiredAhead
         ? { season: entry.season, episode: (maxWatchedCursor?.episode ?? entry.episode ?? 1) + 1 }
         : nextAiring
@@ -242,7 +253,19 @@ export function getTrackingState(
     };
   }
 
-  if (entry?.caughtUp || (ongoing && snap?.airedCount != null && watchedCount >= snap.airedCount && watchedCount > 0 && ongoing)) {
+  // Not marked caught up, but may have seen everything that's out (by ticking episodes off).
+  const airingSeason = snap?.lastEpisode?.season ?? nextAiring?.season ?? media.nextAiring?.season;
+  const seenAllAired = () => {
+    if (!ongoing || !lastWatched || nextJustAired || !snap) return false;
+    const last = snap.lastEpisode;
+    if (entry?.upNext && !(last && isCompareNewer({ season: entry.season, episode: entry.episode ?? 1 }, last))) return false;
+    if (entry && entry.position > 15 && !isDone(entry.position, entry.duration)) return false;
+    if (last && isCompareNewer(last, lastWatched)) return false;
+    if (airingSeason != null && airingSeason !== (lastWatched.season ?? 1)) return false;
+    return last != null || (snap.airedCount != null && watchedIn(lastWatched.season) >= snap.airedCount);
+  };
+
+  if (entry?.caughtUp || seenAllAired()) {
     const countdown = nextAiring ? fmtCountdown(nextAiring.at, Boolean(nextAiring.dateOnly), nowMs) : "";
     const code = nextAiring ? fmtEpCode(nextAiring.season ?? entry?.season, nextAiring.episode) : "";
     return {
@@ -267,10 +290,8 @@ export function getTrackingState(
   }
 
   if (entry && (entry.position > 15 || entry.upNext || watchedCount > 0)) {
-    const behindCount =
-      snap?.airedCount != null && snap.airedCount > watchedCount
-        ? snap.airedCount - watchedCount
-        : undefined;
+    const watchedHere = watchedIn(airingSeason ?? lastWatched?.season);
+    const behindCount = snap?.airedCount != null && snap.airedCount > watchedHere ? snap.airedCount - watchedHere : undefined;
     return {
       kind: "watching",
       badge: nextAiring ? fmtAirBadge(nextAiring, nowMs) : behindCount ? `${behindCount} left` : undefined,
@@ -326,15 +347,18 @@ export async function refreshTrackedAiring(items: Media[]): Promise<void> {
         const raw = byId.get(req.id);
         if (!raw) continue;
         const active = pickActiveSequelNode(raw);
-        const airedCount = resolveAnilistEpisodeCount({
+        // A later part counts from 1 again on AniList; the show's page goes on from the part before.
+        const before = active.id === req.id ? 0 : courOffsetSync(req.id, active.id);
+        const airedHere = resolveAnilistEpisodeCount({
           id: active.id,
           status: active.status,
           episodes: active.episodes,
           nextAiringEpisode: active.nextAiringEpisode ?? undefined,
         });
+        const airedCount = airedHere > 0 ? airedHere + before : 0;
         const nextAiring =
           active.nextAiringEpisode && typeof active.nextAiringEpisode.airingAt === "number"
-            ? { episode: active.nextAiringEpisode.episode, at: active.nextAiringEpisode.airingAt * 1000 }
+            ? { episode: active.nextAiringEpisode.episode + before, at: active.nextAiringEpisode.airingAt * 1000 }
             : undefined;
         store = {
           ...store,

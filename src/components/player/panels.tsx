@@ -9,7 +9,7 @@ import type { AudioFx } from "../../lib/audioFx";
 import type { MediaDetail } from "../../lib/types";
 import type { StreamCandidate } from "../../sources/types";
 import { Icon } from "../Icon";
-import { SHORTCUTS, SLEEP_PRESETS, SPEEDS, VIDEO_FITS, volMeter, type EpisodeNav, type PlayerMedia, type Sheet, type SleepTimer, type VideoFit } from "./shared";
+import { SHORTCUTS, SLEEP_PRESETS, SPEEDS, VIDEO_FITS, levelLabel, volMeter, type EpisodeNav, type PlayerMedia, type Sheet, type SleepTimer, type VideoFit } from "./shared";
 import type { useEnhance } from "./useEnhance";
 
 /**
@@ -282,7 +282,7 @@ export function PicturePanel({
   episodes?: EpisodeNav;
   speed: number;
   setSpeed: (n: number) => void;
-  levels: { height: number }[];
+  levels: { height: number; width?: number }[];
   level: number;
   chooseLevel: (i: number) => void;
 }) {
@@ -439,7 +439,7 @@ export function PicturePanel({
           <div className="seg3 wrap">
             <button className={level === -1 ? "on" : ""} onClick={() => chooseLevel(-1)}>Auto</button>
             {levels.map((l, i) => (
-              <button key={i} className={level === i ? "on" : ""} onClick={() => chooseLevel(i)}>{l.height}p</button>
+              <button key={i} className={level === i ? "on" : ""} onClick={() => chooseLevel(i)}>{levelLabel(l)}</button>
             ))}
           </div>
         </div>

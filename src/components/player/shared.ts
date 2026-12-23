@@ -3,6 +3,7 @@
  * TextTrack → SubtitleCue conversion, embed message parsing and small media helpers.
  * Split out of Player.tsx (PERF-06); behaviour is unchanged.
  */
+import { formatResolution, normalizeVideoResolution } from "../../lib/downloadRank";
 import { ENHANCE_MODES, type EnhanceMode } from "../../lib/enhance";
 import { classifyTextCue, langBase, parseSubtitles, type CueAlign, type SubtitleCue } from "../../lib/subtitles";
 import type { Episode } from "../../lib/types";
@@ -292,3 +293,6 @@ export function revealIn(scroller: HTMLElement | null, el: HTMLElement | null, m
   scroller.scrollLeft += axis(r.left, r.width, s.left, s.width);
   scroller.scrollTop += axis(r.top, r.height, s.top, s.height);
 }
+
+/** What a quality is called: by its width too, since a widescreen film has fewer lines (1920×800 is 1080p). */
+export const levelLabel = (l: { height: number; width?: number }): string => formatResolution(normalizeVideoResolution(l.width, l.height) ?? l.height);

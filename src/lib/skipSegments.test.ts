@@ -190,6 +190,17 @@ describe("fetchSkipSegments - AniSkip v2", () => {
     });
   });
 
+  it("asks for the episode as its own MAL entry counts it", async () => {
+    const asked: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      asked.push(String(input));
+      return jsonResponse({}, 404);
+    }));
+    await fetchSkipSegments({ kind: "anime", malId: 2001, malEpisode: 3, season: 2, episode: 15, durationSec: 1440 });
+    expect(asked.some((u) => u.includes("/skip-times/2001/3"))).toBe(true);
+    expect(asked.some((u) => u.includes("/skip-times/2001/15"))).toBe(false);
+  });
+
   it("falls back to TheIntroDB when AniSkip misses or only returns partial segments", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);

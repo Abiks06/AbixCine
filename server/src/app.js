@@ -405,9 +405,24 @@ export async function buildApp({ logger = true } = {}) {
     return ok;
   }
 
-  async function deleteProgress(userId, key) {
+  /**
+   * How long ago the device removed it, in seconds: a removal made offline arrives late, and must not
+   * take something watched since with it. Below a minute it counts as now, as it does for older apps
+   * that don't say. Sent as an age, not a time of day, so a wrong clock on that device doesn't matter.
+   */
+  const removedAgo = (b) => {
+    const s = isPlainObject(b) ? Number(b.agoMs) / 1000 : 0;
+    return Number.isFinite(s) && s >= 60 ? Math.min(s, 5 * 365 * 86400) : 0;
+  };
+
+  async function deleteProgress(userId, key, body) {
+    const ago = removedAgo(body);
     // Soft delete: the tombstone tells other devices this was removed (a newer watch revives it).
-    await q(`UPDATE progress SET deleted_at = now() WHERE user_id = $1 AND media_key = $2 AND deleted_at IS NULL`, [userId, key]);
+    await q(
+      `UPDATE progress SET deleted_at = now() - make_interval(secs => $3::float8) WHERE user_id = $1 AND media_key = $2 AND deleted_at IS NULL
+       AND ($3::float8 = 0 OR updated_at <= now() - make_interval(secs => $3::float8))`,
+      [userId, key, ago],
+    );
     return ok;
   }
 
@@ -430,8 +445,13 @@ export async function buildApp({ logger = true } = {}) {
     return ok;
   }
 
-  async function deleteWatchlist(userId, key) {
-    await q(`UPDATE watchlist SET deleted_at = now() WHERE user_id = $1 AND media_key = $2 AND deleted_at IS NULL`, [userId, key]);
+  async function deleteWatchlist(userId, key, body) {
+    const ago = removedAgo(body);
+    await q(
+      `UPDATE watchlist SET deleted_at = now() - make_interval(secs => $3::float8) WHERE user_id = $1 AND media_key = $2 AND deleted_at IS NULL
+       AND ($3::float8 = 0 OR added_at <= now() - make_interval(secs => $3::float8))`,
+      [userId, key, ago],
+    );
     return ok;
   }
 
@@ -453,9 +473,9 @@ export async function buildApp({ logger = true } = {}) {
 
   const answer = (reply, r) => reply.code(r.status).send(r.body);
   app.put("/progress/:key", { preHandler: requireUser }, async (req, reply) => answer(reply, await putProgress(req.userId, req.params.key, req.body ?? {})));
-  app.delete("/progress/:key", { preHandler: requireUser }, async (req, reply) => answer(reply, await deleteProgress(req.userId, req.params.key)));
+  app.delete("/progress/:key", { preHandler: requireUser }, async (req, reply) => answer(reply, await deleteProgress(req.userId, req.params.key, req.body)));
   app.put("/watchlist/:key", { preHandler: requireUser }, async (req, reply) => answer(reply, await putWatchlist(req.userId, req.params.key, req.body)));
-  app.delete("/watchlist/:key", { preHandler: requireUser }, async (req, reply) => answer(reply, await deleteWatchlist(req.userId, req.params.key)));
+  app.delete("/watchlist/:key", { preHandler: requireUser }, async (req, reply) => answer(reply, await deleteWatchlist(req.userId, req.params.key, req.body)));
   app.put("/settings", { preHandler: requireUser }, async (req, reply) => answer(reply, await putSettings(req.userId, req.body ?? {})));
 
   /**
@@ -473,8 +493,8 @@ export async function buildApp({ logger = true } = {}) {
       } catch {
         return null;
       }
-      if (m[1] === "progress") return method === "PUT" ? (u, b) => putProgress(u, key, b ?? {}) : method === "DELETE" ? (u) => deleteProgress(u, key) : null;
-      return method === "PUT" ? (u, b) => putWatchlist(u, key, b) : method === "DELETE" ? (u) => deleteWatchlist(u, key) : null;
+      if (m[1] === "progress") return method === "PUT" ? (u, b) => putProgress(u, key, b ?? {}) : method === "DELETE" ? (u, b) => deleteProgress(u, key, b) : null;
+      return method === "PUT" ? (u, b) => putWatchlist(u, key, b) : method === "DELETE" ? (u, b) => deleteWatchlist(u, key, b) : null;
     }
     if (path === "/settings" && method === "PUT") return (u, b) => putSettings(u, b ?? {});
     return null;

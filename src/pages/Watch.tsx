@@ -250,9 +250,10 @@ export function Watch() {
     const c = session.find(preferred);
     if (!c) {
       if (session.ask(preferred)) return;
+      // A link from an earlier search may never turn up again: then the first good stream will do.
       // Never stall on all 20+ remote providers if the specifically requested lane already settled empty.
       const prefLane = snap.lanes.find((l) => l.providerId === preferred);
-      const stillLooking = prefLane ? prefLane.status === "searching" : snap.busy;
+      const stillLooking = prefLane ? prefLane.status === "searching" : snap.busy && !snap.pick;
       if (stillLooking) return;
     }
     prefFor.current = session;

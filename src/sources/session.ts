@@ -1,6 +1,6 @@
 import { getSettings, type Settings } from "../lib/settings";
 import { findDownloadedEntries, onDownloadsChanged } from "../lib/downloads";
-import { isKnownOffline } from "../lib/connectivity";
+import { checkReachable, isKnownOffline } from "../lib/connectivity";
 import { reqKey, type PlaybackRequest } from "../lib/types";
 import {
   isCircuitOpen,
@@ -129,6 +129,10 @@ const AUTO_DIRECT_CHECKS = 24;
  */
 const AUTO_DIRECT_PER_PROVIDER = 3;
 
+/** A list or first piece of video that isn't there (yet). */
+const MISSING_PART_RX = /^(?:variant|segment) HTTP 404$/;
+const SECOND_LOOK_MS = 5_000;
+const MAX_SECOND_LOOKS = 3;
 /** Hidden-browser captures before a pick, and while only filling backups. */
 const CAPTURE_POOL = 3;
 const CAPTURE_POOL_BACKUP = 2;
@@ -163,6 +167,10 @@ const CONFIRM_MS = 3500;
 const SLOW_WAIT_MS = 4000;
 /** A first segment slower than this makes it worth looking whether another ready stream starts sooner. */
 const SLOW_SEGMENT_MS = 1500;
+/** How long a session prepared ahead (the next episode) may wait to be used: links rarely outlive it. */
+const HELD_FRESH_MS = 45 * 60_000;
+/** A "yes, the internet works" this recent settles whose fault a failure was. */
+const ONLINE_FOR_MS = 8000;
 /** A session's stream links are trusted this long before a fresh session replaces it. */
 const SESSION_FRESH_MS = 4 * 60_000;
 /** Nobody watching: stop background captures after this, keep the results. */
@@ -279,6 +287,10 @@ export class SourceSession {
   /** When the first of them turned up. */
   private slowAt?: number;
   private recorded = new Set<string>();
+  /** Servers whose pick already failed its last check: more dead mirrors say nothing new about them. */
+  private confirmFailed = new Set<string>();
+  /** The viewer asked to look again: servers resting after failures are asked too. */
+  askResting = false;
   /** Keys the viewer chose by hand, so a successful play is remembered as their choice. */
   private manual = new Set<string>();
   /** Runtime checks in flight, by candKey. */
@@ -300,6 +312,9 @@ export class SourceSession {
   private backupTimer?: ReturnType<typeof setTimeout>;
   private idleTimer?: ReturnType<typeof setTimeout>;
   private backupsHeld = false;
+  /** Streams given a second look after a 404, and the looks still to come. */
+  private lookedAgain = new Set<string>();
+  private secondLooks = new Set<ReturnType<typeof setTimeout>>();
   /** Nobody is watching this session: nothing new starts until a screen comes back for it. */
   private backgroundStopped = false;
   /** Dropped from the session table while a screen still held it: disposed when that screen lets go. */
@@ -455,6 +470,16 @@ export class SourceSession {
   isFresh() {
     if (this.disposed) return false;
     if (Date.now() - this.createdAt > SESSION_FRESH_MS) return false;
+    return this.linksLive();
+  }
+
+  /** May another screen join this session? One that is playing, yes; one held for later, while its links live. */
+  isShareable() {
+    if (!this.inUse) return this.isFresh();
+    return !this.disposed && (!!this.playedKey || (Date.now() - this.createdAt < HELD_FRESH_MS && this.linksLive()));
+  }
+
+  private linksLive() {
     return ![...this.cands.values()].some((c) => c.probe?.ok && !isLocalProvider(c.providerId) && isStaleStreamUrl(c.url));
   }
 
@@ -462,7 +487,7 @@ export class SourceSession {
     this.disposed = true;
     this.cancelPendingCommit();
     this.root.abort();
-    for (const t of [this.holdTimer, this.graceTimer, this.hedgeTimer, this.backupTimer, this.idleTimer, this.waveTimer]) clearTimeout(t);
+    for (const t of [this.holdTimer, this.graceTimer, this.hedgeTimer, this.backupTimer, this.idleTimer, this.waveTimer, ...this.secondLooks]) clearTimeout(t);
     this.inflight.clear();
     this.identityInflight.clear();
     this.listeners.clear();
@@ -490,7 +515,7 @@ export class SourceSession {
         continue;
       }
       const bypassCircuit = isLocalProvider(p.id) || p.id === "jellyfin" || (pinned?.manual && pinned.providerId === p.id);
-      if (!bypassCircuit && isCircuitOpen(p.id)) {
+      if (!bypassCircuit && !this.askResting && isCircuitOpen(p.id)) {
         this.skippedCircuit.add(p.id);
         const lane = this.lanes.get(p.id);
         if (lane) this.lanes.set(p.id, { ...lane, status: "error", error: "circuit open" });
@@ -652,20 +677,23 @@ export class SourceSession {
     this.backupsHeld = false;
     this.captureOpen = true;
     if (this.deferredRemote.length) this.launchDeferredRemote(false);
-    if (this.skippedCircuit.size) {
-      const skipped = [...this.skippedCircuit];
-      this.skippedCircuit.clear();
-      const warm = this.target <= 1;
-      for (const id of skipped) {
-        const p = this.providers.find((x) => x.id === id);
-        if (!p || this.disposed) continue;
-        const lane = this.lanes.get(id);
-        if (lane) this.lanes.set(id, { ...lane, status: "searching", error: undefined });
-        this.lookupsPending++;
-        void this.lookup(p, warm && !!p.sideEffectsOnLookup?.(this.s));
-      }
-    }
+    this.askSkipped();
     return this.want(Number.MAX_SAFE_INTEGER);
+  }
+
+  /** Ask the servers left out because they kept failing lately. */
+  private askSkipped() {
+    const skipped = [...this.skippedCircuit];
+    this.skippedCircuit.clear();
+    const warm = this.target <= 1;
+    for (const id of skipped) {
+      const p = this.providers.find((x) => x.id === id);
+      if (!p || this.disposed) continue;
+      const lane = this.lanes.get(id);
+      if (lane) this.lanes.set(id, { ...lane, status: "searching", error: undefined });
+      this.lookupsPending++;
+      void this.lookup(p, warm && !!p.sideEffectsOnLookup?.(this.s));
+    }
   }
 
   /** Stop background checks (ones the viewer asked for keep going). */
@@ -753,6 +781,39 @@ export class SourceSession {
     }
   }
 
+  /**
+   * Hold a failure against a server, unless it was the viewer's own connection that failed. Without
+   * asking, a dropped Wi-Fi put every server to rest at once.
+   */
+  private blame(record: () => void) {
+    void checkReachable({ okForMs: ONLINE_FOR_MS }).then((up) => {
+      if (up) return record();
+      this.offlineHit = true;
+      if (!this.disposed) this.changed();
+    });
+  }
+
+  /**
+   * A download was added or removed: look at the files on this PC again. Only that, and never the
+   * stream being watched: starting over here used to restart the film when a download finished.
+   */
+  refreshLocal() {
+    if (this.disposed || !this.started) return;
+    for (const p of this.providers) {
+      if (!isLocalProvider(p.id) || this.lanes.get(p.id)?.status === "searching") continue;
+      for (const [k, c] of this.cands) {
+        if (c.providerId !== p.id || k === this.playedKey || k === this.pickKey || this.inflight.has(k)) continue;
+        this.cands.delete(k);
+        this.confirmed.delete(k);
+        this.directQueue = this.directQueue.filter((q) => q !== k);
+      }
+      this.lanes.set(p.id, { ...this.lanes.get(p.id)!, status: "searching", error: undefined });
+      this.lookupsPending++;
+      void this.lookup(p);
+    }
+    this.changed();
+  }
+
   private async lookup(p: SourceProvider, warm = false) {
     if (warm) this.warmLookups.add(p.id);
     const { ctl, cleanup } = linkSignal(this.root.signal);
@@ -768,7 +829,8 @@ export class SourceSession {
       const msg = e instanceof Error ? e.message : undefined;
       failure = { status: msg === "timeout" ? "timeout" : "error", error: msg };
       if (!this.root.signal.aborted && isKnownOffline()) this.offlineHit = true;
-      if (!this.root.signal.aborted && !isDependencyOutage(e)) recordLookupFailure(p.id, Math.round(performance.now() - t0));
+      const ms = Math.round(performance.now() - t0);
+      if (!this.root.signal.aborted && !isDependencyOutage(e)) this.blame(() => recordLookupFailure(p.id, ms));
     } finally {
       cleanup();
     }
@@ -1059,14 +1121,16 @@ export class SourceSession {
 
   private learn(r: StreamCandidate) {
     if (!r.probe || r.providerId === "manual" || isAbortedProbe(r, this.root.signal)) return;
-    recordWin(r.providerId, this.req.media.kind, r.probe.ok);
+    const { ok } = r.probe;
+    const record = (fn: () => void) => (ok ? fn() : this.blame(fn));
+    record(() => recordWin(r.providerId, this.req.media.kind, ok));
     // One vote per provider per session, however many files it returned. A success counts at once;
     // a failure only once none of the provider's other mirrors is still waiting or being checked,
     // so mirror #1 dying 50 ms before mirror #2 plays doesn't mark the provider as broken.
     if (this.recorded.has(r.providerId)) return;
     if (!r.probe.ok && this.hasPendingFor(r.providerId, candKey(r))) return;
     this.recorded.add(r.providerId);
-    recordProbe(r);
+    record(() => recordProbe(r));
   }
 
   private hasPendingFor(providerId: string, exceptKey: string) {
@@ -1289,6 +1353,13 @@ export class SourceSession {
   }
 
   private evaluate() {
+    // Nobody else has it: better to ask the resting servers than to say no server does. A bad
+    // connection can have put all of them to rest.
+    if (this.skippedCircuit.size && !this.disposed && !this.backgroundStopped && this.nothingLeft() && ![...this.cands.values()].some(isUsable)) {
+      this.askSkipped();
+      this.changed();
+      return;
+    }
     if (this.disposed || !this.started) return;
     this.wakeWave();
     if (this.pickKey && (!this.cands.get(this.pickKey)?.probe?.ok || this.pickOutgrown())) this.pickKey = undefined;
@@ -1390,11 +1461,13 @@ export class SourceSession {
             const wasShort = this.isShort(cur);
             // Its best version turned out dead: it is only as good as the best one that plays.
             const top = res.worksUpTo;
-            const quality = top ?? cur.probe.quality ?? res.quality;
-            const working = (list?: number[]) => (top != null && list ? { qualities: list.filter((q) => q <= top) } : {});
+            // Or smaller than its list says: the 4K version is one this PC can't show.
+            const cap = top ?? (res.quality && res.quality < (cur.probe.quality ?? cur.quality ?? 0) ? res.quality : undefined);
+            const quality = cap ?? cur.probe.quality ?? res.quality;
+            const working = (list?: number[]) => (cap != null && list ? { qualities: list.filter((q) => q <= cap) } : {});
             this.put({
               ...cur,
-              quality: top ?? cur.quality ?? quality,
+              quality: cap ?? cur.quality ?? quality,
               ...working(cur.qualities),
               probe: {
                 ...cur.probe,
@@ -1423,13 +1496,55 @@ export class SourceSession {
           return this.setPick(key);
         }
         const dead = { ...cur, probe: { ok: false, latencyMs: cur.probe.latencyMs, error: res.error ?? "won't play" } };
-        recordWin(dead.providerId, this.req.media.kind, false);
-        recordProbe(dead);
+        if (!this.checkAgainLater(cur, dead)) this.blameConfirm(dead);
         this.put(dead);
         this.pump();
         this.evaluate();
         this.changed();
       });
+  }
+
+  /** One vote per provider, however many of its mirrors turned out dead. */
+  private blameConfirm(dead: StreamCandidate) {
+    if (this.confirmFailed.has(dead.providerId)) return;
+    this.confirmFailed.add(dead.providerId);
+    this.blame(() => {
+      recordWin(dead.providerId, this.req.media.kind, false);
+      recordProbe(dead);
+    });
+  }
+
+  /**
+   * A playlist or first segment that wasn't there (404) may only have been a moment late: the search
+   * moves on at once, and the stream is looked at once more as a backup. True when it will be; its
+   * server is blamed only if that fails too.
+   */
+  private checkAgainLater(was: StreamCandidate, dead: StreamCandidate): boolean {
+    const key = candKey(dead);
+    if (!MISSING_PART_RX.test(dead.probe?.error ?? "") || this.lookedAgain.has(key) || this.lookedAgain.size >= MAX_SECOND_LOOKS) return false;
+    this.lookedAgain.add(key);
+    const timer = setTimeout(() => {
+      this.secondLooks.delete(timer);
+      const untouched = () => !this.disposed && this.cands.get(key)?.probe?.ok === false && !this.inflight.has(key);
+      if (!untouched()) return;
+      const { ctl, cleanup } = linkSignal(this.root.signal);
+      const limit = setTimeout(() => ctl.abort(), CONFIRM_MS);
+      void this.deps
+        .confirm(was, ctl.signal)
+        .catch(() => ({ ok: false }))
+        .then((res) => {
+          clearTimeout(limit);
+          cleanup();
+          if (!untouched()) return;
+          if (!res.ok) return this.blameConfirm(dead);
+          this.put(was);
+          this.confirmed.add(key);
+          this.evaluate();
+          this.changed();
+        });
+    }, SECOND_LOOK_MS);
+    this.secondLooks.add(timer);
+    return true;
   }
 
   private setPick(key: string) {
@@ -1630,8 +1745,12 @@ export class SourceSession {
       this.put({ ...c, probe: { ok: false, latencyMs: c.probe?.latencyMs ?? 0, error: info.error || "won't play" } });
       this.manual.delete(key);
       if (this.playedKey === key) this.playedKey = undefined;
-      recordPlayback(this.req, c, false);
-      recordWin(c.providerId, this.req.media.kind, false);
+      // Links run out while a film is paused; that isn't the server failing.
+      if (/expired/i.test(info.error ?? "")) recordProbe({ ...c, probe: { ok: false, latencyMs: 0, error: "expired" } });
+      else {
+        recordPlayback(this.req, c, false);
+        recordWin(c.providerId, this.req.media.kind, false);
+      }
       if (this.pickKey === key) {
         this.pickKey = undefined;
         this.firstReadyAt = undefined;
@@ -1732,8 +1851,8 @@ export const sessionKey = (req: PlaybackRequest, s: Settings = getSettings()) =>
 export function acquireSession(req: PlaybackRequest): SourceSession {
   const key = sessionKey(req);
   const hit = sessions.get(key);
-  if (hit && (hit.inUse || hit.isFresh())) return hit;
-  hit?.dispose();
+  if (hit?.isShareable()) return hit;
+  hit?.invalidate();
   for (const [k, s] of sessions) {
     if (!s.inUse && !s.isFresh()) {
       s.dispose();
@@ -1741,12 +1860,17 @@ export function acquireSession(req: PlaybackRequest): SourceSession {
     }
   }
   const session = new SourceSession(req);
+  session.askResting = lookingAgain;
+  lookingAgain = false;
   sessions.set(key, session);
   return session;
 }
 
-/** Forget every session nobody is using: sources changed, or the viewer asked to look again. */
-export function invalidateSessions() {
+let lookingAgain = false;
+
+/** Start every session over: sources changed, or (`again`) the viewer asked to look again. */
+export function invalidateSessions(again = false) {
+  lookingAgain = again;
   epoch++;
   clearLocalScanCache();
   for (const [k, s] of sessions) {
@@ -1756,5 +1880,14 @@ export function invalidateSessions() {
 }
 
 if (typeof window !== "undefined") {
-  onDownloadsChanged(() => invalidateSessions());
+  onDownloadsChanged(() => {
+    clearLocalScanCache();
+    for (const [k, s] of sessions) {
+      if (s.inUse) s.refreshLocal();
+      else {
+        s.dispose();
+        sessions.delete(k);
+      }
+    }
+  });
 }

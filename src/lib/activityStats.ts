@@ -1,4 +1,4 @@
-import { RESUME_MIN_SEC, type ProgressEntry } from "./progress";
+import { hasProgress, RESUME_MIN_SEC, type ProgressEntry } from "./progress";
 import { isFilm } from "./types";
 
 export interface GenreStat {
@@ -35,7 +35,7 @@ export function computeActivityStats(entries: ProgressEntry[], watchlistCount: n
 
   for (const entry of entries) {
     if (!entry?.media?.key) continue;
-    const epEntries = entry.episodes ? Object.values(entry.episodes) : [];
+    const epEntries = entry.episodes ? Object.values(entry.episodes).filter(hasProgress) : [];
     const hasActivity = Boolean(
       entry.finished ||
         entry.caughtUp ||

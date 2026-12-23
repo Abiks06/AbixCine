@@ -39,7 +39,7 @@ static GATEWAY: OnceLock<Gateway> = OnceLock::new();
 
 type Body = BoxBody<Bytes, std::io::Error>;
 
-fn random_token() -> String {
+pub(crate) fn random_token() -> String {
     let mut buf = [0u8; 16];
     if getrandom::getrandom(&mut buf).is_err() {
         // Practically unreachable; fall back to std's randomly seeded hasher.

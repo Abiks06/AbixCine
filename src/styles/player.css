@@ -711,8 +711,10 @@
 .transcript-line { flex: 1; min-width: 0; display: grid; grid-template-columns: 54px minmax(0, 1fr); gap: 10px; padding: 9px 6px 9px 10px; text-align: left; color: var(--fg2); }
 .transcript-list li.on .transcript-line { color: var(--fg); }
 .transcript-line time { font: 500 11px/1.9 var(--f-mono); color: var(--fg3); }
+/* Each line reads in its own direction: Arabic and Hebrew put their full stop on the left. */
+.sub-cue, .transcript-text { unicode-bidi: plaintext; }
 .transcript-text { font-size: 13.5px; line-height: 1.45; white-space: pre-line; }
-.transcript-text em { display: block; margin-top: 3px; font-style: normal; font-size: 12.5px; color: var(--tone-ink); opacity: 0.85; }
+.transcript-text em { display: block; unicode-bidi: plaintext; margin-top: 3px; font-style: normal; font-size: 12.5px; color: var(--tone-ink); opacity: 0.85; }
 .transcript-sync { flex: none; align-self: center; display: inline-flex; align-items: center; gap: 4px; height: 25px; padding: 0 8px; margin-right: 6px; border-radius: var(--r-xs);
   font: 600 11px var(--f-mono); color: var(--fg3); opacity: 0; transition: opacity var(--fast), background var(--fast), color var(--fast); }
 .transcript-list li:hover .transcript-sync, .transcript-sync:focus-visible { opacity: 1; }

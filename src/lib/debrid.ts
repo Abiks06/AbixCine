@@ -459,6 +459,18 @@ async function rdResolve(
     signal,
   );
 
+  // A magnet it hasn't seen for a while is looked up first; its files can only be picked after that.
+  for (let i = 0; i < 8 && info.status === "magnet_conversion"; i++) {
+    await sleepWithSignal(500, signal);
+    info = await requestJson<RdTorrentInfo>(
+      "realdebrid",
+      `${RD_BASE}/torrents/info/${encodeURIComponent(added.id)}`,
+      bearerHeaders(apiKey),
+      undefined,
+      signal,
+    );
+  }
+
   let chosenFile: SelectableFile | undefined;
   if (info.status === "waiting_files_selection") {
     const files: SelectableFile[] = (info.files ?? []).map((f, index) => ({
@@ -745,64 +757,21 @@ function assertAllDebridOk<T>(env: AllDebridEnvelope<T>): T {
   return env.data;
 }
 
-async function adCheckCache(
-  apiKey: string,
-  hashes: string[],
-  signal?: AbortSignal,
-): Promise<Record<string, DebridCacheStatus>> {
-  const out: Record<string, DebridCacheStatus> = {};
-  for (const h of hashes) out[h] = { infoHash: h, cached: false };
-
-  const chunkSize = 40;
-  for (let i = 0; i < hashes.length; i += chunkSize) {
-    const batch = hashes.slice(i, i + chunkSize);
-    const body = batch.map((h) => `magnets[]=${encodeURIComponent(h)}`).join("&");
-    const env = await requestJson<
-      AllDebridEnvelope<{
-        magnets?: Array<{
-          magnet?: string;
-          hash?: string;
-          instant?: boolean;
-          files?: Array<{ n?: string; s?: number }>;
-        }>;
-      }>
-    >(
-      "alldebrid",
-      `${AD_BASE}/magnet/instant?agent=${encodeURIComponent(AD_AGENT)}`,
-      bearerHeaders(apiKey, { "Content-Type": "application/x-www-form-urlencoded" }),
-      { method: "POST", body },
-      signal,
-    );
-    const data = assertAllDebridOk(env);
-    for (const item of data.magnets ?? []) {
-      const h = (item.hash ?? normalizeInfoHash(item.magnet ?? "") ?? "").toLowerCase();
-      if (!h || !(h in out)) continue;
-      const files: DebridCachedFile[] = (item.files ?? []).map((f, idx) => ({
-        id: idx,
-        filename: f.n ?? `file-${idx}`,
-        sizeBytes: typeof f.s === "number" ? f.s : undefined,
-      }));
-      out[h] = {
-        infoHash: h,
-        cached: Boolean(item.instant),
-        ...(files.length ? { files } : {}),
-      };
-    }
-  }
-  return out;
+/** One entry of a magnet's file tree: a file (`l` is its link) or a folder (`e` holds what's inside). */
+interface AllDebridNode {
+  n?: string;
+  s?: number;
+  l?: string;
+  e?: AllDebridNode[];
 }
 
-interface AllDebridLinkEntry {
-  link?: string;
-  filename?: string;
-  size?: number;
-}
-
-interface AllDebridStatusMagnet {
-  id?: number;
-  statusCode?: number;
-  status?: string;
-  links?: AllDebridLinkEntry[];
+/** Every file in the tree, in order, with its folders in the name. */
+function allDebridFiles(nodes: AllDebridNode[] | undefined, folder = ""): { link: string; filename: string; size?: number }[] {
+  return (nodes ?? []).flatMap((node) => {
+    const name = folder + (node?.n ?? "");
+    if (Array.isArray(node?.e)) return allDebridFiles(node.e, `${name}/`);
+    return node?.l ? [{ link: node.l, filename: name, size: node.s }] : [];
+  });
 }
 
 async function adResolveStream(
@@ -844,26 +813,32 @@ async function adResolve(
     throw new DebridError("HTTP_ERROR", "alldebrid", "AllDebrid did not return a magnet ID");
   }
   const adId = uploaded.id;
-  track(() => fetchDebrid("alldebrid", `${AD_BASE}/magnet/delete?agent=${encodeURIComponent(AD_AGENT)}&id=${encodeURIComponent(String(adId))}`, bearerHeaders(apiKey)));
+  const post = <T>(path: string, body: string) =>
+    requestJson<AllDebridEnvelope<T>>(
+      "alldebrid",
+      `${AD_BASE}/${path}`,
+      bearerHeaders(apiKey, { "Content-Type": "application/x-www-form-urlencoded" }),
+      { method: "POST", body },
+      signal,
+    ).then(assertAllDebridOk);
+  track(() =>
+    fetchDebrid("alldebrid", `${AD_BASE}/magnet/delete`, bearerHeaders(apiKey, { "Content-Type": "application/x-www-form-urlencoded" }), {
+      method: "POST",
+      body: formBody({ id: String(adId) }),
+    }),
+  );
   if (uploaded.ready === false) {
     throw new DebridError("UNCACHED", "alldebrid", "Torrent is not cached on AllDebrid");
   }
 
-  const statusEnv = await requestJson<
-    AllDebridEnvelope<{ magnets?: AllDebridStatusMagnet | AllDebridStatusMagnet[] }>
-  >(
-    "alldebrid",
-    `${AD_BASE}/magnet/status?agent=${encodeURIComponent(AD_AGENT)}&id=${encodeURIComponent(String(uploaded.id))}`,
-    bearerHeaders(apiKey),
-    undefined,
-    signal,
+  const filesData = await post<{ magnets?: Array<{ files?: AllDebridNode[]; error?: { message?: string } }> }>(
+    "magnet/files",
+    `id[]=${encodeURIComponent(String(adId))}`,
   );
-  const statusData = assertAllDebridOk(statusEnv);
-  const magnet = Array.isArray(statusData.magnets) ? statusData.magnets[0] : statusData.magnets;
-  const rawLinks = (magnet?.links ?? []).filter((l): l is AllDebridLinkEntry & { link: string } => Boolean(l?.link));
-
-  if ((magnet?.statusCode != null && magnet.statusCode !== 4) || !rawLinks.length) {
-    throw new DebridError("UNCACHED", "alldebrid", `Torrent is not cached on AllDebrid (${magnet?.status ?? "not ready"})`);
+  const magnet = filesData.magnets?.[0];
+  const rawLinks = allDebridFiles(magnet?.files);
+  if (!rawLinks.length) {
+    throw new DebridError("UNCACHED", "alldebrid", `Torrent is not cached on AllDebrid (${magnet?.error?.message ?? "not ready"})`);
   }
 
   const selectable: SelectableFile[] = rawLinks.map((l, index) => ({
@@ -875,16 +850,7 @@ async function adResolve(
   const chosen = selectBestFile(selectable, target);
   const targetLink = chosen ? rawLinks[chosen.index].link : rawLinks[0].link;
 
-  const unlockEnv = await requestJson<
-    AllDebridEnvelope<{ link?: string; filename?: string; filesize?: number }>
-  >(
-    "alldebrid",
-    `${AD_BASE}/link/unlock?agent=${encodeURIComponent(AD_AGENT)}&link=${encodeURIComponent(targetLink)}`,
-    bearerHeaders(apiKey),
-    undefined,
-    signal,
-  );
-  const unlocked = assertAllDebridOk(unlockEnv);
+  const unlocked = await post<{ link?: string; filename?: string; filesize?: number }>("link/unlock", formBody({ link: targetLink }));
   if (!unlocked.link) {
     throw new DebridError("HTTP_ERROR", "alldebrid", "AllDebrid link unlock returned no URL");
   }
@@ -921,7 +887,9 @@ export async function checkDebridInstantCache(
     case "torbox":
       return tbCheckCache(key, normalized, signal);
     case "alldebrid":
-      return adCheckCache(key, normalized, signal);
+      // AllDebrid's API no longer has this check: unknown, so tried on play (an upload says at once
+      // whether it is ready, and one that isn't is taken out of the account again).
+      return Object.fromEntries(normalized.map((h) => [h, { infoHash: h, cached: false, unknown: true }]));
   }
 }
 
@@ -952,6 +920,19 @@ export async function resolveDebridStream(
       return tbResolveStream(key, parsed.magnetUri, target, signal);
     case "alldebrid":
       return adResolveStream(key, parsed.magnetUri, target, signal);
+  }
+}
+
+/** Ask the service whether it accepts this key, without touching anything in the account. */
+export async function checkDebridKey(provider: DebridProvider, apiKey: string, signal?: AbortSignal): Promise<"ok" | "refused" | "unknown"> {
+  const url = provider === "realdebrid" ? `${RD_BASE}/user` : provider === "torbox" ? `${TB_BASE}/user/me` : `${AD_BASE}/user`;
+  try {
+    const answer = await requestJson<AllDebridEnvelope<unknown> & TorBoxEnvelope<unknown>>(provider, url, bearerHeaders(assertApiKey(provider, apiKey)), undefined, signal);
+    if (provider === "alldebrid") assertAllDebridOk(answer);
+    if (provider === "torbox") assertTorBoxOk(answer);
+    return "ok";
+  } catch (err) {
+    return err instanceof DebridError && err.code === "INVALID_KEY" ? "refused" : "unknown";
   }
 }
 

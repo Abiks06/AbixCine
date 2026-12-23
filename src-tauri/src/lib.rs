@@ -4010,6 +4010,13 @@ fn prepare_for_update_exit(app: tauri::AppHandle) {
     cleanup_before_exit(&app);
 }
 
+/// The portable zip carries `portable.txt` beside the program (see release.yml). The installer would
+/// put a second copy elsewhere and leave this one old, so such a copy is sent to the new zip instead.
+#[tauri::command]
+fn is_portable() -> bool {
+    std::env::current_exe().is_ok_and(|exe| exe.with_file_name("portable.txt").is_file())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Before anything else: panic hook, startup.log, safe-graphics decision (see diagnostics.rs).
@@ -4030,6 +4037,7 @@ pub fn run() {
     // The debug sniff harness runs alongside an installed copy, so it skips this.
     if debug_env_var("ABX_SNIFF_TEST").is_none() && debug_env_var("ABX_JS_TEST").is_none() {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            diagnostics::second_launch();
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.show();
                 let _ = w.unminimize();
@@ -4083,6 +4091,7 @@ pub fn run() {
             diagnostics::log("setup");
             // Zero-copy loopback transport for proxied streams (gateway.rs); abxs: stays as fallback.
             gateway::start();
+            torrent::clear_leftovers(app.handle());
             if let Ok(cache) = app.path().app_cache_dir() {
                 let previews = cache.join("trickplay");
                 std::thread::spawn(move || trickplay::init(previews));
@@ -4254,6 +4263,7 @@ pub fn run() {
             downloads::download_open_folder,
             downloads::download_organize_vault,
             prepare_for_update_exit,
+            is_portable,
             get_window_fullscreen,
             set_window_fullscreen,
             diagnostics::app_ready,
@@ -4330,3 +4340,10 @@ mod fullscreen_transition_tests {
         );
     }
 }
+
+/// Windows only starts a program that uses Tauri's dialogs when it asks for version 6 of the common
+/// controls. The app does so in its manifest (build.rs); test programs get none, so they ask here.
+#[cfg(all(test, windows, target_env = "msvc"))]
+#[used]
+#[link_section = ".drectve"]
+static COMMON_CONTROLS_FOR_TESTS: [u8; 168] = *b" /MANIFESTDEPENDENCY:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\" ";

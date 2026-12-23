@@ -134,6 +134,8 @@ export function installErrorLog() {
   window.addEventListener("error", (e) => send(`${e.message} @ ${e.filename}:${e.lineno}:${e.colno}`));
   window.addEventListener("unhandledrejection", (e) => {
     const r = e.reason;
+    // A page change that interrupts another one's animation: the page changed all the same.
+    if (r instanceof DOMException && /transition was (aborted|skipped)/i.test(r.message)) return;
     send(`unhandled rejection: ${r instanceof Error ? `${r.message}\n${r.stack ?? ""}` : String(r)}`);
   });
 }

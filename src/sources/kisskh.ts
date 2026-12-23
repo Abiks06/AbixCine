@@ -241,6 +241,8 @@ export const kisskhProvider: SourceProvider = {
     const lang = (req.media as MediaDetail).originalLanguage?.toLowerCase().split(/[-_]/)[0];
     if (!lang || !ASIAN.has(lang) || req.media.kind === "anime" || signal.aborted) return [];
     const season = req.season ?? 1;
+    // Specials aren't listed here; looking anyway played season 1.
+    if (season === 0 && !isFilm(req.media)) return [];
     const q = season > 1 ? `${req.media.title} ${season}` : req.media.title;
     const [primaryHits, altHits] = await Promise.all([
       search(q),

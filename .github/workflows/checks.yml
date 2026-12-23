@@ -45,8 +45,7 @@ jobs:
       - name: Test
         run: npx vitest run --testTimeout=20000
 
-  # Needs neither the bundled FFmpeg nor a built dist/: the tests that use FFmpeg are #[ignore]d,
-  # the tracked resources/ffmpeg/.keep satisfies tauri-build, and debug builds point at the dev
+  # Needs no built dist/: the tracked resources/ffmpeg/.keep satisfies tauri-build, and debug builds point at the dev
   # server instead of embedding dist/.
   rust:
     name: Rust tests
@@ -72,6 +71,19 @@ jobs:
       # What the installer ships: without the feature, torrent.rs compiles to a stub.
       - name: Test with torrent streaming
         run: cargo test --lib --locked --features torrent
+
+      # The #[ignore]d ones run the real tools. One of them needs a film on the internet: not here.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Fetch FFmpeg
+        run: node ../scripts/prepare-ffmpeg.mjs
+
+      - name: Test with FFmpeg
+        env:
+          ABX_FFMPEG: ${{ github.workspace }}\src-tauri\resources\ffmpeg\ffmpeg.exe
+        run: cargo test --lib --locked --features torrent -- --ignored --skip real_online_file
 
   # Linux, like the Render service it is deployed to.
   server:

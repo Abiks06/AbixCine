@@ -351,10 +351,13 @@ export const castleProvider: SourceProvider = {
 
       if (!isMovie && Array.isArray(detail.seasons) && detail.seasons.length > 0) {
         const matchedSeason = detail.seasons.find((s) => Number(s?.number) === wantSeason);
-        if (matchedSeason?.movieId != null && String(matchedSeason.movieId) !== activeMovieId) {
+        // Without the wanted season, the episodes at hand are another season's.
+        if (!matchedSeason) return [];
+        if (matchedSeason.movieId != null && String(matchedSeason.movieId) !== activeMovieId) {
           activeMovieId = String(matchedSeason.movieId);
           const seasonDetail = await fetchDetail(activeMovieId);
-          if (seasonDetail) detail = seasonDetail;
+          if (!seasonDetail) return [];
+          detail = seasonDetail;
         }
       }
       if (signal.aborted) return [];

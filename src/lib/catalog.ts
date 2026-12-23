@@ -269,7 +269,10 @@ export function getDetail(key: string): Promise<MediaDetail> {
     if (cleanKey.startsWith("anilist:")) {
       const [base, franchiseNodes] = await Promise.all([
         anilistDetail(cleanKey),
-        animeFranchiseNodes(cleanKey).catch((): RawAnilistNode[] => []),
+        // Asked again once before giving up (see below).
+        animeFranchiseNodes(cleanKey)
+          .catch(() => new Promise((r) => setTimeout(r, 1500)).then(() => animeFranchiseNodes(cleanKey)))
+          .catch((e: unknown) => e),
       ]);
 
       // Movies stay standalone without season pickers.
@@ -279,6 +282,10 @@ export function getDetail(key: string): Promise<MediaDetail> {
           canonicalKey: base.key,
         };
       }
+
+      // Without its other seasons this would pass for a one-season show: "Resume S3 E4" would open
+      // season 1, and be saved there. Saying it didn't load is better; the page offers another try.
+      if (!Array.isArray(franchiseNodes)) throw franchiseNodes;
 
       const fallbackNode: RawAnilistNode = {
         id: base.anilistId ?? Number(cleanKey.split(":")[1]),

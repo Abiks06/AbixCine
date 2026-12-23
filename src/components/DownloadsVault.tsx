@@ -254,10 +254,20 @@ export function DownloadsVault({ compact = false, limit, showSetupWhenEmpty = fa
   const presentKinds = new Set(groups.map((g) => g.media.kind));
   const presentFormats = new Set(items.map((e) => entryContainer(e).toLowerCase()));
 
-  const deleteGroup = async (g: DownloadedTitleGroup) => {
-    for (const entry of g.entries) {
-      await removeDownloadedItem(entry.id, true);
+  /** Deletes the files and says how many are really gone: one that is open somewhere stays. */
+  const deleteEntries = async (entries: DownloadedTitleGroup["entries"]) => {
+    let count = 0;
+    let freed = 0;
+    for (const entry of entries) {
+      if (!(await removeDownloadedItem(entry.id, true))) continue;
+      count++;
+      freed += entry.fileSize || 0;
     }
+    return { count, freed };
+  };
+
+  const deleteGroup = async (g: DownloadedTitleGroup) => {
+    const { count, freed } = await deleteEntries(g.entries);
     setConfirmGroup(null);
     setConfirmCleanGroup(null);
     setExpandedKeys((prev) => {
@@ -266,20 +276,16 @@ export function DownloadsVault({ compact = false, limit, showSetupWhenEmpty = fa
       next.delete(g.canonicalKey);
       return next;
     });
-    toast(`Deleted “${g.media.title}” · freed ${fmtSize(g.totalSize)}`, { icon: "check" });
+    if (count === g.entries.length) toast(`Deleted “${g.media.title}” · freed ${fmtSize(freed)}`, { icon: "check" });
+    else if (count > 0) toast(`Deleted ${count} of ${g.entries.length} files · freed ${fmtSize(freed)}`, { icon: "info" });
   };
 
   const cleanWatchedForGroup = async (_g: DownloadedTitleGroup, watchedEntries: DownloadedTitleGroup["entries"]) => {
-    let freed = 0;
-    for (const entry of watchedEntries) {
-      freed += entry.fileSize || 0;
-      await removeDownloadedItem(entry.id, true);
-    }
+    const { count, freed } = await deleteEntries(watchedEntries);
     setConfirmCleanGroup(null);
-    toast(
-      `Cleaned ${watchedEntries.length} watched episode${watchedEntries.length === 1 ? "" : "s"} · freed ${fmtSize(freed)}`,
-      { icon: "check" },
-    );
+    if (count > 0) {
+      toast(`Cleaned ${count} watched episode${count === 1 ? "" : "s"} · freed ${fmtSize(freed)}`, { icon: "check" });
+    }
   };
 
   return (
@@ -509,7 +515,7 @@ export function DownloadsVault({ compact = false, limit, showSetupWhenEmpty = fa
                     {g.bestQuality && (
                       <span
                         className={`q ${qBadge === "4K" ? "" : "hd"}`}
-                        title={g.entries.some((e) => e.qualityVerified) ? "Verified via FFprobe" : undefined}
+                        title={g.entries.some((e) => e.qualityVerified) ? "Checked in the file itself" : undefined}
                       >
                         {qBadge}
                       </span>
@@ -751,8 +757,8 @@ export function DownloadsVault({ compact = false, limit, showSetupWhenEmpty = fa
                                     className="chip danger"
                                     onClick={() => {
                                       setConfirmEntry(null);
-                                      void removeDownloadedItem(e.id, true).then(() => {
-                                        toast(`Deleted ${code} · freed ${fmtSize(e.fileSize)}`, { icon: "check" });
+                                      void removeDownloadedItem(e.id, true).then((gone) => {
+                                        if (gone) toast(`Deleted ${code} · freed ${fmtSize(e.fileSize)}`, { icon: "check" });
                                       });
                                     }}
                                   >

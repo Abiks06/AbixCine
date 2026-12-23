@@ -180,6 +180,8 @@ jobs:
           Copy-Item src-tauri/target/release/abixcine.exe $stage
           # Same layout as the installed app: <exe dir>/resources/ffmpeg (see bundled_ffmpeg_dirs in lib.rs).
           Copy-Item -Recurse src-tauri/resources/ffmpeg (Join-Path $stage "resources/ffmpeg")
+          # Tells the app it can't update itself with the installer (is_portable in lib.rs).
+          "This is the portable copy of AbixCine. Keep this file: it tells the app to offer the new zip when there is an update." | Set-Content (Join-Path $stage "portable.txt")
           $zip = "AbixCine_$($env:VERSION)_x64-portable.zip"
           Compress-Archive -Path "$stage/*" -DestinationPath $zip -Force
           gh release upload "v$($env:VERSION)" $zip --clobber

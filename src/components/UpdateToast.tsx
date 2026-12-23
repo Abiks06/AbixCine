@@ -13,7 +13,9 @@ export function UpdateToast() {
         <div className="ut-h"><i />AbixCine {u.version} is ready</div>
         <p>{u.notes?.split("\n").find((l) => l.trim())?.replace(/^[#*\-\s]+/, "") || "A new version with fixes and improvements."}</p>
         <div className="ut-acts">
-          <button className="btn play sm" onClick={installUpdate}>Update and restart</button>
+          {u.portable
+            ? <button className="btn play sm" onClick={() => openExternal(RELEASES_URL)}>Download the new zip</button>
+            : <button className="btn play sm" onClick={installUpdate}>Update and restart</button>}
           <button className="btn glass sm" onClick={dismissUpdate}>Later</button>
         </div>
       </div>
@@ -29,11 +31,11 @@ export function UpdateToast() {
       </div>
     );
   }
-  if (u.status === "error") {
+  if (u.status === "error" && u.phase === "install") {
     return (
       <div className="update-toast" role="alert">
-        <div className="ut-h"><i />Update couldn't install automatically</div>
-        <p>Windows may have blocked the background installer. Download the setup file directly to update.</p>
+        <div className="ut-h"><i />The update couldn't be installed</div>
+        <p>{u.message ? `The reason: ${u.message}. ` : "Windows may have blocked the installer. "}You can download the setup file and run it yourself.</p>
         <div className="ut-acts">
           <button type="button" className="btn play sm" onClick={() => openExternal(RELEASES_URL)}>Download installer</button>
           <button className="btn glass sm" onClick={dismissUpdate}>Dismiss</button>

@@ -217,6 +217,9 @@ export const SubtitleSheet = memo(function SubtitleSheet({
     }
   }, [onlineResults, resFilter]);
 
+  const [timingTargetRaw, setTimingTarget] = useState<"primary" | "secondary">("primary");
+
+  // No hooks below: switching to an embedded server with this panel open comes through here.
   if (isEmbed) {
     return (
       <div className="ps-section">
@@ -234,7 +237,6 @@ export const SubtitleSheet = memo(function SubtitleSheet({
       : null;
 
   const secondaryTrack = tracks.find((t) => t.id === secondaryId) ?? null;
-  const [timingTargetRaw, setTimingTarget] = useState<"primary" | "secondary">("primary");
   const canTimeSecondary = Boolean(selectedId && secondaryId && onNudgeSecondary);
   // Only with two subtitles on is there a choice; with one, the buttons adjust that one.
   const timingTarget: "primary" | "secondary" = canTimeSecondary ? timingTargetRaw : secondaryId && !selectedId ? "secondary" : "primary";

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { watchedFrom } from "./scrobble";
 import type { MediaDetail } from "./types";
 
@@ -49,5 +49,66 @@ describe("watchedFrom", () => {
     const w = watchedFrom({ ...base, key: "anilist:21", kind: "anime", title: "One Piece", malId: 21 } as unknown as MediaDetail, "anilist:21", undefined, 7);
     expect(w.anilistId).toBe(21);
     expect(w.entryEpisode).toBe(7);
+  });
+});
+
+describe("sending to trackers", () => {
+  const sent: { url: string; body: Record<string, any> | null }[] = [];
+  let answer: (url: string) => { status: number; body: string };
+
+  beforeEach(() => {
+    vi.resetModules();
+    localStorage.clear();
+    sent.length = 0;
+    vi.doMock("../sources/native", () => ({
+      native: false,
+      httpFetch: async (url: string, _h: unknown, o?: { body?: string }) => {
+        sent.push({ url, body: o?.body ? JSON.parse(o.body) : null });
+        return answer(url);
+      },
+    }));
+    vi.doMock("./animeMapping", () => ({
+      resolveTmdbEpisode: async () => ({ tmdbId: 95479, season: 1, episode: 27 }),
+      resolveAnimeIds: async () => ({}),
+    }));
+    localStorage.setItem(
+      "abx.scrobble.v1",
+      JSON.stringify({ conns: { trakt: { clientId: "c", token: "old" }, simkl: { clientId: "c", token: "t" } }, sent: [], queue: [] }),
+    );
+  });
+
+  const film = (id: number) => ({ title: `Film ${id}`, film: true, tmdb: { kind: "movie" as const, id }, at: 1 });
+  const queue = () => JSON.parse(localStorage.getItem("abx.scrobble.v1")!).queue.map((w: { title: string }) => w.title);
+  const settle = async () => {
+    for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
+  };
+
+  it("keeps what was watched while a sign-in had run out", async () => {
+    let signedIn = false;
+    answer = (url) => (url.includes("trakt") && !signedIn ? { status: 401, body: "" } : { status: 201, body: "{}" });
+    const s = await import("./scrobble");
+    s.scrobble(film(1));
+    s.scrobble(film(2));
+    await settle();
+    expect(queue()).toEqual(["Film 1", "Film 2"]);
+    expect(sent.filter((x) => x.url.includes("simkl"))).toHaveLength(2);
+    signedIn = true;
+    s.kick();
+    await settle();
+    expect(queue()).toEqual([]);
+    const toTrakt = sent.filter((x) => x.url.includes("trakt")).map((x) => x.body!.movies[0].title);
+    expect(toTrakt.slice(-2)).toEqual(["Film 1", "Film 2"]);
+    // And nothing twice to the one that had them.
+    expect(sent.filter((x) => x.url.includes("simkl"))).toHaveLength(2);
+  });
+
+  it("tells Trakt about anime found through AniList, in TMDB's numbering", async () => {
+    answer = () => ({ status: 201, body: "{}" });
+    const s = await import("./scrobble");
+    s.scrobble({ title: "Show", film: false, anilistId: 201, malId: 2001, episode: 15, season: 2, entryEpisode: 3, at: 1 });
+    await settle();
+    const show = sent.find((x) => x.url.includes("trakt"))!.body!.shows[0];
+    expect(show.ids).toEqual({ tmdb: 95479 });
+    expect(show.seasons[0]).toMatchObject({ number: 1, episodes: [{ number: 27 }] });
   });
 });

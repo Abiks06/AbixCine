@@ -94,6 +94,7 @@ const tick = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
+  __setConnectivityFetcher(() => Promise.resolve({}));
 });
 
 afterEach(() => {
@@ -802,6 +803,134 @@ describe("source session: memory", () => {
   });
 });
 
+describe("source session: a search that goes on", () => {
+  const trip = (id: string) => {
+    for (let i = 0; i < CIRCUIT_STREAK_THRESHOLD; i++) recordLookupFailure(id);
+    expect(isCircuitOpen(id)).toBe(true);
+  };
+
+  it("looks at this PC's files again when a download finishes, and keeps the search and the stream", async () => {
+    let files: StreamCandidate[] = [];
+    const file = { ...direct("downloads"), url: "http://127.0.0.1/local/film.mp4", kind: "file" as const, localPath: "D:/film.mp4" };
+    const online = vi.fn(async () => [direct("d")]);
+    const { session } = make([provider("downloads", "local", async () => files), { ...provider("d", "external", []), find: online }]);
+    session.retain();
+    session.start(3);
+    await tick(500);
+    const playing = candKey(session.getSnapshot().pick!);
+    session.report(playing, true);
+    files = [file];
+    session.refreshLocal();
+    await tick(500);
+    const snap = session.getSnapshot();
+    expect(snap.candidates.map((c) => c.providerId).sort()).toEqual(["d", "downloads"]);
+    expect(candKey(snap.pick!)).toBe(playing);
+    expect(online).toHaveBeenCalledTimes(1);
+    files = [];
+    session.refreshLocal();
+    await tick(500);
+    expect(session.getSnapshot().candidates.map((c) => c.providerId)).toEqual(["d"]);
+  });
+
+  it("goes over to a download that lands before anything plays", async () => {
+    let files: StreamCandidate[] = [];
+    const { session } = make([provider("downloads", "local", async () => files), provider("d", "external", [direct("d")])]);
+    session.start(1);
+    await tick(500);
+    expect(session.getSnapshot().pick?.providerId).toBe("d");
+    files = [{ ...direct("downloads"), kind: "file", localPath: "D:/film.mp4" }];
+    session.refreshLocal();
+    await tick(500);
+    expect(session.getSnapshot().pick?.providerId).toBe("downloads");
+  });
+
+  it("doesn't call a stream 4K when this PC can only show its 1080p version", async () => {
+    const { session } = make([provider("d", "external", [direct("d")])], { d: { quality: 2160 } }, { confirm: async () => ({ ok: true, quality: 1080 }) });
+    session.start(1);
+    await tick(1000);
+    expect(session.getSnapshot().pick).toMatchObject({ quality: 1080, probe: { quality: 1080 } });
+  });
+
+  it("counts a server with several dead mirrors as one failure", async () => {
+    const { session } = make([provider("d", "external", [direct("d", 1), direct("d", 2), direct("d", 3)])], {}, { confirm: async () => ({ ok: false, error: "segment HTTP 404" }) });
+    session.start(1);
+    await tick(4000);
+    expect(session.getSnapshot().phase).toBe("empty");
+    expect(getHealth("d").streak ?? 0).toBeLessThan(CIRCUIT_STREAK_THRESHOLD);
+    expect(isCircuitOpen("d")).toBe(false);
+  });
+
+  it("looks once more at a stream whose first piece wasn't there yet", async () => {
+    let up = false;
+    const confirm = vi.fn(async (c: StreamCandidate) => (c.providerId === "late" && !up ? { ok: false, error: "segment HTTP 404" } : { ok: true }));
+    const { session } = make([provider("late", "external", [direct("late")], 99), provider("b", "external", [direct("b")])], {}, { confirm });
+    session.start(3);
+    await tick(1500);
+    // Nobody waits for it, and it isn't held against the server yet.
+    expect(session.getSnapshot().pick?.providerId).toBe("b");
+    expect(getHealth("late").streak ?? 0).toBeGreaterThanOrEqual(0);
+    up = true;
+    await tick(6000);
+    expect(session.find("late")?.probe?.ok).toBe(true);
+    expect(session.getSnapshot().pick?.providerId).toBe("b");
+  });
+
+  it("looks no more than once more", async () => {
+    const confirm = vi.fn(async () => ({ ok: false, error: "variant HTTP 404" }));
+    const { session } = make([provider("d", "external", [direct("d")])], {}, { confirm });
+    session.start(1);
+    await tick(30_000);
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(session.find("d")?.probe?.ok).toBe(false);
+  });
+
+  it("asks resting servers when there is no other, or when the viewer looks again", async () => {
+    trip("d");
+    const alone = make([provider("d", "external", [direct("d")])]).session;
+    alone.start(1);
+    await tick(500);
+    expect(alone.getSnapshot().pick?.providerId).toBe("d");
+
+    trip("x");
+    const find = vi.fn(async () => [direct("x")]);
+    const both = () => [provider("e", "external", [direct("e")]), { ...provider("x", "external", []), find }];
+    make(both()).session.start(1);
+    await tick(500);
+    expect(find).not.toHaveBeenCalled();
+    const again = make(both()).session;
+    again.askResting = true;
+    again.start(1);
+    await tick(500);
+    expect(find).toHaveBeenCalled();
+  });
+
+  it("doesn't hand out a session held since an hour ago, unless it is the one playing", async () => {
+    const held = acquireSession(request("tmdb:movie:80"));
+    held.retain();
+    expect(acquireSession(request("tmdb:movie:80"))).toBe(held);
+    await tick(3600_000);
+    expect(acquireSession(request("tmdb:movie:80"))).not.toBe(held);
+    const playing = acquireSession(request("tmdb:movie:81"));
+    playing.retain();
+    const c = playing.addManual("https://a.example/film.mp4");
+    playing.report(candKey(c), true);
+    await tick(3600_000);
+    expect(acquireSession(request("tmdb:movie:81"))).toBe(playing);
+  });
+
+  it("doesn't hold a link that ran out against its server or the show's choice", async () => {
+    const { session } = make([provider("d", "external", [direct("d")])]);
+    session.start(1);
+    await tick(500);
+    const k = candKey(session.getSnapshot().pick!);
+    session.choose(k);
+    session.report(k, true);
+    session.report(k, false, { error: "expired stream" });
+    expect(lastPick(request())).toMatchObject({ providerId: "d", manual: true });
+    expect(getHealth("d").streak).toBe(0);
+  });
+});
+
 describe("source session: lookup timing", () => {
   it("learns lookup time only from searches that found something", async () => {
     const quickNo = provider("quick-no", "external", []);
@@ -1166,6 +1295,22 @@ describe("source session: the viewer's connection", () => {
     await tick(50);
     expect(session.getSnapshot().offline).toBe(true);
     expect(getHealth("vidlink-direct").fail).toBe(0);
+  });
+
+  it("finds out by itself that the uplink is down, and blames no server for it", async () => {
+    const down = () => Promise.reject(new TypeError("Failed to fetch"));
+    __setConnectivityFetcher(down);
+    for (let i = 0; i < 4; i++) {
+      const { session } = make([provider("vidlink-direct", "external", down), provider("vidfast", "embed", [embed("vidfast")])], {
+        vidfast: { ok: false, error: "timeout" },
+      });
+      session.start(1);
+      await tick(8000);
+      expect(session.getSnapshot().offline).toBe(true);
+    }
+    expect(getHealth("vidlink-direct").fail).toBe(0);
+    expect(getHealth("vidfast").fail).toBe(0);
+    expect(isCircuitOpen("vidlink-direct")).toBe(false);
   });
 
   it("doesn't flag ordinary server failures while online", async () => {

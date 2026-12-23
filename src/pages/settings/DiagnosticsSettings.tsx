@@ -1,6 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { setSafeGraphicsNextLaunch, useSafeGraphicsMode } from "../../lib/startup";
+import { couldNot } from "../../lib/errorText";
 
 interface CacheUsage {
   converted: number;
@@ -66,7 +67,7 @@ export function DiagnosticsSettings() {
           checked={nextSafe}
           onChange={(e) => {
             void setSafeGraphicsNextLaunch(e.target.checked).catch((err) => {
-              if (mounted.current) setNote(`Couldn't change safe graphics mode: ${err instanceof Error ? err.message : String(err)}`);
+              if (mounted.current) setNote(couldNot("change safe graphics mode", err));
             });
           }}
         />

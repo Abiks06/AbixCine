@@ -4,7 +4,7 @@
  *   D-pad / left stick  move focus to the nearest control in that direction (spatial navigation);
  *                       in the player, seek and change volume (its arrow-key shortcuts)
  *   A                   activate          B   close what's open (Escape), else go back
- *   Start               play / pause      LB / RB   previous / next tab or chip (Shift+Tab / Tab)
+ *   Start               play / pause      LB / RB   previous / next control
  *
  * Polling only runs while a controller is connected, so this costs nothing otherwise.
  */
@@ -74,9 +74,24 @@ function moveFocus(dir: Dir) {
   target.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
 }
 
-function key(k: string, opts: KeyboardEventInit = {}) {
-  const target = (document.activeElement as HTMLElement | null) ?? document.body;
-  target.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...opts }));
+/** The control after (or before) the focused one, in page order: a made-up Tab key moves nothing. */
+export function stepFrom<T>(list: readonly T[], current: T | null, by: 1 | -1): T | undefined {
+  if (!list.length) return undefined;
+  const at = current == null ? -1 : list.indexOf(current);
+  if (at < 0) return by > 0 ? list[0] : list[list.length - 1];
+  return list[(at + by + list.length) % list.length];
+}
+
+function stepFocus(by: 1 | -1) {
+  const target = stepFrom(candidates(), document.activeElement as HTMLElement | null, by);
+  target?.focus({ preventScroll: true });
+  target?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
+}
+
+function key(k: string, opts: KeyboardEventInit & { on?: HTMLElement } = {}) {
+  const { on, ...init } = opts;
+  const target = on ?? (document.activeElement as HTMLElement | null) ?? document.body;
+  target.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...init }));
 }
 
 /** In the player with nothing focused (or the video): the D-pad is the player's arrow keys. */
@@ -156,15 +171,15 @@ export function installGamepad(): () => void {
     }
     if (b(9)) {
       down.add("start");
-      press("start", now, false, () => (document.querySelector(".player") ? key(" ") : undefined));
+      press("start", now, false, () => (document.querySelector(".player") ? key("k", { on: document.body }) : undefined));
     }
     if (b(4)) {
       down.add("lb");
-      press("lb", now, true, () => key("Tab", { shiftKey: true }));
+      press("lb", now, true, () => stepFocus(-1));
     }
     if (b(5)) {
       down.add("rb");
-      press("rb", now, true, () => key("Tab"));
+      press("rb", now, true, () => stepFocus(1));
     }
     for (const id of [...pressedBefore]) {
       if (!down.has(id)) {

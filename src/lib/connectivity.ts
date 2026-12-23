@@ -100,15 +100,15 @@ function firstSuccess(probes: Promise<boolean>[]): Promise<boolean> {
 
 /**
  * Probe reachability. Concurrent callers share one probe, and a result younger than a few
- * seconds is reused unless `fresh` is set. Never rejects.
+ * seconds is reused unless `fresh` is set; `okForMs` accepts an older "yes". Never rejects.
  */
-export function checkReachable(opts: { fresh?: boolean } = {}): Promise<boolean> {
+export function checkReachable(opts: { fresh?: boolean; okForMs?: number } = {}): Promise<boolean> {
   if (browserSaysOffline()) {
     note(false);
     return Promise.resolve(false);
   }
   if (inflight) return inflight;
-  if (!opts.fresh && last && Date.now() - last.at < CACHE_MS) return Promise.resolve(last.ok);
+  if (!opts.fresh && last && Date.now() - last.at < (last.ok ? Math.max(CACHE_MS, opts.okForMs ?? 0) : CACHE_MS)) return Promise.resolve(last.ok);
   inflight = firstSuccess(PROBE_URLS.map(probeOne)).then((ok) => {
     note(ok);
     return ok;

@@ -1,6 +1,7 @@
 import pg from "pg";
 
 const url = process.env.DATABASE_URL;
+const onLostConnection = (err) => console.error("[db] connection lost:", err?.message ?? err);
 
 /**
  * Production (Render): a real Postgres via DATABASE_URL.
@@ -18,7 +19,11 @@ if (url) {
   const ssl = needsSsl
     ? { rejectUnauthorized: verify, ...(process.env.PGSSL_CA ? { ca: process.env.PGSSL_CA } : {}) }
     : undefined;
-  pool = new pg.Pool({ connectionString: url, ssl, max: Number(process.env.PG_POOL_MAX ?? 5) });
+  // Without a limit, a request waits for ever once every connection is stuck.
+  pool = new pg.Pool({ connectionString: url, ssl, max: Number(process.env.PG_POOL_MAX ?? 5), connectionTimeoutMillis: 15_000 });
+  // The database restarting or dropping an idle connection is reported here. Unheard, the event
+  // ends the whole server; the pool replaces the connection by itself.
+  pool.on("error", onLostConnection);
 } else {
   const { PGlite } = await import("@electric-sql/pglite");
   const dir = process.env.PGLITE_DIR ?? "./data/pglite";
@@ -44,6 +49,8 @@ export const q = (text, params) => pool.query(text, params);
 export async function tx(fn) {
   if (embedded) return embedded.transaction((t) => fn((text, params) => t.query(text, params)));
   const client = await pool.connect();
+  // The pool stops listening while a connection is lent out.
+  client.on("error", onLostConnection);
   let failed;
   try {
     await client.query("BEGIN");
@@ -55,6 +62,7 @@ export async function tx(fn) {
     await client.query("ROLLBACK").catch(() => {});
     throw err;
   } finally {
+    client.removeListener("error", onLostConnection);
     // A connection that failed midway isn't handed to the next request.
     client.release(failed);
   }

@@ -1299,6 +1299,9 @@ export async function startEnhancer(
 
   // Seeking while paused produces no new video frame callback on some sources: repaint.
   const onSeeked = () => {
+    // A jump forward isn't a stretch of dropped frames: count afresh from here.
+    winStartMedia = video.currentTime;
+    winFrames = winSkips = 0;
     if (running && inflight < MAX_INFLIGHT) process();
   };
 

@@ -3,6 +3,7 @@ import { cached, peekCache } from "./cache";
 import { api, getAuth, isWakingError, whenServerAwake } from "./account";
 import { isFutureIsoDate, isNextAiringInFuture, isUnreleasedMedia, normalizeEpisodes, normalizeTmdbSeasons, tmdbReleaseWindows, todayIso, type RawTmdbSeason } from "./normalizer";
 import { buildTmdbCast, buildTmdbCrew, curatePersonCredits, type TmdbCastRaw, type TmdbCrewRaw, type TmdbPersonCreditRaw } from "./credits";
+import { fetchTimed } from "./fetchTimed";
 import { rankHotTmdb, type HotEntry, type TmdbHotSignal } from "./hot";
 import { userRegion } from "./region";
 import { getSettings } from "./settings";
@@ -131,7 +132,7 @@ async function get<T = unknown>(path: string, params: Record<string, string | nu
     if (key.length > 60) headers.Authorization = `Bearer ${key}`;
     else url.searchParams.set("api_key", key);
     for (const [k, v] of Object.entries(params)) url.searchParams.set(k, String(v));
-    const res = await fetch(url, { headers });
+    const res = await fetchTimed(url, { headers }, "TMDB");
     if (!res.ok) throw new Error(`TMDB ${res.status}`);
     return (await res.json()) as T;
   })().finally(() => inflightGet.delete(sig));

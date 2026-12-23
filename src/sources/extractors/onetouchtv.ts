@@ -142,6 +142,8 @@ export const onetouchtvProvider: SourceProvider = {
     try {
       const isMovie = isMovieRequest(req);
       const season = req.season ?? 1;
+      // Specials aren't listed here; looking anyway played season 1.
+      if (!isMovie && season === 0) return [];
       const episode = req.episode ?? 1;
       const baseTitle = req.media.title?.trim() || "";
       if (!baseTitle) return [];

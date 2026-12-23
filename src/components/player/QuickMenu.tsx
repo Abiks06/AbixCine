@@ -4,7 +4,7 @@ import { ENHANCE_MODES, upscalerAvailable, type EnhanceMode } from "../../lib/en
 import type { Audio } from "../../lib/settings";
 import type { UnifiedSubTrack } from "../SubtitleSheet";
 import { Icon } from "../Icon";
-import { SPEEDS, type Sheet } from "./shared";
+import { SPEEDS, levelLabel, type Sheet } from "./shared";
 
 /**
  * Small menus above the control bar for the things viewers change mid-film: which subtitles and
@@ -108,7 +108,7 @@ export function QuickMenu({
   onEnhance: (m: EnhanceMode) => void;
   speed: number;
   onSpeed: (n: number) => void;
-  levels: { height: number }[];
+  levels: { height: number; width?: number }[];
   level: number;
   onLevel: (i: number) => void;
 }) {
@@ -185,7 +185,7 @@ export function QuickMenu({
           <div className="seg3 wrap">
             <button className={level === -1 ? "on" : ""} aria-pressed={level === -1} onClick={() => onLevel(-1)}>Auto</button>
             {levels.map((l, i) => (
-              <button key={i} className={level === i ? "on" : ""} aria-pressed={level === i} onClick={() => onLevel(i)}>{l.height}p</button>
+              <button key={i} className={level === i ? "on" : ""} aria-pressed={level === i} onClick={() => onLevel(i)}>{levelLabel(l)}</button>
             ))}
           </div>
         </>

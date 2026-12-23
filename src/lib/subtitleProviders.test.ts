@@ -531,6 +531,10 @@ describe("zipEntryEpisodeScore", () => {
     expect(zipEntryEpisodeScore("[Group] Show - 07 [1080p].ass", ep)).toBe(2);
     expect(zipEntryEpisodeScore("Show Ep 08.srt", ep)).toBe(-1);
     expect(zipEntryEpisodeScore("Fight.Club.1999.srt", ep)).toBe(0);
+    expect(zipEntryEpisodeScore("Show 07.srt", ep)).toBe(1);
+    expect(zipEntryEpisodeScore("07.srt", ep)).toBe(1);
+    expect(zipEntryEpisodeScore("Show 08.srt", ep)).toBe(-1);
+    expect(zipEntryEpisodeScore("07 The Title.srt", ep)).toBe(1);
     expect(zipEntryEpisodeScore("Show.S01E07.srt", undefined)).toBe(0);
   });
 });

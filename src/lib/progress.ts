@@ -343,8 +343,40 @@ if (typeof window !== "undefined") {
   });
 }
 
+/**
+ * What "not watched after all" is stored as. Devices and the server join their episode lists, where
+ * a missing episode only means "never heard of it": a deleted record came back at the next sync.
+ */
+const blankEpisode = (season: number | undefined, episode: number | undefined, updatedAt: number): EpisodeProgress => ({
+  ...(season != null ? { season } : {}),
+  ...(episode != null ? { episode } : {}),
+  position: 0,
+  duration: 0,
+  updatedAt,
+});
+/** False for those: they say something to other devices, nothing to the viewer. */
+export const hasProgress = (ep: Pick<EpisodeProgress, "position" | "completed"> | undefined): boolean => !!ep && (ep.completed === true || ep.position > 0);
+
 /** Collect all per-episode progress records across `mediaKey` and any alias keys (cour/season keys). */
 export function getEpisodesMap(
+  mediaKey: string,
+  fallbackKeys?: (string | undefined)[],
+): Record<string, EpisodeProgress> {
+  // Read for every card and episode row on a page, and a long show's list is thousands of entries.
+  if (episodeMaps.of !== store) episodeMaps = { of: store, maps: new Map() };
+  const slot = [mediaKey, ...(fallbackKeys ?? [])].join("|");
+  let map = episodeMaps.maps.get(slot);
+  if (!map) {
+    map = Object.fromEntries(Object.entries(storedEpisodes(mediaKey, fallbackKeys)).filter(([, ep]) => hasProgress(ep)));
+    episodeMaps.maps.set(slot, map);
+  }
+  return map;
+}
+/** What was worked out from the current store; every change makes a new store. Nobody writes to the maps. */
+let episodeMaps: { of: unknown; maps: Map<string, Record<string, EpisodeProgress>> } = { of: null, maps: new Map() };
+
+/** The same with the blank records of unmarked episodes, for writing back. */
+function storedEpisodes(
   mediaKey: string,
   fallbackKeys?: (string | undefined)[],
 ): Record<string, EpisodeProgress> {
@@ -388,7 +420,9 @@ export function getResumePosition(
 ): number | undefined {
   const ep = getEpisodeProgress(mediaKey, season, episode, fallbackKeys);
   if (!ep) return undefined;
-  if (ep.completed || isDone(ep.position, ep.duration)) return undefined;
+  // Not `completed`: that stays set for good, and a rewatch left halfway resumes like any other.
+  // A finished or marked episode is stored at its end, so it still starts over.
+  if (isDone(ep.position, ep.duration)) return undefined;
   return ep.position > RESUME_MIN_SEC ? ep.position : undefined;
 }
 
@@ -447,11 +481,27 @@ export function removeProgress(mediaKey: string) {
   return gone;
 }
 
-/** Put back an entry removed by mistake (the Undo on the toast). */
+/**
+ * Put an entry back as it was (the Undo on a toast). It counts as a new change: with its old times
+ * the server, which already has the removal or the marks, would take it for the older copy.
+ */
 export function restoreProgress(entry: ProgressEntry) {
-  store = { ...store, [entry.media.key]: entry };
+  const key = entry.media.key;
+  const now = Date.now();
+  const cur = store[key];
+  let episodes = entry.episodes;
+  if (cur) {
+    const was = entry.episodes ?? {};
+    const is = cur.episodes ?? {};
+    const back: Record<string, EpisodeProgress> = {};
+    for (const [k, ep] of Object.entries(was)) back[k] = is[k]?.updatedAt === ep.updatedAt ? ep : { ...ep, updatedAt: now };
+    for (const [k, ep] of Object.entries(is)) if (!back[k]) back[k] = blankEpisode(ep.season, ep.episode, now);
+    if (Object.keys(back).length) episodes = back;
+  }
+  const next: ProgressEntry = { ...entry, updatedAt: now, ...(episodes ? { episodes } : {}) };
+  store = { ...store, [key]: next };
   save(true);
-  push(`/progress/${encodeURIComponent(entry.media.key)}`, "PUT", entry);
+  push(`/progress/${encodeURIComponent(key)}`, "PUT", next);
 }
 
 /** Clone a stored entry before mutating so callers can offer instant Undo. */
@@ -464,7 +514,40 @@ function cloneEntry(entry: ProgressEntry | undefined): ProgressEntry | undefined
   };
 }
 
-/** Manually mark one episode watched or unwatched. Returns previous ProgressEntry snapshot for Undo. */
+type EpisodeRef = { season?: number; episode?: number };
+// A show without seasons and its season 1 are the same place (see getEpisodeProgress).
+const refOrder = (a: EpisodeRef, b: EpisodeRef) => (a.season ?? 1) - (b.season ?? 1) || (a.episode ?? 1) - (b.episode ?? 1);
+
+/** Marking other episodes leaves the place in the show alone: ticking E3 must not lose "10 minutes into E5". */
+function keepsPlace(prev: ProgressEntry | undefined, marked: EpisodeRef[], watched: boolean): boolean {
+  if (!prev) return false;
+  // Unmarking the episode that is up next anyway changes nothing about what's next.
+  if (marked.some((m) => refOrder(m, prev) === 0)) return !watched && !!prev.upNext;
+  // Caught up, or finished: only until something later is marked, or something is unwatched again.
+  if (prev.caughtUp || prev.finished) return watched && marked.every((m) => refOrder(m, prev) < 0);
+  return prev.position > 0 || !!prev.upNext;
+}
+
+/** The entry once `episodes` changed and the place didn't. */
+const samePlace = (prev: ProgressEntry, media: Media, episodes: Record<string, EpisodeProgress>, updatedAt: number): ProgressEntry => ({
+  ...prev,
+  media: slim(media),
+  updatedAt,
+  episodes,
+  schemaVersion: 2,
+});
+
+/** Clear one episode's record, under both names a first season goes by. */
+function unmark(map: Record<string, EpisodeProgress>, season: number | undefined, episode: number | undefined, now: number) {
+  const twin = episode == null ? undefined : season == null ? `s1:e${episode}` : season === 1 ? `s0:e${episode}` : undefined;
+  if (twin && map[twin]) map[twin] = blankEpisode(map[twin].season, episode, now);
+  map[epKey(season, episode)] = blankEpisode(season, episode, now);
+}
+
+/**
+ * Manually mark one episode watched or unwatched. Returns previous ProgressEntry snapshot for Undo.
+ * `next` is the episode after it, if one is out: marking the one you're on moves you there.
+ */
 export function markEpisodeWatched(
   media: Media & { canonicalKey?: string },
   season: number | undefined,
@@ -472,11 +555,12 @@ export function markEpisodeWatched(
   watched: boolean,
   durationSec = 1440,
   aliasKeys?: (string | undefined)[],
+  next?: { season?: number; episode: number },
 ): ProgressEntry | undefined {
   const canonicalKey = media.canonicalKey ?? media.key;
   const prev = cloneEntry(store[canonicalKey]);
   const now = Date.now();
-  const baseEpisodes = { ...getEpisodesMap(canonicalKey, [media.key, ...(aliasKeys ?? [])]) };
+  const baseEpisodes = { ...storedEpisodes(canonicalKey, [media.key, ...(aliasKeys ?? [])]) };
   const k = epKey(season, episode);
 
   if (watched) {
@@ -489,14 +573,10 @@ export function markEpisodeWatched(
       completed: true,
     };
   } else {
-    delete baseEpisodes[k];
-    if (episode != null) {
-      if (season == null) delete baseEpisodes[`s1:e${episode}`];
-      if (season === 1) delete baseEpisodes[`s0:e${episode}`];
-    }
+    unmark(baseEpisodes, season, episode, now);
   }
 
-  const remaining = Object.values(baseEpisodes).sort((a, b) => b.updatedAt - a.updatedAt);
+  const remaining = Object.values(baseEpisodes).filter(hasProgress).sort((a, b) => b.updatedAt - a.updatedAt);
   const nextStore = { ...store };
   for (const ak of [media.key, ...(aliasKeys ?? [])]) {
     if (ak && ak !== canonicalKey) delete nextStore[ak];
@@ -511,18 +591,22 @@ export function markEpisodeWatched(
   }
 
   const latestEp = watched ? baseEpisodes[k] : remaining[0];
-  const entry: ProgressEntry = {
-    media: slim(media),
-    season: latestEp?.season ?? season,
-    episode: latestEp?.episode ?? episode,
-    audio: latestEp?.audio ?? prev?.audio,
-    position: latestEp?.completed ? 0 : (latestEp?.position ?? 0),
-    duration: latestEp?.duration ?? durationSec,
-    updatedAt: now,
-    ...(watched && prev?.season === season && prev?.episode === episode ? {} : prev?.upNext ? { upNext: true } : {}),
-    episodes: baseEpisodes,
-    schemaVersion: 2,
-  };
+  const onIt = !!prev && refOrder({ season, episode }, prev) === 0 && (prev.position > 0 || !!prev.upNext);
+  const entry: ProgressEntry = keepsPlace(prev, [{ season, episode }], watched)
+    ? samePlace(prev!, media, baseEpisodes, now)
+    : watched && next && onIt
+      ? { ...samePlace(prev!, media, baseEpisodes, now), season: next.season, episode: next.episode, position: 0, upNext: true }
+      : {
+          media: slim(media),
+          season: latestEp?.season ?? season,
+          episode: latestEp?.episode ?? episode,
+          audio: latestEp?.audio ?? prev?.audio,
+          position: latestEp?.completed ? 0 : (latestEp?.position ?? 0),
+          duration: latestEp?.duration ?? durationSec,
+          updatedAt: now,
+          episodes: baseEpisodes,
+          schemaVersion: 2,
+        };
   nextStore[canonicalKey] = entry;
   store = nextStore;
   save(true);
@@ -541,7 +625,7 @@ export function markSeasonWatched(
   const canonicalKey = media.canonicalKey ?? media.key;
   const prev = cloneEntry(store[canonicalKey]);
   const now = Date.now();
-  const baseEpisodes = { ...getEpisodesMap(canonicalKey, [media.key, ...(aliasKeys ?? [])]) };
+  const baseEpisodes = { ...storedEpisodes(canonicalKey, [media.key, ...(aliasKeys ?? [])]) };
 
   for (const ep of episodes) {
     const k = epKey(season, ep.number);
@@ -556,15 +640,13 @@ export function markSeasonWatched(
         completed: true,
       };
     } else {
-      delete baseEpisodes[k];
-      if (season == null) delete baseEpisodes[`s1:e${ep.number}`];
-      if (season === 1) delete baseEpisodes[`s0:e${ep.number}`];
+      unmark(baseEpisodes, season, ep.number, now);
     }
   }
 
   // Marking a season stamps every episode with the same time: the cursor then goes to the last
   // of them (highest season, then episode), not whichever the map happens to list first.
-  const remaining = Object.values(baseEpisodes).sort(
+  const remaining = Object.values(baseEpisodes).filter(hasProgress).sort(
     (a, b) => b.updatedAt - a.updatedAt || (b.season ?? 0) - (a.season ?? 0) || (b.episode ?? 0) - (a.episode ?? 0),
   );
   const nextStore = { ...store };
@@ -581,17 +663,19 @@ export function markSeasonWatched(
   }
 
   const latestEp = remaining[0];
-  const entry: ProgressEntry = {
-    media: slim(media),
-    season: latestEp?.season ?? season,
-    episode: latestEp?.episode,
-    audio: prev?.audio ?? latestEp?.audio,
-    position: latestEp?.completed ? 0 : (latestEp?.position ?? 0),
-    duration: latestEp?.duration ?? 1440,
-    updatedAt: now,
-    episodes: baseEpisodes,
-    schemaVersion: 2,
-  };
+  const entry: ProgressEntry = keepsPlace(prev, episodes.map((e) => ({ season, episode: e.number })), watched)
+    ? samePlace(prev!, media, baseEpisodes, now)
+    : {
+        media: slim(media),
+        season: latestEp?.season ?? season,
+        episode: latestEp?.episode,
+        audio: prev?.audio ?? latestEp?.audio,
+        position: latestEp?.completed ? 0 : (latestEp?.position ?? 0),
+        duration: latestEp?.duration ?? 1440,
+        updatedAt: now,
+        episodes: baseEpisodes,
+        schemaVersion: 2,
+      };
   nextStore[canonicalKey] = entry;
   store = nextStore;
   save(true);

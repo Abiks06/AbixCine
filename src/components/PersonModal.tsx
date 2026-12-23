@@ -6,7 +6,7 @@ import { directedCredits } from "../lib/credits";
 import { fmtDate } from "../lib/format";
 import { tmdbPerson, type PersonDetail } from "../lib/tmdb";
 import { useAsync } from "../lib/useAsync";
-import { useModalFocusTrap } from "../lib/useModalFocusTrap";
+import { isTopModal, useModalFocusTrap } from "../lib/useModalFocusTrap";
 import { useSlidingIndicator } from "../lib/useSlidingIndicator";
 import type { PersonTarget } from "../lib/person";
 import { useProgressStore } from "../lib/progress";
@@ -53,7 +53,7 @@ function PersonModalBody({ person, onClose }: { person: PersonTarget; onClose: (
   useEffect(() => {
     closeRef.current?.focus({ preventScroll: true });
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && isTopModal(modalRef.current)) {
         e.preventDefault();
         e.stopPropagation();
         onClose();

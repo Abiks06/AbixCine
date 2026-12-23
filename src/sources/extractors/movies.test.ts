@@ -166,7 +166,13 @@ describe("extractors/common crypto & helpers", () => {
     expect(inferStreamKind("https://cdn.example/manifest.mpd")).toBe("dash");
     expect(normalizeQuality(3)).toBe(1080);
     expect(normalizeQuality("4K UHD")).toBe(2160);
+    expect(normalizeQuality("Film.4K.Remaster.1080p.mkv")).toBe(1080);
+    expect(normalizeQuality("Film_2160p_HDR")).toBe(2160);
+    expect(normalizeQuality("1920x1080")).toBe(1080);
+    expect(normalizeQuality("3840 x 2160")).toBe(2160);
+    expect(normalizeQuality("1080")).toBe(1080);
     expect(normalizeQuality("720p")).toBe(720);
+    expect(normalizeQuality("4K source 1080p60")).toBe(1080);
     expect(normalizeQuality("auto")).toBeUndefined();
   });
 });
@@ -611,6 +617,9 @@ describe("castleProvider", () => {
     });
     const out = await castleProvider.find(tvReq, makeSettings(), new AbortController().signal);
     expect(out).toHaveLength(1);
+    // A season Castle doesn't have, and one whose list doesn't load, must not play another season's episode.
+    expect(await castleProvider.find({ ...tvReq, season: 0 }, makeSettings(), new AbortController().signal)).toEqual([]);
+    expect(await castleProvider.find({ ...tvReq, season: 2 }, makeSettings(), new AbortController().signal)).toEqual([]);
     expect(postedLanguageId).toBe("1003");
     expect(postedResolutions).toEqual(["2"]);
     expect(out[0].quality).toBe(720);

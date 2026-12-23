@@ -58,6 +58,25 @@ describe("downloads interrupted by closing the app", () => {
     expect(resumes()).toHaveLength(1);
   });
 
+  it("go on after the folder was moved, and also when the move failed", async () => {
+    const d = await start();
+    await vi.advanceTimersByTimeAsync(5_000);
+    invoke.mockClear();
+    const usual = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (cmd: string) =>
+      cmd === "download_migrate_root" ? { snapshot: { ...snapshot, root: "D:/New" }, movedFiles: 1, migrated: true } : usual(cmd));
+    await d.migrateDownloadsFolder("D:/New", true);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(resumes()).toHaveLength(1);
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "download_migrate_root") throw "The folder couldn't be moved";
+      return usual(cmd);
+    });
+    await expect(d.migrateDownloadsFolder("E:/New", true)).rejects.toBeTruthy();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(resumes()).toHaveLength(2);
+  });
+
   it("don't resume when the list couldn't be read, and say so", async () => {
     invoke.mockImplementation(async (cmd: string) => {
       if (cmd === "download_init_root") throw "The download list can't be read right now (index.json: in use). Nothing was changed.";

@@ -24,6 +24,8 @@ export interface SkipSegmentsQuery {
   imdbId?: string;
   tvdbId?: number;
   malId?: number;
+  /** The episode as that MAL entry counts it, when it differs: a later part of a season starts at 1. */
+  malEpisode?: number;
   season?: number;
   episode?: number;
   /** Optional media duration in seconds (used for release-version matching & AniSkip episodeLength). */
@@ -129,6 +131,7 @@ function buildCacheKey(q: SkipSegmentsQuery): string | null {
     tmdb ?? "",
     imdb ?? "",
     mal ?? "",
+    toPositiveInt(q.malEpisode) ?? "",
     season ?? "",
     episode ?? "",
     len,
@@ -380,7 +383,7 @@ async function queryAniSkip(
   signal?: AbortSignal,
 ): Promise<{ segments: SkipSegments; cacheable: boolean }> {
   const malId = toPositiveInt(q.malId);
-  const ep = toPositiveInt(q.episode);
+  const ep = toPositiveInt(q.malEpisode) ?? toPositiveInt(q.episode);
   if (!malId || !ep) {
     return { segments: {}, cacheable: false };
   }
@@ -438,7 +441,7 @@ export async function fetchSkipSegments(
     if (cached) return cached;
   }
 
-  const hasMal = toPositiveInt(query.malId) != null && toPositiveInt(query.episode) != null;
+  const hasMal = toPositiveInt(query.malId) != null && (toPositiveInt(query.malEpisode) ?? toPositiveInt(query.episode)) != null;
   const hasIntroDbIds =
     toPositiveInt(query.tvdbId) != null ||
     toPositiveInt(query.tmdbId) != null ||

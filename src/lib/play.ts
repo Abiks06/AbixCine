@@ -1,3 +1,4 @@
+import { airingSnapshot, getTrackingState } from "./airing";
 import { encodeKey } from "./catalog";
 import { getEntry } from "./progress";
 import { audioFor, type Audio } from "./settings";
@@ -25,6 +26,9 @@ export function playTarget(
   const isTv = m.key.startsWith("tmdb:tv:") || m.kind === "tv";
   const isAni = isAnime(m) && !isFilm(m);
   if (p) {
+    // Caught up when last watched, and an episode came out since: that one, not the last one again.
+    const next = p.caughtUp ? getTrackingState({ ...p.media, ...m }, p, airingSnapshot(canonical) ?? airingSnapshot(m.key)).nextPlay : undefined;
+    if (next) return { s: next.season ?? p.season ?? (isTv ? 1 : undefined), e: next.episode, a };
     return {
       s: p.season ?? (isTv ? 1 : undefined),
       e: p.episode ?? (isTv || isAni ? 1 : undefined),

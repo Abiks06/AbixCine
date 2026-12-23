@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { afterRefusedStart, isStuck, bufferedTotal, createPictureWatch, createStartGuard, playbackLogLine, START_CAP_MS, type PictureSample } from "./playbackWatch";
+import { afterRefusedStart, isStuck, bufferedTotal, createFreezeWatch, createPictureWatch, createStartGuard, playbackLogLine, START_CAP_MS, type ClockSample, type PictureSample } from "./playbackWatch";
 
 describe("start guard", () => {
   const guard = (at = 0, ms = 20_000) => {
@@ -44,6 +44,67 @@ describe("start guard", () => {
   it("adds up every buffered range", () => {
     const r = [[0, 4], [10, 12.5]];
     expect(bufferedTotal({ length: 2, start: (i) => r[i][0], end: (i) => r[i][1] })).toBe(6.5);
+  });
+});
+
+describe("freeze watch", () => {
+  /** Runs `secs` of half-second samples; returns every verdict that wasn't "ok", with when it came. */
+  const runner = () => {
+    const w = createFreezeWatch();
+    let at = 0;
+    let time = 100;
+    return (secs: number, speed: number, o: Partial<ClockSample> = {}) => {
+      const out: string[] = [];
+      const from = at;
+      for (const end = at + secs * 1000; at < end; ) {
+        at += 500;
+        time += speed / 2;
+        const r = w.sample({ at, currentTime: time, readyState: 4, paused: false, seeking: false, ended: false, rate: 1, hidden: false, ...o });
+        if (r !== "ok") out.push(`${r}@${(at - from) / 1000}`);
+      }
+      return out;
+    };
+  };
+
+  it("nudges, then rebuilds, then moves on when the clock stands still over loaded video", () => {
+    const run = runner();
+    expect(run(20, 1)).toEqual([]);
+    expect(run(6, 0)).toEqual(["nudge@2.5", "rebuild@6"]);
+    // Frozen again straight after the rebuild.
+    run(2, 1);
+    expect(run(7, 0).map((x) => x.split("@")[0])).toEqual(["nudge", "switch"]);
+  });
+
+  it("starts over once it has really played again", () => {
+    const run = runner();
+    run(1, 1);
+    expect(run(7, 0)).toHaveLength(2);
+    run(15, 1);
+    expect(run(7, 0).map((x) => x.split("@")[0])).toEqual(["nudge", "rebuild"]);
+  });
+
+  it("keeps counting through its own nudge, which is a seek", () => {
+    const run = runner();
+    run(1, 1);
+    expect(run(3, 0)).toEqual(["nudge@2.5"]);
+    run(0.5, 0, { seeking: true });
+    expect(run(6, 0).map((x) => x.split("@")[0])).toEqual(["rebuild"]);
+  });
+
+  it("leaves a video alone that has a reason to stand still", () => {
+    for (const o of [{ paused: true }, { seeking: true }, { ended: true }, { rate: 0 }, { hidden: true }, { readyState: 2 }]) {
+      const run = runner();
+      run(2, 1);
+      expect(run(30, 0, o)).toEqual([]);
+    }
+  });
+
+  it("doesn't mistake slow motion or waking from sleep for a freeze", () => {
+    expect(runner()(30, 0.25)).toEqual([]);
+    const w = createFreezeWatch();
+    const s = { currentTime: 5, readyState: 4, paused: false, seeking: false, ended: false, rate: 1, hidden: false };
+    w.sample({ ...s, at: 0 });
+    expect(w.sample({ ...s, at: 3_600_000 })).toBe("ok");
   });
 });
 

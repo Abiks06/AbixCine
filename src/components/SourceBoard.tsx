@@ -77,6 +77,7 @@ function laneNote(lane: Lane, offline = isKnownOffline()) {
   if (offline) return "You're offline";
   if (lane.status === "timeout") return "Didn't answer in time";
   const e = lane.error ?? "";
+  if (/^Your Debrid /.test(e)) return e;
   if (/circuit open|cooling down/i.test(e)) return "Resting after recent errors";
   if (/enc-dec\.app unavailable/i.test(e)) return "Its decoding service is down";
   if (/\b(?:401|403)\b/.test(e)) return "Refused the request";
@@ -286,7 +287,7 @@ export function SourceBoard({ snap, playingKey, busyKey, busyNote = "Checking…
 
     const dlLabel = dlBusy
       ? dlJob.status === "remuxing"
-        ? "Remuxing…"
+        ? "Saving…"
         : `Pause download (${Math.round(dlJob.percent)}%)`
       : dlPaused
         ? `Resume download (${Math.round(dlJob.percent)}%)`

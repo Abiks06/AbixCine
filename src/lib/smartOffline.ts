@@ -15,7 +15,7 @@ import {
   type DownloadStarted,
 } from "./downloads";
 import { resolveNextEpisode } from "./normalizer";
-import { getRawEntry, isDone, subscribeProgress, type EpisodeProgress, type ProgressEntry } from "./progress";
+import { getRawEntry, hasProgress, isDone, subscribeProgress, type EpisodeProgress, type ProgressEntry } from "./progress";
 import {
   audioFor,
   getDownloadQuality,
@@ -26,6 +26,7 @@ import {
   type Audio,
 } from "./settings";
 import { isFilm, type Episode, type MediaDetail } from "./types";
+import { plainReason } from "./errorText";
 
 /*
  * Smart Offline: "keep the next N unwatched episodes of this show downloaded".
@@ -265,7 +266,7 @@ function mainlineCursor(entry: PlaceEntry): PlaceEntry | undefined {
   let best: EpisodeProgress | undefined;
   for (const [k, p] of Object.entries(entry.episodes ?? {})) {
     const m = /^s(\d+):e(\d+)$/.exec(k);
-    if (!m || Number(m[1]) <= 0) continue;
+    if (!m || Number(m[1]) <= 0 || !hasProgress(p)) continue;
     if (!best || p.updatedAt > best.updatedAt) best = { ...p, season: Number(m[1]), episode: Number(m[2]) };
   }
   if (!best) return undefined;
@@ -639,7 +640,7 @@ export async function runSmartOffline(canonicalKey: string): Promise<void> {
       statusFor(canonicalKey, { state: "ok", queued, kept: window.length, at: Date.now() });
     }
   } catch (e) {
-    statusFor(canonicalKey, { state: "error", message: e instanceof Error ? e.message : String(e), at: Date.now() });
+    statusFor(canonicalKey, { state: "error", message: plainReason(e) || "something went wrong", at: Date.now() });
   }
 }
 

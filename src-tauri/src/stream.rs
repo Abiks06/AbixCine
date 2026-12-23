@@ -32,6 +32,8 @@ const MAX_BUFFERED_BODY: usize = (RANGE_CHUNK * 4) as usize;
 type PlaylistCache = HashMap<String, (std::time::Instant, String, Vec<u8>)>;
 static PLAYLISTS: std::sync::Mutex<Option<PlaylistCache>> = std::sync::Mutex::new(None);
 const PLAYLIST_TTL: Duration = Duration::from_secs(60);
+/// A live playlist is out of date as soon as its next segment exists.
+const LIVE_PLAYLIST_TTL: Duration = Duration::from_secs(2);
 const EXP_BUFFER_MS: u64 = 5_000;
 
 fn parse_epoch_ms(raw: &str) -> Option<u64> {
@@ -182,7 +184,8 @@ fn cached_playlist_at(url: &str, h: &Hdrs, now_ms: u64) -> Option<(String, Vec<u
         let (at, final_url, body) = g.as_ref()?.get(&key)?;
         (*at, final_url.clone(), body.clone())
     };
-    let expired = at.elapsed() >= PLAYLIST_TTL
+    let ttl = if is_live_playlist(&body) { LIVE_PLAYLIST_TTL } else { PLAYLIST_TTL };
+    let expired = at.elapsed() >= ttl
         || is_url_token_expired_at(&final_url, now_ms)
         || playlist_body_has_expired_token(&body, &final_url, now_ms);
     if expired {
@@ -190,6 +193,12 @@ fn cached_playlist_at(url: &str, h: &Hdrs, now_ms: u64) -> Option<(String, Vec<u
         return None;
     }
     Some((final_url, body))
+}
+
+/// Segments with no end marker: more are coming, and the player asks again to learn of them.
+fn is_live_playlist(body: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(body);
+    text.contains("#EXTINF") && !text.contains("#EXT-X-ENDLIST") && !text.contains("#EXT-X-PLAYLIST-TYPE:VOD")
 }
 
 const MAX_PLAYLIST_CACHE: usize = 64;
@@ -339,6 +348,10 @@ pub fn client() -> &'static reqwest::Client {
             .pool_max_idle_per_host(16)
             .pool_idle_timeout(Duration::from_secs(30))
             .tcp_keepalive(Duration::from_secs(30))
+            // An HTTP/2 connection that died silently (sleep, a network change) is noticed and
+            // replaced, rather than handed to every request until each one times out.
+            .http2_keep_alive_interval(Duration::from_secs(15))
+            .http2_keep_alive_timeout(Duration::from_secs(8))
             .connect_timeout(Duration::from_secs(10))
             // A stalled socket gives up quickly; open-ended progressive media streams must not
             // have a total request lifetime cap (per-request timeouts are applied on short fetches).
@@ -1288,6 +1301,12 @@ pub(crate) async fn handle_with(req: Request<Vec<u8>>, base: &str, streaming: bo
     // The response is the file from its first byte. A slice out of the middle of a .ts file also
     // starts between packets, and trimming that would corrupt it.
     let whole_body = status == StatusCode::OK && raw_range.is_none();
+    // The player asked for everything from the start, and a host without range support sends just
+    // that: pass it on as it comes. Cut into windows, the film would end where skipping gets too long.
+    let whole_from_start = streaming
+        && status == StatusCode::OK
+        && raw_range.and_then(parse_byte_range) == Some((0, None));
+    let upstream_accept_ranges = if whole_from_start { Some("none".to_string()) } else { upstream_accept_ranges };
     let is_manifest_hint = looks_playlist
         || looks_dash
         || ctype_lower.contains("mpegurl")
@@ -1302,6 +1321,7 @@ pub(crate) async fn handle_with(req: Request<Vec<u8>>, base: &str, streaming: bo
         &ctype,
         upstream_cl,
     ) && !(streaming && requested_range.is_none())
+        && !whole_from_start
     {
         let (start, max_len) = requested_range.unwrap_or((0, RANGE_CHUNK));
         if let Some(total) = upstream_cl {
@@ -2445,6 +2465,13 @@ mod tests {
         );
         assert!(unwrapped.headers().get(header::CONTENT_LENGTH).is_none());
         assert_eq!(unwrapped.headers().get(header::ACCEPT_RANGES).unwrap(), "bytes");
+    }
+
+    #[test]
+    fn only_unfinished_playlists_count_as_live() {
+        assert!(is_live_playlist(b"#EXTM3U\n#EXTINF:6,\nseg1.ts\n"));
+        assert!(!is_live_playlist(b"#EXTM3U\n#EXTINF:6,\nseg1.ts\n#EXT-X-ENDLIST\n"));
+        assert!(!is_live_playlist(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n1080.m3u8\n"));
     }
 
     #[test]

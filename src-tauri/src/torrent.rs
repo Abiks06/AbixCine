@@ -245,6 +245,12 @@ pub async fn torrent_stop(_id: usize) -> Result<(), String> {
     Err(DISABLED_MSG.to_string())
 }
 
+/// Deletes what an earlier run's torrents left on the disk.
+pub fn clear_leftovers(_app: &tauri::AppHandle) {
+    #[cfg(feature = "torrent")]
+    enabled::clear_leftovers(_app);
+}
+
 #[cfg(feature = "torrent")]
 mod enabled {
     use super::*;
@@ -338,6 +344,24 @@ mod enabled {
         matches!(socket.peek(&mut probe).await, Ok(0) | Err(_))
     }
 
+    /// Nothing is resumed between runs (no persistence, no fastresume), so whatever the last run left
+    /// behind is dead weight, and can be a whole film: gone at start-up, not when the next torrent opens.
+    pub fn clear_leftovers(app: &tauri::AppHandle) {
+        let Ok(base) = app.path().app_local_data_dir() else { return };
+        clear_leftovers_in(&base);
+    }
+
+    pub(super) fn clear_leftovers_in(base: &std::path::Path) {
+        let old = base.join("torrents-old");
+        // Moved aside first: a torrent opened while this is still deleting gets a folder of its own.
+        let _ = std::fs::rename(base.join("torrents"), &old);
+        if old.exists() {
+            std::thread::spawn(move || {
+                let _ = std::fs::remove_dir_all(&old);
+            });
+        }
+    }
+
     async fn get_or_init_runtime(app: &tauri::AppHandle) -> Result<Arc<TorrentRuntime>, String> {
         TORRENT_RUNTIME
             .get_or_try_init(|| async {
@@ -347,8 +371,6 @@ mod enabled {
                     .app_local_data_dir()
                     .map_err(|e| format!("Failed to resolve app_local_data_dir: {e}"))?
                     .join("torrents");
-                // Nothing is resumed between runs (no persistence, no fastresume), so whatever the
-                // last run left behind is dead weight: clear it before starting.
                 if data_dir.exists() {
                     let _ = std::fs::remove_dir_all(&data_dir);
                 }
@@ -380,19 +402,39 @@ mod enabled {
                     .map_err(|e| format!("Failed to read local stream server port: {e}"))?
                     .port();
 
+                let token = crate::gateway::random_token();
                 let rt = Arc::new(TorrentRuntime {
                     session: session.clone(),
-                    base_url: format!("http://127.0.0.1:{port}"),
+                    base_url: format!("http://127.0.0.1:{port}/{token}"),
                 });
 
-                tauri::async_runtime::spawn(run_stream_server(listener, session));
+                let door = Arc::new(Door { host: format!("127.0.0.1:{port}"), token });
+                tauri::async_runtime::spawn(run_stream_server(listener, session, door));
                 Ok(rt)
             })
             .await
             .map(Arc::clone)
     }
 
-    async fn run_stream_server(listener: TcpListener, session: Arc<Session>) {
+    /// Who may read from the stream server. Other programs and web pages on this PC can reach the
+    /// port, so an address needs this run's token, and the request has to name the server itself
+    /// (a web page whose own name was pointed at this PC doesn't).
+    pub(super) struct Door {
+        pub(super) host: String,
+        pub(super) token: String,
+    }
+
+    impl Door {
+        /// What follows the token, or None when the request isn't from the app.
+        pub(super) fn enter<'a>(&self, target: &'a str, host: Option<&str>) -> Option<&'a str> {
+            if host != Some(self.host.as_str()) {
+                return None;
+            }
+            target.strip_prefix('/')?.strip_prefix(self.token.as_str()).filter(|rest| rest.starts_with('/'))
+        }
+    }
+
+    async fn run_stream_server(listener: TcpListener, session: Arc<Session>, door: Arc<Door>) {
         let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
         loop {
             let (socket, _) = match listener.accept().await {
@@ -405,8 +447,9 @@ mod enabled {
             };
             let Ok(slot) = slots.clone().acquire_owned().await else { return };
             let session = session.clone();
+            let door = door.clone();
             tauri::async_runtime::spawn(async move {
-                let _ = handle_http_connection(socket, session).await;
+                let _ = handle_http_connection(socket, session, door).await;
                 drop(slot);
             });
         }
@@ -454,6 +497,7 @@ mod enabled {
     async fn handle_http_connection(
         mut socket: TcpStream,
         session: Arc<Session>,
+        door: Arc<Door>,
     ) -> std::io::Result<()> {
         const MAX_HEADER_BYTES: usize = 16 * 1024;
         let mut buf = Vec::with_capacity(2048);
@@ -491,6 +535,7 @@ mod enabled {
             let version = req_parts.next().unwrap_or("HTTP/1.1");
 
             let mut range_hdr: Option<String> = None;
+            let mut host_hdr: Option<String> = None;
             let mut close_conn = version.eq_ignore_ascii_case("HTTP/1.0");
             for line in lines {
                 if line.is_empty() {
@@ -500,6 +545,8 @@ mod enabled {
                     let name_trim = name.trim();
                     if name_trim.eq_ignore_ascii_case("range") {
                         range_hdr = Some(val.trim().to_string());
+                    } else if name_trim.eq_ignore_ascii_case("host") {
+                        host_hdr = Some(val.trim().to_string());
                     } else if name_trim.eq_ignore_ascii_case("connection")
                         && val.trim().eq_ignore_ascii_case("close")
                     {
@@ -526,7 +573,7 @@ mod enabled {
                 continue;
             }
 
-            let Some((torrent_id, file_idx)) = parse_stream_path(target) else {
+            let Some((torrent_id, file_idx)) = door.enter(target, host_hdr.as_deref()).and_then(parse_stream_path) else {
                 write_simple_response(&mut socket, "404 Not Found", "", b"not found").await?;
                 if close_conn {
                     return Ok(());
@@ -734,24 +781,33 @@ mod enabled {
         .map_err(|_| "No peers sent this torrent's metadata in time (dead or unseeded magnet)".to_string())?
         .map_err(|e| format!("Failed to add torrent: {e:#}"))?;
 
-        let (id, handle) = match add_resp {
-            AddTorrentResponse::Added(id, handle)
-            | AddTorrentResponse::AlreadyManaged(id, handle) => (id, handle),
+        let (id, handle, is_new) = match add_resp {
+            AddTorrentResponse::Added(id, handle) => (id, handle, true),
+            AddTorrentResponse::AlreadyManaged(id, handle) => (id, handle, false),
             AddTorrentResponse::ListOnly(_) => {
                 return Err("Unexpected list_only response when adding torrent".into());
             }
         };
 
-        let files_meta: Vec<(String, u64)> = handle
+        let picked = handle
             .with_metadata(|m| {
                 m.file_infos
                     .iter()
                     .map(|f| (f.relative_filename.to_string_lossy().into_owned(), f.len))
-                    .collect()
+                    .collect::<Vec<(String, u64)>>()
             })
-            .map_err(|e| format!("Torrent metadata unavailable: {e:#}"))?;
-
-        let chosen_idx = pick_video_file_index(&files_meta, file_idx)?;
+            .map_err(|e| format!("Torrent metadata unavailable: {e:#}"))
+            .and_then(|files| pick_video_file_index(&files, file_idx).map(|i| (files, i)));
+        let (files_meta, chosen_idx) = match picked {
+            Ok(x) => x,
+            Err(e) => {
+                // Nothing in it to play: left alone it would go on downloading and seeding.
+                if is_new {
+                    let _ = rt.session.delete(TorrentIdOrHash::Id(id), true).await;
+                }
+                return Err(e);
+            }
+        };
 
         // Wait briefly for initial disk check so we can focus downloads on the selected file.
         if handle.wait_until_initialized().await.is_ok() {
@@ -970,5 +1026,35 @@ mod tests {
             assert!(err_status.contains("not enabled"));
             assert!(err_stop.contains("not enabled"));
         }
+    }
+
+    #[cfg(feature = "torrent")]
+    #[test]
+    fn stream_server_lets_only_the_app_in() {
+        let door = enabled::Door { host: "127.0.0.1:5000".into(), token: "abc123".into() };
+        let host = Some("127.0.0.1:5000");
+        assert_eq!(door.enter("/abc123/torrents/1/stream/0", host), Some("/torrents/1/stream/0"));
+        assert_eq!(door.enter("/torrents/1/stream/0", host), None);
+        assert_eq!(door.enter("/abc123x/torrents/1/stream/0", host), None);
+        assert_eq!(door.enter("/abc123/torrents/1/stream/0", Some("evil.example:5000")), None);
+        assert_eq!(door.enter("/abc123/torrents/1/stream/0", None), None);
+    }
+
+    #[cfg(feature = "torrent")]
+    #[test]
+    fn last_runs_torrent_files_are_cleared() {
+        let base = std::env::temp_dir().join(format!("abx-torrent-left-{}", std::process::id()));
+        std::fs::create_dir_all(base.join("torrents")).unwrap();
+        std::fs::write(base.join("torrents/film.mkv"), b"x").unwrap();
+        enabled::clear_leftovers_in(&base);
+        assert!(!base.join("torrents").exists());
+        for _ in 0..100 {
+            if !base.join("torrents-old").exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!base.join("torrents-old").exists());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

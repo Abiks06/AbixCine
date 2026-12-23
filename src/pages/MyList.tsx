@@ -66,13 +66,30 @@ export function MyListPanel({ tab: mainTab }: { tab: ListTab }) {
   const progressStore = useProgressStore();
   const collections = useCollections();
   const { user } = useAuth();
-  const [kind, setKind] = useState<Kind>("all");
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
-  const [sort, setSort] = useState<Sort>("recent");
-  const [activeCollectionId, setActiveCollectionId] = useState<string>("all");
+  // Kept in the address, so Back from a title returns to the list as it was.
+  const [params, setParams] = useSearchParams();
+  const pick = <T extends string>(name: string, among: readonly { id: T }[], none: T): [T, (v: T) => void] => [
+    among.find((x) => x.id === params.get(name))?.id ?? none,
+    (v) => setParam(name, v, none),
+  ];
+  const setParam = (name: string, v: string, none: string) =>
+    setParams(
+      (cur) => {
+        const next = new URLSearchParams(cur);
+        if (v === none) next.delete(name);
+        else next.set(name, v);
+        return next;
+      },
+      { replace: true },
+    );
+  const [kind, setKind] = pick("kind", KINDS, "all");
+  const [statusFilter, setStatusFilter] = pick("status", STATUSES, "all");
+  const [sort, setSort] = pick<Sort>("sort", SORTS, "recent");
+  const activeCollectionId = params.get("collection") ?? "all";
+  const setActiveCollectionId = (id: string) => setParam("collection", id, "all");
   const [addingCol, setAddingCol] = useState(false);
   const [newColName, setNewColName] = useState("");
-  const [historyFilter, setHistoryFilter] = useState<HistoryFilter>("all");
+  const [historyFilter, setHistoryFilter] = pick("show", HISTORY_FILTERS, "all");
 
   const stats = useMemo(
     () => computeActivityStats(Object.values(progressStore), list.length),

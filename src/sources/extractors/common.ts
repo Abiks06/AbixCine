@@ -244,8 +244,13 @@ export function normalizeQuality(raw: unknown): number | undefined {
   if (typeof raw !== "string") return undefined;
   const s = raw.trim().toLowerCase();
   if (!s || s === "auto" || s === "unknown") return undefined;
-  if (/\b(?:4k|2160p?|uhd)\b/.test(s)) return 2160;
-  const m = s.match(/\b(2160|1440|1080|720|540|480|360|240)p?\b/);
+  // A stated height wins over "4K" or "UHD", which also name a source ("4K remaster 1080p"). "1080p60" has the frame rate behind it.
+  const p = s.match(/(?<![a-z0-9])(2160|1440|1080|720|576|540|480|360|240)[pi](?![a-z])/);
+  if (p) return Number(p[1]);
+  const size = s.match(/(?<!\d)\d{3,4}\s?[x×]\s?(2160|1440|1080|720|576|540|480|360|240)(?!\d)/);
+  if (size) return Number(size[1]);
+  if (/(?<![a-z0-9])(?:4k|2160|uhd)(?![a-z0-9])/.test(s)) return 2160;
+  const m = s.match(/\b(1440|1080|720|540|480|360|240)\b/);
   return m ? Number(m[1]) : undefined;
 }
 

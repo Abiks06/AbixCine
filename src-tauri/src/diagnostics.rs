@@ -12,6 +12,7 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 /// Must match `identifier` in tauri.conf.json (Tauri's own app-data folder).
@@ -43,6 +44,7 @@ pub struct StartupInfo {
 
 static INFO: OnceLock<StartupInfo> = OnceLock::new();
 static ARGS: OnceLock<String> = OnceLock::new();
+static READY: AtomicBool = AtomicBool::new(false);
 
 fn dir() -> Option<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA")
@@ -246,12 +248,24 @@ fn open_url(url: &str) {
 /// The frontend rendered: this launch succeeded, so the next one needn't fall back.
 #[tauri::command]
 pub fn app_ready() -> StartupInfo {
+    READY.store(true, Ordering::Relaxed);
     if let Some(d) = dir() {
         let _ = std::fs::remove_file(d.join(PENDING_NAME));
     }
     let info = INFO.get().cloned().unwrap_or(StartupInfo { safe_mode: false, safe_mode_new: false, log_path: None });
     log(format!("ready safe_mode={}", info.safe_mode));
     info
+}
+
+/// The app was started again while this copy runs. That other launch has already counted itself as
+/// unfinished, and it ends here by design: left standing, opening the app from the Start menu twice
+/// while it was open turned the GPU off at the next real launch.
+pub fn second_launch() {
+    if READY.load(Ordering::Relaxed) {
+        if let Some(d) = dir() {
+            let _ = std::fs::remove_file(d.join(PENDING_NAME));
+        }
+    }
 }
 
 /// Leave safe graphics mode from the next launch on.

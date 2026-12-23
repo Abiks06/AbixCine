@@ -80,7 +80,9 @@ function PreviewCard({
   const endsAt = film && d.runtime && !unreleased ? fmtFinishClock(d.runtime) : null;
   const langSpec = d.originalLanguage ? languageName(d.originalLanguage) : null;
   const progressMap = useProgressStore();
-  const snap = useAiringFor(canonicalKey) ?? useAiringFor(d.key);
+  const airingByCanonical = useAiringFor(canonicalKey);
+  const airingByKey = useAiringFor(d.key);
+  const snap = airingByCanonical ?? airingByKey;
   const nowMs = useNowMinute();
   const tracking = getTrackingState(d, progressMap[canonicalKey] ?? progressMap[d.key], snap, nowMs);
   const nextAir = tracking.nextAiring ?? d.nextAiring;

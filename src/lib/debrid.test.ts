@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { httpFetch } from "../sources/native";
 import {
   checkDebridInstantCache,
+  checkDebridKey,
   DebridError,
   loadDebridConfig,
   normalizeInfoHash,
@@ -111,34 +112,49 @@ describe("checkDebridInstantCache", () => {
     expect(resList[HASH_B].cached).toBe(false);
   });
 
-  it("checks AllDebrid magnet/instant", async () => {
-    mockHttpFetch.mockResolvedValueOnce({
-      status: 200,
-      url: "https://api.alldebrid.com/v4/magnet/instant",
-      body: JSON.stringify({
-        status: "success",
-        data: {
-          magnets: [
-            { hash: HASH_A, instant: true, files: [{ n: "Film.mp4", s: 900_000_000 }] },
-            { hash: HASH_B, instant: false },
-          ],
-        },
-      }),
-    });
+  it("doesn't know what AllDebrid has cached: its API no longer tells", async () => {
+    const res = await checkDebridInstantCache("alldebrid", "ad-key", [HASH_A]);
+    expect(res[HASH_A]).toEqual({ infoHash: HASH_A, cached: false, unknown: true });
+    expect(mockHttpFetch).not.toHaveBeenCalled();
+  });
 
-    const res = await checkDebridInstantCache("alldebrid", "ad-key", [HASH_A, HASH_B]);
-    expect(res[HASH_A]).toEqual({
-      infoHash: HASH_A,
-      cached: true,
-      files: [{ id: 0, filename: "Film.mp4", sizeBytes: 900_000_000 }],
-    });
-    expect(res[HASH_B].cached).toBe(false);
+  it("waits for Real-Debrid to look a magnet up before picking its file", async () => {
+    vi.useFakeTimers();
+    try {
+      const files = [{ id: 1, path: "/Film.mkv", bytes: 10, selected: 1 }];
+      const answer = (body: unknown) => ({ status: 200, url: "x", body: JSON.stringify(body) });
+      mockHttpFetch
+        .mockResolvedValueOnce(answer({ id: "T" }))
+        .mockResolvedValueOnce(answer({ id: "T", status: "magnet_conversion" }))
+        .mockResolvedValueOnce(answer({ id: "T", status: "waiting_files_selection", files }))
+        .mockResolvedValueOnce({ status: 204, url: "x", body: "" })
+        .mockResolvedValueOnce(answer({ id: "T", status: "downloaded", files, links: ["https://rd/1"] }))
+        .mockResolvedValueOnce(answer({ download: "https://dl/Film.mkv" }));
+      const got = resolveDebridStream("realdebrid", "k", HASH_A);
+      await vi.advanceTimersByTimeAsync(600);
+      expect((await got).url).toBe("https://dl/Film.mkv");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("returns empty map when infoHashes has no valid hashes", async () => {
     const res = await checkDebridInstantCache("realdebrid", "rd-key", []);
     expect(res).toEqual({});
     expect(mockHttpFetch).not.toHaveBeenCalled();
+  });
+});
+
+describe("checkDebridKey", () => {
+  it("tells a refused key from a service that didn't answer", async () => {
+    mockHttpFetch.mockResolvedValueOnce({ status: 200, url: "x", body: JSON.stringify({ status: "success", data: { user: {} } }) });
+    expect(await checkDebridKey("alldebrid", "k")).toBe("ok");
+    mockHttpFetch.mockResolvedValueOnce({ status: 200, url: "x", body: JSON.stringify({ status: "error", error: { code: "AUTH_BAD_APIKEY" } }) });
+    expect(await checkDebridKey("alldebrid", "k")).toBe("refused");
+    mockHttpFetch.mockResolvedValueOnce({ status: 401, url: "x", body: "{}" });
+    expect(await checkDebridKey("realdebrid", "k")).toBe("refused");
+    mockHttpFetch.mockRejectedValueOnce(new Error("offline"));
+    expect(await checkDebridKey("torbox", "k")).toBe("unknown");
   });
 });
 
@@ -248,7 +264,7 @@ describe("resolveDebridStream", () => {
     );
   });
 
-  it("resolves an AllDebrid stream via upload -> status -> unlock", async () => {
+  it("resolves an AllDebrid stream via upload -> files -> unlock", async () => {
     mockHttpFetch
       .mockResolvedValueOnce({
         status: 200,
@@ -257,19 +273,19 @@ describe("resolveDebridStream", () => {
       })
       .mockResolvedValueOnce({
         status: 200,
-        url: "https://api.alldebrid.com/v4/magnet/status",
+        url: "https://api.alldebrid.com/v4/magnet/files",
         body: JSON.stringify({
           status: "success",
           data: {
-            magnets: {
-              id: 99,
-              statusCode: 4,
-              status: "Ready",
-              links: [
-                { link: "https://alldebrid.com/f/sub", filename: "subs.srt", size: 10_000 },
-                { link: "https://alldebrid.com/f/vid", filename: "Movie.1080p.mp4", size: 2_000_000_000 },
-              ],
-            },
+            magnets: [
+              {
+                id: "99",
+                files: [
+                  { n: "subs.srt", s: 10_000, l: "https://alldebrid.com/f/sub" },
+                  { n: "Movie", e: [{ n: "Movie.1080p.mp4", s: 2_000_000_000, l: "https://alldebrid.com/f/vid" }] },
+                ],
+              },
+            ],
           },
         }),
       })
@@ -292,6 +308,8 @@ describe("resolveDebridStream", () => {
       filename: "Movie.1080p.mp4",
       sizeBytes: 2_000_000_000,
     });
+    expect(mockHttpFetch.mock.calls[1][0]).toBe("https://api.alldebrid.com/v4/magnet/files");
+    expect(mockHttpFetch.mock.calls[2][2]).toEqual({ method: "POST", body: `link=${encodeURIComponent("https://alldebrid.com/f/vid")}` });
   });
 });
 
@@ -319,7 +337,7 @@ describe("Debrid error handling & AbortSignal", () => {
       url: "x",
       body: JSON.stringify({ status: "error", error: { code: "AUTH_BAD_APIKEY", message: "Bad key" } }),
     });
-    await expect(checkDebridInstantCache("alldebrid", "bad", [HASH_A])).rejects.toMatchObject({
+    await expect(resolveDebridStream("alldebrid", "bad", HASH_A)).rejects.toMatchObject({
       code: "INVALID_KEY",
     });
   });

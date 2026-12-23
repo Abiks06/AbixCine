@@ -259,7 +259,7 @@ fn plays_as_it_is(probe: &serde_json::Value) -> bool {
 /// Let Windows end `child` when this app ends, however that happens. An online conversion waits for
 /// more of its film, so left alone after a crash it would sit there for good.
 #[cfg(windows)]
-fn end_with_app(child: &std::process::Child) {
+pub(crate) fn end_with_app(child: &std::process::Child) {
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::System::JobObjects::{
@@ -283,7 +283,7 @@ fn end_with_app(child: &std::process::Child) {
 }
 
 #[cfg(not(windows))]
-fn end_with_app(_child: &std::process::Child) {}
+pub(crate) fn end_with_app(_child: &std::process::Child) {}
 
 fn stop_up_to(token: u64) {
     STOPPED_UP_TO.fetch_max(token, Ordering::SeqCst);

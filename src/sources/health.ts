@@ -231,8 +231,8 @@ export function circuitRemainingMs(providerId: string): number {
   return h.circuitUntil ? Math.max(0, h.circuitUntil - Date.now()) : 0;
 }
 
-/** "We don't have this title", as opposed to a server that is down or refuses us. */
-const MISSING_RX = /^(?:no stream$|not on this server)/i;
+/** "We don't have this title", or a link that ran out: as opposed to a server that is down or refuses us. */
+const MISSING_RX = /^(?:no stream$|not on this server|(?:token )?expired)/i;
 
 /** A probe answered (or didn't). */
 export function recordProbe(c: StreamCandidate) {
@@ -248,7 +248,7 @@ export function recordProbe(c: StreamCandidate) {
     const next = { ...picks };
     const normUrl = normalizeMediaUrl(c.url);
     for (const [k, pick] of Object.entries(next)) {
-      if (normalizeMediaUrl(pick.url) === normUrl || (pick.providerId === c.providerId && isCircuitOpen(c.providerId))) {
+      if (normalizeMediaUrl(pick.url) === normUrl || (pick.providerId === c.providerId && !pick.manual && isCircuitOpen(c.providerId))) {
         delete next[k];
         changed = true;
       }

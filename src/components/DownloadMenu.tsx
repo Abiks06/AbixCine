@@ -595,7 +595,7 @@ export function DownloadMenu({
               <div className="dl-pop-empty">
                 {snap?.busy
                   ? `Scanning servers for ${targetLabel} streams…`
-                  : "No direct or HLS download streams verified yet. Try again or check Servers."}
+                  : "No server with a download found yet. Try again, or look under Servers."}
               </div>
             )
           )}

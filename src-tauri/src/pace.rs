@@ -60,6 +60,49 @@ pub fn wait() -> Option<Duration> {
     pace().wait(Instant::now())
 }
 
+/// Holds a download program back. FFmpeg fetches DASH streams itself, so its reads can't be paced from
+/// here: it is stopped as a whole while the limit is used up. The server then waits for it, as it does
+/// for our own paced downloads.
+pub struct ProcessPace {
+    counted: u64,
+    held: bool,
+}
+
+impl ProcessPace {
+    pub fn new() -> Self {
+        Self { counted: 0, held: false }
+    }
+
+    /// Call often, with the bytes saved so far. True while the program is being held.
+    pub fn tick(&mut self, child: &std::process::Child, saved: u64) -> bool {
+        charge(saved.saturating_sub(self.counted));
+        self.counted = self.counted.max(saved);
+        let hold = wait().is_some();
+        if hold != self.held && set_suspended(child, hold) {
+            self.held = hold;
+        }
+        self.held
+    }
+}
+
+#[cfg(windows)]
+fn set_suspended(child: &std::process::Child, on: bool) -> bool {
+    use std::os::windows::io::{AsRawHandle, RawHandle};
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtSuspendProcess(process: RawHandle) -> i32;
+        fn NtResumeProcess(process: RawHandle) -> i32;
+    }
+    let process = child.as_raw_handle();
+    // SAFETY: `child` keeps its handle open during the call, and it has full access to the process.
+    (unsafe { if on { NtSuspendProcess(process) } else { NtResumeProcess(process) } }) >= 0
+}
+
+#[cfg(not(windows))]
+fn set_suspended(_child: &std::process::Child, _on: bool) -> bool {
+    false
+}
+
 /// The single lane for segments while a limit applies; `None` (go ahead) when none does.
 pub async fn lane() -> Option<tokio::sync::MutexGuard<'static, ()>> {
     pace().limit(Instant::now())?;

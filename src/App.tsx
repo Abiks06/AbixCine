@@ -1,3 +1,4 @@
+import { keepSleepTimer } from "./lib/sleepTimer";
 import { Component, type ErrorInfo, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -177,6 +178,9 @@ function Shell() {
   const { user, guest } = useAuth();
   const inApp = !!user || !!guest;
   const watching = loc.pathname.startsWith("/watch/");
+  useEffect(() => {
+    if (!watching) keepSleepTimer(null);
+  }, [watching]);
   const main = useRef<HTMLElement>(null);
   const [palette, setPalette] = useState(false);
 

@@ -15,6 +15,7 @@ import { closeDossier, useDossier } from "../lib/dossier";
 import { getTrackingState, useAiringFor, useNowMinute } from "../lib/airing";
 import { fmtAirBadge, fmtDate, fmtLocal, fmtRuntime } from "../lib/format";
 import { previewLight } from "../lib/light";
+import { useShownPerson } from "../lib/person";
 import { playHref } from "../lib/play";
 import { useMatchedProgress } from "../lib/progress";
 import { audioFor, setAudioFor, useSettings } from "../lib/settings";
@@ -22,7 +23,7 @@ import { burst } from "../lib/burst";
 import { isYouTubeId } from "../lib/trailer";
 import { isFilm, type Media, type MediaDetail } from "../lib/types";
 import { useAsync } from "../lib/useAsync";
-import { useModalFocusTrap } from "../lib/useModalFocusTrap";
+import { isTopModal, useModalFocusTrap } from "../lib/useModalFocusTrap";
 import { toggleList, useSaved } from "../lib/watchlist";
 import { Art } from "./Art";
 import { AudioToggle } from "./AudioToggle";
@@ -46,6 +47,8 @@ export function QuickDossier() {
   const media = useDossier();
   const [rendered, setRendered] = useState<Media | null>(media);
   const [closing, setClosing] = useState(false);
+  // Opened from someone's filmography: in front of it, not hidden behind.
+  const { person } = useShownPerson();
   const returnTo = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
@@ -68,10 +71,10 @@ export function QuickDossier() {
   }, [media]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!rendered) return null;
-  return <DrawerBody key={rendered.key} media={rendered} closing={closing} />;
+  return <DrawerBody key={rendered.key} media={rendered} closing={closing} over={!!person} />;
 }
 
-function DrawerBody({ media, closing }: { media: Media; closing: boolean }) {
+function DrawerBody({ media, closing, over }: { media: Media; closing: boolean; over: boolean }) {
   const nav = useNavigate();
   useSettings();
   const key = decodeKey(media.key);
@@ -99,7 +102,7 @@ function DrawerBody({ media, closing }: { media: Media; closing: boolean }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      if (document.querySelector(".palette-scrim, .trailer-scrim")) return;
+      if (!isTopModal(drawerRef.current)) return;
       e.preventDefault();
       e.stopPropagation();
       closeDossier();
@@ -118,13 +121,16 @@ function DrawerBody({ media, closing }: { media: Media; closing: boolean }) {
 
   const progressKeys = useMemo(() => [key, d.key, canonicalKey], [key, d.key, canonicalKey]);
   const matchedProgress = useMatchedProgress(progressKeys);
-  const snapAiring = useAiringFor(canonicalKey) ?? useAiringFor(d.key);
+  const airingByCanonical = useAiringFor(canonicalKey);
+  const airingByKey = useAiringFor(d.key);
+  const snapAiring = airingByCanonical ?? airingByKey;
   const nowMs = useNowMinute();
   const tracking = getTrackingState(d, matchedProgress, snapAiring, nowMs);
 
+  const newSeason = tracking.kind === "new-episode" ? tracking.nextPlay?.season : undefined;
   const activeSeason = useMemo(
-    () => (film ? undefined : clampSeason(d, matchedProgress?.season ?? d.initialSeason)),
-    [d, film, matchedProgress?.season],
+    () => (film ? undefined : clampSeason(d, newSeason ?? matchedProgress?.season ?? d.initialSeason)),
+    [d, film, newSeason, matchedProgress?.season],
   );
   const startS = activeSeason?.number;
   const startE = useMemo(() => {
@@ -180,7 +186,7 @@ function DrawerBody({ media, closing }: { media: Media; closing: boolean }) {
 
   return (
     <>
-      <div className={`qd-scrim ${closing ? "closing" : ""}`} onMouseDown={(e) => e.target === e.currentTarget && closeDossier()}>
+      <div className={`qd-scrim ${over ? "over" : ""} ${closing ? "closing" : ""}`} onMouseDown={(e) => e.target === e.currentTarget && closeDossier()}>
         <aside ref={drawerRef} className="qd-drawer" role="dialog" aria-modal="true" aria-label={`${d.title} quick view`} tabIndex={-1}>
           <div className="qd-head">
             <div className="qd-pass-id">

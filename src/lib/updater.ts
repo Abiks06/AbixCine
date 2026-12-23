@@ -1,5 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useSyncExternalStore } from "react";
+import { plainReason } from "./errorText";
 
 export const RELEASES_URL = "https://github.com/Abiks06/AbixCine/releases/latest";
 
@@ -11,10 +12,11 @@ export const RELEASES_URL = "https://github.com/Abiks06/AbixCine/releases/latest
 
 export type UpdateState =
   | { status: "idle" | "checking" | "current" | "unsupported" }
-  | { status: "available"; version: string; notes?: string; date?: string }
+  | { status: "available"; version: string; notes?: string; date?: string; portable?: boolean }
   | { status: "downloading"; version: string; progress: number }
-  | { status: "ready"; version: string }
-  | { status: "error"; message: string };
+  /** Downloaded. `waiting`: a film is playing, and installing closes the app, so it waits for the end. */
+  | { status: "ready"; version: string; waiting?: boolean }
+  | { status: "error"; phase: "check" | "install"; message: string };
 
 let state: UpdateState = { status: isTauri() ? "idle" : "unsupported" };
 let dismissed: string | null = null;
@@ -25,6 +27,12 @@ const set = (s: UpdateState) => {
   listeners.forEach((l) => l());
 };
 
+const watching = () => typeof location !== "undefined" && location.hash.startsWith("#/watch/");
+
+/** A copy unzipped from the portable download can't be updated by the installer. */
+let portable: Promise<boolean> | undefined;
+const isPortable = () => (portable ??= invoke<boolean>("is_portable").catch(() => false));
+
 export async function appVersion(): Promise<string> {
   if (!isTauri()) return import.meta.env.VITE_APP_VERSION ?? "web";
   const { getVersion } = await import("@tauri-apps/api/app");
@@ -34,7 +42,7 @@ export async function appVersion(): Promise<string> {
 /** Ask GitHub whether a newer signed release exists. Quiet checks don't surface errors. */
 export async function checkForUpdates(quiet = false) {
   if (!isTauri()) return;
-  if (state.status === "checking" || state.status === "downloading") return;
+  if (state.status === "checking" || state.status === "downloading" || state.status === "ready") return;
   set({ status: "checking" });
   try {
     const { check } = await import("@tauri-apps/plugin-updater");
@@ -44,16 +52,16 @@ export async function checkForUpdates(quiet = false) {
       return set({ status: "current" });
     }
     pending = u;
-    set({ status: "available", version: u.version, notes: u.body ?? undefined, date: u.date ?? undefined });
+    set({ status: "available", version: u.version, notes: u.body ?? undefined, date: u.date ?? undefined, portable: await isPortable() });
   } catch (e: unknown) {
-    set(quiet ? { status: "idle" } : { status: "error", message: e instanceof Error ? e.message : String(e) });
+    set(quiet ? { status: "idle" } : { status: "error", phase: "check", message: plainReason(e) || "try again in a moment" });
   }
 }
 
-/** Download, install and restart. On Windows the installer runs in passive mode. */
+/** Download, then install and restart: at once, or when the film that is playing has been left. */
 export async function installUpdate() {
   const u = pending;
-  if (!u) return;
+  if (!u || state.status === "downloading" || state.status === "ready") return;
   let total = 0;
   let got = 0;
   set({ status: "downloading", version: u.version, progress: 0 });
@@ -63,8 +71,27 @@ export async function installUpdate() {
       else if (ev.event === "Progress") {
         got += ev.data.chunkLength;
         set({ status: "downloading", version: u.version, progress: total ? got / total : 0 });
-      } else if (ev.event === "Finished") set({ status: "ready", version: u.version });
+      }
     });
+  } catch (e: unknown) {
+    return set({ status: "error", phase: "install", message: plainReason(e) });
+  }
+  if (!watching()) return finishUpdate();
+  set({ status: "ready", version: u.version, waiting: true });
+  const left = () => {
+    if (watching()) return;
+    window.removeEventListener("hashchange", left);
+    void finishUpdate();
+  };
+  window.addEventListener("hashchange", left);
+}
+
+/** Install what was downloaded. On Windows the installer runs in passive mode and ends the app. */
+async function finishUpdate() {
+  const u = pending;
+  if (!u) return;
+  set({ status: "ready", version: u.version });
+  try {
     await invoke("prepare_for_update_exit").catch(() => {});
     await u.install();
     if (typeof navigator !== "undefined" && !/windows/i.test(navigator.userAgent)) {
@@ -72,7 +99,9 @@ export async function installUpdate() {
       await relaunch();
     }
   } catch (e: unknown) {
-    set({ status: "error", message: e instanceof Error ? e.message : String(e) });
+    set({ status: "error", phase: "install", message: plainReason(e) });
+    // Getting ready to close stopped the downloads. The app stays open after all: carry on.
+    void import("./downloads").then((d) => d.resumeInterruptedDownloads()).catch(() => {});
   }
 }
 

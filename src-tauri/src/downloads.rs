@@ -12,7 +12,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, Manager};
@@ -27,6 +27,38 @@ const PROGRESS_EMIT_MS: u128 = 350;
 const SEGMENT_MAX_ATTEMPTS: usize = 3;
 const DIRECT_MAX_RECONNECTS: usize = 3;
 const DIRECT_MIN_VALID_BYTES: u64 = 65_536;
+/// This much new data means the connection works again: earlier drops no longer count.
+const FRESH_PROGRESS_BYTES: u64 = 4 * 1024 * 1024;
+/// How often one server is tried again after its connection failed while the internet works.
+const SAME_SERVER_RETRIES: u32 = 2;
+/// A server that ignores byte ranges sends the file from its start: how far to read past.
+const MAX_IGNORED_RANGE_SKIP: u64 = 64 * 1024 * 1024;
+/// Hosts the app already talks to (as in `connectivity.ts`): any answer proves the internet works.
+#[cfg(not(test))]
+const REACHABILITY_URLS: &[&str] = &["https://api.themoviedb.org/3/configuration", "https://graphql.anilist.co/"];
+#[cfg(test)]
+const REACHABILITY_URLS: &[&str] = &[];
+/// The shortest pause before something is tried again; every longer one is a multiple of it.
+const RETRY_UNIT: Duration = if cfg!(test) { Duration::from_millis(15) } else { Duration::from_secs(1) };
+/// Running downloads that only wait for the internet to come back.
+static WAITING_FOR_NETWORK: AtomicUsize = AtomicUsize::new(0);
+/// The downloads folder is being moved or tidied: files are missing from their old place for a while.
+static FOLDER_BUSY: AtomicBool = AtomicBool::new(false);
+
+struct FolderBusy;
+
+impl FolderBusy {
+    /// `None` while another move or tidy-up is still going.
+    fn begin() -> Option<Self> {
+        (!FOLDER_BUSY.swap(true, Ordering::SeqCst)).then_some(Self)
+    }
+}
+
+impl Drop for FolderBusy {
+    fn drop(&mut self) {
+        FOLDER_BUSY.store(false, Ordering::SeqCst);
+    }
+}
 const STALL_WINDOW_SECS: f64 = 25.0;
 const STALL_MIN_BPS: f64 = 4096.0;
 const MAX_SUBTITLE_TRACKS: usize = 8;
@@ -42,6 +74,8 @@ static MANAGER: OnceLock<Arc<DownloadManager>> = OnceLock::new();
 /// Stage of a job that stopped only because the app closed (or crashed): it goes on by itself at the
 /// next start. A job the viewer paused never gets it, and stays paused.
 pub(crate) const RESTART_PAUSE_STAGE: &str = "Paused (app restarted)";
+/// Shown while the downloads folder moves. These go on afterwards, like the ones above.
+const MOVE_PAUSE_STAGE: &str = "Paused for folder move";
 /// One write to the queue or index at a time: they share a temporary file and a backup.
 /// Holds which copy of each was saved last (see `next_store_order`).
 static STORE_SAVED: Mutex<std::collections::BTreeMap<PathBuf, u64>> = Mutex::new(std::collections::BTreeMap::new());
@@ -267,6 +301,9 @@ pub struct DownloadJob {
     pub percent: f64,
     #[serde(default)]
     pub file_path: Option<String>,
+    /// The whole video is on disk and only the finishing steps are left (converting, subtitles).
+    #[serde(default)]
+    pub(crate) finished: Option<FinishedFile>,
     #[serde(default)]
     pub error: Option<String>,
     pub created_at: u64,
@@ -496,6 +533,17 @@ fn is_reserved_windows_name(stem: &str) -> bool {
     )
 }
 
+/// Longest file or folder name (without extension), in bytes.
+const MAX_NAME_BYTES: usize = 110;
+
+fn clip_name(name: &str, max: usize) -> String {
+    if name.len() <= max {
+        return name.to_string();
+    }
+    let cut = stream::floor_char_boundary(name, max);
+    name[..cut].trim().trim_end_matches(['.', ' ']).to_string()
+}
+
 pub(crate) fn sanitize_component(raw: &str) -> String {
     let mut cleaned = String::with_capacity(raw.len());
     let mut last_space = false;
@@ -511,12 +559,7 @@ pub(crate) fn sanitize_component(raw: &str) -> String {
             last_space = false;
         }
     }
-    let mut trimmed = cleaned.trim().trim_end_matches(['.', ' ']).to_string();
-    if trimmed.len() > 110 {
-        let cut = stream::floor_char_boundary(&trimmed, 110);
-        trimmed.truncate(cut);
-        trimmed = trimmed.trim().trim_end_matches(['.', ' ']).to_string();
-    }
+    let trimmed = clip_name(cleaned.trim().trim_end_matches(['.', ' ']), MAX_NAME_BYTES);
     if trimmed.is_empty() {
         return "Untitled".into();
     }
@@ -530,7 +573,10 @@ pub(crate) fn sanitize_component(raw: &str) -> String {
 fn title_folder_name(title: &str, year: Option<u32>) -> String {
     let safe = sanitize_component(title);
     match year {
-        Some(y) if (1900..=2100).contains(&y) => sanitize_component(&format!("{safe} ({y})")),
+        Some(y) if (1900..=2100).contains(&y) => {
+            let tag = format!(" ({y})");
+            sanitize_component(&format!("{}{tag}", clip_name(&safe, MAX_NAME_BYTES - tag.len())))
+        }
         _ => safe,
     }
 }
@@ -1026,16 +1072,17 @@ pub(crate) fn resolve_target_paths(root: &Path, req: &DownloadStartReq, ext: &st
 
     if req.is_film || req.media_kind == "movie" {
         let folder = root.join("Movies").join(&show_dir);
-        let mut parts = vec![show_dir.clone()];
+        let mut tags = String::new();
         if req.media_kind == "anime" {
             if let Some(a) = audio_tag(req.audio.as_deref()) {
-                parts.push(a.to_string());
+                tags.push_str(&format!(" {a}"));
             }
         }
         if let Some(q) = q_tag {
-            parts.push(q);
+            tags.push_str(&format!(" {q}"));
         }
-        let stem = sanitize_component(&parts.join(" "));
+        // A long title gives way, never the tags: they tell two saved versions apart.
+        let stem = sanitize_component(&format!("{}{tags}", clip_name(&show_dir, MAX_NAME_BYTES - tags.len())));
         let file = folder.join(format!("{stem}.{safe_ext}"));
         return (folder, file);
     }
@@ -1050,7 +1097,8 @@ pub(crate) fn resolve_target_paths(root: &Path, req: &DownloadStartReq, ext: &st
     };
     let folder = root.join(root_bucket).join(&show_dir).join(season_dir);
 
-    let mut stem = format!("{safe_title} - S{season_num:02}E{ep_num:02}");
+    let marker = format!(" - S{season_num:02}E{ep_num:02}");
+    let mut ep_name = String::new();
     if let Some(ep_title) = req.episode_title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         let clean_ep = sanitize_component(ep_title);
         let generic = clean_ep.eq_ignore_ascii_case(&format!("Episode {ep_num}"));
@@ -1062,21 +1110,27 @@ pub(crate) fn resolve_target_paths(root: &Path, req: &DownloadStartReq, ext: &st
                 clean_ep
             };
             if !short_ep.is_empty() {
-                stem.push_str(&format!(" - {short_ep}"));
+                ep_name = format!(" - {short_ep}");
             }
         }
     }
+    let mut tags = String::new();
     if req.media_kind == "anime" {
         if let Some(a) = audio_tag(req.audio.as_deref()) {
-            stem.push(' ');
-            stem.push_str(a);
+            tags.push_str(&format!(" {a}"));
         }
     }
     if let Some(q) = q_tag {
-        stem.push(' ');
-        stem.push_str(&q);
+        tags.push_str(&format!(" {q}"));
     }
-    let clean_stem = sanitize_component(&stem);
+    // What is too long gives way in this order: the episode's name, then the title. The number and
+    // the tags always stay, or a whole season would share one file name.
+    let room = MAX_NAME_BYTES.saturating_sub(marker.len() + tags.len());
+    let clipped = clip_name(&ep_name, room.saturating_sub(safe_title.len()));
+    // A stub of a name says nothing.
+    let ep_name = if clipped != ep_name && clipped.len() < 10 { String::new() } else { clipped };
+    let short_title = clip_name(&safe_title, room - ep_name.len());
+    let clean_stem = sanitize_component(&format!("{short_title}{marker}{ep_name}{tags}"));
     let file = folder.join(format!("{clean_stem}.{safe_ext}"));
     (folder, file)
 }
@@ -1092,6 +1146,16 @@ pub(crate) struct HlsVariant {
     pub audio_group: Option<String>,
     #[serde(default)]
     pub subtitles_group: Option<String>,
+}
+
+/// See `DownloadJob::finished`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct FinishedFile {
+    path: String,
+    /// Subtitle tracks of the stream that are still to be saved next to it.
+    #[serde(default)]
+    subtitles: Vec<HlsSubtitleRendition>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -1139,6 +1203,20 @@ pub(crate) struct HlsSegment {
     pub discontinuity: bool,
     pub key: Option<HlsKeySpec>,
     pub map_uri: Option<String>,
+    /// Where the init part sits when it shares its file with the video: (offset, length).
+    #[serde(default)]
+    pub map_range: Option<(u64, u64)>,
+}
+
+impl HlsSegment {
+    /// Names one init part: several can sit in the same file.
+    fn map_key(&self) -> Option<String> {
+        let uri = self.map_uri.as_ref()?;
+        Some(match self.map_range {
+            Some((off, len)) => format!("{uri}#bytes={off}+{len}"),
+            None => uri.clone(),
+        })
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -1583,6 +1661,7 @@ fn apply_deferred_low_res_fallback(job: &mut DownloadJob, src: DownloadFallbackS
     job.percent = 0.0;
     job.error = None;
     job.file_path = None;
+    job.finished = None;
 }
 
 pub(crate) fn friendly_video_codec(raw: &str) -> Option<String> {
@@ -1617,10 +1696,117 @@ pub(crate) fn is_invalid_video_content_type(ct: Option<&str>) -> bool {
         || low == "text/xml"
 }
 
+/// Windows words its errors in the viewer's language, so the codes count too: 39/112 (and 28
+/// elsewhere) disk full, 3/21/1167 the drive is gone, 5/19/32/33 not writable or in use.
+fn has_os_error(low: &str, codes: &[u32]) -> bool {
+    codes.iter().any(|c| low.contains(&format!("(os error {c})")))
+}
+
+fn is_disk_full(low: &str) -> bool {
+    low.contains("no space") || low.contains("disk full") || low.contains("not enough space") || has_os_error(low, &[28, 39, 112])
+}
+
+fn is_drive_gone(low: &str) -> bool {
+    has_os_error(low, &[3, 21, 1167])
+}
+
+/// What the viewer reads for a download that failed.
+fn shown_error(msg: String) -> String {
+    let low = msg.to_ascii_lowercase();
+    if is_disk_full(&low) {
+        "Disk full: free some space on the downloads drive, then retry".into()
+    } else if is_drive_gone(&low) {
+        "The downloads folder can't be reached: check that its drive is connected, then retry".into()
+    } else {
+        msg
+    }
+}
+
+/// The connection failed, as opposed to a server that answered and refused.
+fn is_connection_error(msg: &str) -> bool {
+    [
+        "Download request failed",
+        "Server connection timed out",
+        "Stream interrupted",
+        "Transfer stalled (no data",
+        "The server stopped early",
+        "Segment request failed",
+        "Segment read error",
+        "Segment stalled",
+        "Failed to fetch playlist",
+        "Failed reading playlist",
+    ]
+    .iter()
+    .any(|p| msg.starts_with(p))
+}
+
+/// Whether anything out there answers: the app's own services, or a server of this download (the
+/// first two are blocked in some countries).
+async fn internet_reachable(job: &DownloadJob) -> bool {
+    let own = std::iter::once(&job.url).chain(job.fallbacks.iter().map(|f| &f.url)).take(3).cloned();
+    let mut probes = tokio::task::JoinSet::new();
+    for url in REACHABILITY_URLS.iter().map(|u| u.to_string()).chain(own) {
+        probes.spawn(async move {
+            if stream::validate_http_url(&url).is_err() {
+                return false;
+            }
+            download_client().head(&url).timeout(Duration::from_secs(5)).send().await.is_ok()
+        });
+    }
+    while let Some(res) = probes.join_next().await {
+        if res.unwrap_or(false) {
+            return true;
+        }
+    }
+    false
+}
+
+/// How often this server has been tried again since data last arrived.
+#[derive(Default)]
+struct SameServerTries {
+    count: u32,
+    most_bytes: u64,
+}
+
+impl SameServerTries {
+    /// Whether to go on with the same server, `bytes` into the download.
+    fn again(&mut self, bytes: u64) -> bool {
+        if bytes >= self.most_bytes.saturating_add(FRESH_PROGRESS_BYTES) {
+            self.count = 0;
+        }
+        self.most_bytes = self.most_bytes.max(bytes);
+        self.count += 1;
+        self.count <= SAME_SERVER_RETRIES
+    }
+}
+
+/// A download that waits for the internet doesn't keep the PC awake.
+struct WaitingForNetwork<'a>(&'a DownloadManager);
+
+impl<'a> WaitingForNetwork<'a> {
+    fn new(mgr: &'a DownloadManager) -> Self {
+        WAITING_FOR_NETWORK.fetch_add(1, Ordering::SeqCst);
+        mgr.update_keep_awake();
+        Self(mgr)
+    }
+}
+
+impl Drop for WaitingForNetwork<'_> {
+    fn drop(&mut self) {
+        WAITING_FOR_NETWORK.fetch_sub(1, Ordering::SeqCst);
+        self.0.update_keep_awake();
+    }
+}
+
+fn keep_awake_for(active: usize) {
+    crate::keep_awake::set_downloads_running(active > WAITING_FOR_NETWORK.load(Ordering::SeqCst));
+}
+
 pub(crate) fn is_local_fatal_error(msg: &str) -> bool {
     let low = msg.to_ascii_lowercase();
-    low.contains("no space")
-        || low.contains("disk full")
+    is_disk_full(&low)
+        || is_drive_gone(&low)
+        || has_os_error(&low, &[5, 19, 32, 33])
         || low.contains("permission denied")
         || low.contains("access is denied")
         || low.contains("read-only")
@@ -1764,6 +1950,7 @@ pub(crate) fn advance_job_to_next_fallback(
         job.percent = 0.0;
         job.error = None;
         job.file_path = None;
+        job.finished = None;
         job.attempt_index = job.attempt_index.saturating_add(1);
         return Some((prev_name, next.provider_name));
     }
@@ -1825,6 +2012,7 @@ pub(crate) fn parse_media_playlist(text: &str, base_url: &str) -> Result<HlsMedi
     let mut media_sequence = 0u64;
     let mut current_key: Option<HlsKeySpec> = None;
     let mut current_map: Option<String> = None;
+    let mut current_map_range: Option<(u64, u64)> = None;
     let mut pending_dur: Option<f64> = None;
     let mut pending_range: Option<(u64, u64)> = None;
     let mut prev_range_end = 0u64;
@@ -1893,6 +2081,7 @@ pub(crate) fn parse_media_playlist(text: &str, base_url: &str) -> Result<HlsMedi
             let attrs = parse_attr_list(rest);
             if let Some(uri) = attrs.get("URI") {
                 current_map = Some(stream::resolve(&base, uri));
+                current_map_range = attrs.get("BYTERANGE").and_then(|r| parse_byte_range(r, 0));
             }
             continue;
         }
@@ -1926,6 +2115,7 @@ pub(crate) fn parse_media_playlist(text: &str, base_url: &str) -> Result<HlsMedi
                 discontinuity,
                 key: current_key.clone(),
                 map_uri: current_map.clone(),
+                map_range: current_map_range,
             });
             discontinuity = false;
         }
@@ -1967,7 +2157,8 @@ pub(crate) fn build_local_m3u8(
     out.push_str(&format!("#EXT-X-TARGETDURATION:{}\n", playlist.target_duration.max(1)));
     out.push_str(&format!("#EXT-X-MEDIA-SEQUENCE:{}\n", playlist.media_sequence));
 
-    let mut active_key: Option<(Option<String>, Option<String>)> = None;
+    // The outer `None` is "nothing said yet": after a break the key has to be stated again, even "no key".
+    let mut active_key: Option<Option<(Option<String>, Option<String>)>> = Some(None);
     let mut active_map: Option<String> = None;
 
     for seg in &playlist.segments {
@@ -1985,7 +2176,7 @@ pub(crate) fn build_local_m3u8(
                 .cloned();
             (local_uri, k.iv.clone())
         });
-        if desired_key != active_key {
+        if active_key.as_ref() != Some(&desired_key) {
             match &desired_key {
                 None => out.push_str("#EXT-X-KEY:METHOD=NONE\n"),
                 Some((Some(uri), iv)) => {
@@ -1997,10 +2188,10 @@ pub(crate) fn build_local_m3u8(
                 }
                 Some((None, _)) => out.push_str("#EXT-X-KEY:METHOD=NONE\n"),
             }
-            active_key = desired_key;
+            active_key = Some(desired_key);
         }
 
-        let desired_map = seg.map_uri.as_ref().and_then(|u| map_files.get(u)).cloned();
+        let desired_map = seg.map_key().and_then(|k| map_files.get(&k)).cloned();
         if desired_map != active_map {
             if let Some(ref map_file) = desired_map {
                 out.push_str(&format!("#EXT-X-MAP:URI=\"{map_file}\"\n"));
@@ -2240,7 +2431,8 @@ fn mark_interrupted(jobs: &mut [DownloadJob]) {
 }
 
 fn interrupted_by_app(j: &DownloadJob) -> bool {
-    j.status == DownloadStatus::Paused && j.stage.as_deref().is_some_and(|s| s.starts_with(RESTART_PAUSE_STAGE))
+    j.status == DownloadStatus::Paused
+        && j.stage.as_deref().is_some_and(|s| s.starts_with(RESTART_PAUSE_STAGE) || s == MOVE_PAUSE_STAGE)
 }
 
 fn upsert_index_entry(items: &mut Vec<DownloadedEntry>, entry: DownloadedEntry) {
@@ -2412,12 +2604,14 @@ fn move_single_file(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn move_path_recursive(src: &Path, dst: &Path) -> Result<usize, String> {
+/// `moved` gets every (from, to) that changed places, so a move that fails halfway can be undone.
+fn move_path_recursive(src: &Path, dst: &Path, moved_paths: &mut Vec<(PathBuf, PathBuf)>) -> Result<usize, String> {
     if !src.exists() {
         return Ok(0);
     }
     if src.is_file() {
         move_single_file(src, dst)?;
+        moved_paths.push((src.to_path_buf(), dst.to_path_buf()));
         return Ok(1);
     }
     if !dst.exists() {
@@ -2426,6 +2620,7 @@ fn move_path_recursive(src: &Path, dst: &Path) -> Result<usize, String> {
         }
         let approx_count = count_files_in_dir(src);
         if std::fs::rename(src, dst).is_ok() {
+            moved_paths.push((src.to_path_buf(), dst.to_path_buf()));
             return Ok(approx_count);
         }
     }
@@ -2437,14 +2632,24 @@ fn move_path_recursive(src: &Path, dst: &Path) -> Result<usize, String> {
         let child_src = entry.path();
         let child_dst = dst.join(entry.file_name());
         if child_src.is_dir() {
-            moved += move_path_recursive(&child_src, &child_dst)?;
+            moved += move_path_recursive(&child_src, &child_dst, moved_paths)?;
         } else if child_src.is_file() {
             move_single_file(&child_src, &child_dst)?;
+            moved_paths.push((child_src, child_dst));
             moved += 1;
         }
     }
     let _ = std::fs::remove_dir(src);
     Ok(moved)
+}
+
+/// Puts back what an unfinished folder move already moved. What can't go back stays where it is.
+fn undo_moves(moved_paths: &[(PathBuf, PathBuf)]) {
+    for (from, to) in moved_paths.iter().rev() {
+        if let Err(e) = move_path_recursive(to, from, &mut Vec::new()) {
+            crate::diagnostics::log(format!("downloads: a file stayed in the new folder: {e}"));
+        }
+    }
 }
 
 fn job_matches_scope(j: &DownloadJob, canonical_key: Option<&str>, season: Option<u32>) -> bool {
@@ -2547,8 +2752,19 @@ struct ManagerState {
     queue: VecDeque<String>,
     active: HashMap<String, JobSignals>,
     pending_replace: HashMap<String, PendingSourceSwitch>,
+    /// The folder is being moved: downloads wait in the queue until it is over (see `MoveHold`).
+    moving: bool,
 }
 
+/// Holds the queue while the folder moves, and starts it again however that ends.
+struct MoveHold<'a>(&'a Arc<DownloadManager>);
+
+impl Drop for MoveHold<'_> {
+    fn drop(&mut self) {
+        self.0.state.lock().unwrap_or_else(|e| e.into_inner()).moving = false;
+        self.0.pump();
+    }
+}
 
 impl ManagerState {
     fn pause_all_locked(
@@ -2646,7 +2862,8 @@ impl ManagerState {
         (views, queued_any)
     }
 
-    /// The app is closing: stop everything, and mark what was still under way so it goes on next time.
+    /// The app is closing or its folder is moving: stop everything, and mark what was still under way
+    /// so it goes on afterwards (the app asks for that, see `scheduleInterruptedResume`).
     /// A job the viewer just paused, whose worker hasn't stopped yet, stays paused by the viewer.
     fn pause_for_exit_locked(&mut self) {
         let viewer_paused: HashSet<String> =
@@ -2664,6 +2881,26 @@ impl ManagerState {
             }
         }
         mark_interrupted(&mut self.jobs);
+        DownloadManager::persist_locked(self);
+    }
+
+    /// The files are in `new_root` now: point the list there. Works on the jobs as they are, so
+    /// whatever was added, resumed or cancelled during the move still counts.
+    fn finish_move_locked(&mut self, old_root: &Path, new_root: &Path, items: Vec<DownloadedEntry>, already_there: Vec<DownloadJob>) {
+        self.root = Some(new_root.to_path_buf());
+        self.items = items;
+        for j in &mut self.jobs {
+            j.root = new_root.to_string_lossy().into_owned();
+            let finished = j.finished.as_mut().map(|f| &mut f.path);
+            for p in j.file_path.iter_mut().chain(finished) {
+                *p = rewrite_root_prefix(p, old_root, new_root);
+            }
+        }
+        for j in already_there {
+            if !self.jobs.iter().any(|known| known.id == j.id) {
+                self.jobs.push(j);
+            }
+        }
         DownloadManager::persist_locked(self);
     }
 
@@ -2796,6 +3033,9 @@ impl DownloadManager {
         // OUTSIDE the global mutex so active downloads and UI commands never stall on disk I/O.
         // (item id, file path, subtitle paths)
         type ItemCheck = (String, String, Vec<String>);
+        if FOLDER_BUSY.load(Ordering::SeqCst) {
+            return self.snapshot();
+        }
         let (root_opt, item_checks): (Option<PathBuf>, Vec<ItemCheck>) = {
             let g = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let list = g
@@ -2816,7 +3056,8 @@ impl DownloadManager {
         // Cache directory listings per parent folder so a 24-episode season folder is read_dir()'d
         // ONCE instead of 24-72 times per reconcile.
         let mut dir_cache: HashMap<PathBuf, CachedDirListing> = HashMap::new();
-        let mut missing_ids: HashSet<String> = HashSet::new();
+        // Item id -> the path that was missing.
+        let mut missing_ids: HashMap<String, String> = HashMap::new();
         let mut sub_updates: HashMap<String, Vec<String>> = HashMap::new();
         let mut any_changed = false;
 
@@ -2832,7 +3073,7 @@ impl DownloadManager {
                     any_changed = true;
                 }
             } else {
-                missing_ids.insert(id);
+                missing_ids.insert(id, file_path);
                 any_changed = true;
             }
         }
@@ -2846,7 +3087,8 @@ impl DownloadManager {
             let mut kept = Vec::with_capacity(g.items.len());
             let mut removed = Vec::new();
             for mut it in g.items.drain(..) {
-                if missing_ids.contains(&it.id) {
+                // Moved or saved again meanwhile: not missing after all.
+                if missing_ids.get(&it.id).is_some_and(|p| *p == it.file_path) {
                     removed.push(it);
                 } else {
                     if let Some(new_subs) = sub_updates.remove(&it.id) {
@@ -3127,6 +3369,7 @@ impl DownloadManager {
         job.eta_sec = None;
         job.percent = 0.0;
         job.file_path = None;
+        job.finished = None;
         job.error = None;
         job.status = DownloadStatus::Queued;
         job.stage = Some(format!("Switched to {} · Queued", job.provider_name));
@@ -3266,6 +3509,7 @@ impl DownloadManager {
             eta_sec: None,
             percent: 0.0,
             file_path: None,
+            finished: None,
             error: None,
             created_at: now,
             updated_at: now,
@@ -3658,8 +3902,31 @@ impl DownloadManager {
         self.snapshot()
     }
 
-    fn migrate_root(&self, app: &tauri::AppHandle, new_dir: &Path, move_files: bool) -> Result<MigrateDownloadsResult, String> {
+    /// After a move that failed and couldn't be undone completely: list the files where they are now.
+    fn follow_stranded_files(&self, old_root: &Path, new_root: &Path) {
+        let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let follow = |p: &mut String| {
+            if !Path::new(p.as_str()).exists() {
+                let now = rewrite_root_prefix(p, old_root, new_root);
+                if Path::new(&now).exists() {
+                    *p = now;
+                }
+            }
+        };
+        for it in &mut g.items {
+            follow(&mut it.file_path);
+            it.subtitle_paths.iter_mut().for_each(follow);
+            it.poster_path.iter_mut().for_each(follow);
+            it.backdrop_path.iter_mut().for_each(follow);
+        }
+        Self::persist_locked(&g);
+    }
+
+    fn migrate_root(self: &Arc<Self>, app: &tauri::AppHandle, new_dir: &Path, move_files: bool) -> Result<MigrateDownloadsResult, String> {
         self.set_app(app);
+        let Some(_busy) = FolderBusy::begin() else {
+            return Err("The downloads folder is still being moved or tidied. Try again in a moment.".into());
+        };
         if !move_files {
             let snapshot = self.init_root(app, new_dir)?;
             return Ok(MigrateDownloadsResult {
@@ -3697,22 +3964,10 @@ impl DownloadManager {
 
         {
             let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            for sig in g.active.values() {
-                sig.signal_pause();
-            }
-            g.queue.clear();
-            let ts = now_ms();
-            for j in &mut g.jobs {
-                if matches!(j.status, DownloadStatus::Queued | DownloadStatus::Downloading) {
-                    j.status = DownloadStatus::Paused;
-                    j.stage = Some("Paused for folder move".into());
-                    j.speed_bps = 0;
-                    j.eta_sec = None;
-                    j.updated_at = ts;
-                }
-            }
-            Self::persist_locked(&g);
+            g.moving = true;
+            g.pause_for_exit_locked();
         }
+        let _hold = MoveHold(self);
 
         let deadline = Instant::now() + Duration::from_secs(4);
         loop {
@@ -3732,10 +3987,18 @@ impl DownloadManager {
             std::thread::sleep(Duration::from_millis(50));
         }
 
-        let (mut old_items, mut old_jobs) = {
-            let g = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            (g.items.clone(), g.jobs.clone())
+        let (mut old_items, waiting) = {
+            let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut waiting = Vec::new();
+            for j in g.jobs.iter_mut().filter(|j| interrupted_by_app(j)) {
+                j.stage = Some(MOVE_PAUSE_STAGE.into());
+                waiting.push(DownloadJobView::from(&*j));
+            }
+            (g.items.clone(), waiting)
         };
+        for v in &waiting {
+            self.emit_job(v);
+        }
 
         let _ = std::fs::create_dir_all(meta_dir(&new_canon));
         let new_art = art_dir(&new_canon);
@@ -3744,10 +4007,21 @@ impl DownloadManager {
         let _ = scope.allow_directory(&new_art, true);
 
         let mut moved_files = 0usize;
-        for sub in ["Movies", "Series", "Anime"] {
-            moved_files += move_path_recursive(&old_root.join(sub), &new_canon.join(sub))?;
+        let mut moved_paths = Vec::new();
+        let sources = ["Movies", "Series", "Anime"]
+            .map(|sub| (old_root.join(sub), new_canon.join(sub)))
+            .into_iter()
+            .chain([(art_dir(&old_root), new_art.clone())]);
+        for (from, to) in sources {
+            match move_path_recursive(&from, &to, &mut moved_paths) {
+                Ok(n) => moved_files += n,
+                Err(e) => {
+                    undo_moves(&moved_paths);
+                    self.follow_stranded_files(&old_root, &new_canon);
+                    return Err(format!("The folder couldn't be moved, so your downloads stay where they were. {}", shown_error(e)));
+                }
+            }
         }
-        moved_files += move_path_recursive(&art_dir(&old_root), &new_art)?;
 
         for it in &mut old_items {
             it.file_path = rewrite_root_prefix(&it.file_path, &old_root, &new_canon);
@@ -3762,12 +4036,6 @@ impl DownloadManager {
             }
         }
         let new_canon_str = new_canon.to_string_lossy().into_owned();
-        for j in &mut old_jobs {
-            j.root = new_canon_str.clone();
-            if let Some(ref mut fp) = j.file_path {
-                *fp = rewrite_root_prefix(fp, &old_root, &new_canon);
-            }
-        }
 
         let mut merged_items = existing_idx.items;
         for it in old_items.into_iter().rev() {
@@ -3797,22 +4065,10 @@ impl DownloadManager {
             }
         }
 
-        let mut seen_jobs: HashSet<String> = old_jobs.iter().map(|j| j.id.clone()).collect();
         mark_interrupted(&mut existing_q.jobs);
-        for j in existing_q.jobs {
-            if seen_jobs.insert(j.id.clone()) {
-                old_jobs.push(j);
-            }
-        }
-
         let snap = {
             let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            g.root = Some(new_canon.clone());
-            g.items = merged_items;
-            g.jobs = old_jobs;
-            g.queue.clear();
-            g.pending_replace.clear();
-            Self::persist_locked(&g);
+            g.finish_move_locked(&old_root, &new_canon, merged_items, existing_q.jobs);
             DownloadSnapshot {
                 root: Some(new_canon_str),
                 jobs: g.jobs.iter().map(DownloadJobView::from).collect(),
@@ -3846,7 +4102,7 @@ impl DownloadManager {
         loop {
             let (id, job, sig) = {
                 let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                if g.active.len() >= MAX_CONCURRENT_JOBS {
+                if g.moving || g.active.len() >= MAX_CONCURRENT_JOBS {
                     break;
                 }
                 let Some(next_id) = g.queue.pop_front() else {
@@ -3860,7 +4116,7 @@ impl DownloadManager {
                 };
                 let sig = JobSignals::default();
                 g.active.insert(next_id.clone(), sig.clone());
-                crate::keep_awake::set_downloads_running(true);
+                keep_awake_for(g.active.len());
                 (next_id, job, sig)
             };
 
@@ -3870,7 +4126,7 @@ impl DownloadManager {
                 {
                     let mut g = mgr.state.lock().unwrap_or_else(|e| e.into_inner());
                     g.active.remove(&id);
-                    crate::keep_awake::set_downloads_running(!g.active.is_empty());
+                    keep_awake_for(g.active.len());
                     if sig.resume_requested.swap(false, Ordering::Relaxed) {
                         if let Some(j) = g.jobs.iter().find(|j| j.id == id) {
                             if j.status == DownloadStatus::Queued && !g.queue.iter().any(|q| q == &id) {
@@ -3930,10 +4186,76 @@ impl DownloadManager {
         }
     }
 
+    fn update_keep_awake(&self) {
+        let g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        keep_awake_for(g.active.len());
+    }
+
+    /// The video of `job` is complete at `path`: from here on a restart only repeats the finishing steps.
+    fn note_finished(&self, job: &mut DownloadJob, path: &Path, subtitles: &[HlsSubtitleRendition]) {
+        let finished = Some(FinishedFile { path: path.to_string_lossy().into_owned(), subtitles: subtitles.to_vec() });
+        if job.finished == finished {
+            return;
+        }
+        job.finished = finished.clone();
+        self.update_job(&job.id, true, |j| j.finished = finished);
+    }
+
+    /// A download failed with `msg`. Lost internet isn't the server's fault: wait for it with the
+    /// data kept, however long it takes. `true`: carry on with the same server.
+    async fn ride_out_outage(
+        &self,
+        job: &DownloadJob,
+        msg: &str,
+        tries: &mut SameServerTries,
+        sig: &JobSignals,
+    ) -> Result<bool, JobStop> {
+        let reachable = tokio::select! {
+            stop = wait_interrupt(sig) => return Err(stop),
+            ok = internet_reachable(job) => ok,
+        };
+        if reachable {
+            let bytes = {
+                let g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                g.jobs.iter().find(|j| j.id == job.id).map_or(0, |j| j.bytes_downloaded)
+            };
+            if !is_connection_error(msg) || !tries.again(bytes) {
+                return Ok(false);
+            }
+            self.update_job(&job.id, true, |j| {
+                j.stage = Some(format!("Connection lost · trying {} again…", j.provider_name));
+                j.speed_bps = 0;
+                j.eta_sec = None;
+            });
+            sleep_interruptible(sig, RETRY_UNIT * tries.count * 3).await?;
+            return Ok(true);
+        }
+
+        self.update_job(&job.id, true, |j| {
+            j.stage = Some("Waiting for the internet…".into());
+            j.speed_bps = 0;
+            j.eta_sec = None;
+        });
+        let _waiting = WaitingForNetwork::new(self);
+        let mut wait = RETRY_UNIT * 3;
+        loop {
+            sleep_interruptible(sig, wait).await?;
+            let back = tokio::select! {
+                stop = wait_interrupt(sig) => return Err(stop),
+                ok = internet_reachable(job) => ok,
+            };
+            if back {
+                return Ok(true);
+            }
+            wait = (wait * 2).min(RETRY_UNIT * 20);
+        }
+    }
+
     async fn run_job(&self, mut job: DownloadJob, sig: JobSignals) {
         let root = PathBuf::from(&job.root);
         let mut best_low_res: Option<(u32, DownloadFallbackSource)> = None;
         let mut allow_below_target = job.allow_below_target;
+        let mut tries = SameServerTries::default();
         loop {
             self.update_job(&job.id, true, |j| {
                 j.status = DownloadStatus::Downloading;
@@ -3947,18 +4269,53 @@ impl DownloadManager {
                 j.error = None;
             });
 
-            let outcome = if job.kind == "hls" {
+            let fetched = if let Some(saved) = finished_file(&job) {
+                Ok(saved)
+            } else if job.kind == "hls" {
                 self.run_hls_job(&mut job, &root, &sig, allow_below_target).await
             } else if job.kind == "dash" {
                 self.run_dash_job(&mut job, &root, &sig, allow_below_target).await
             } else {
-                match self.run_direct_job(&mut job, &root, &sig, allow_below_target).await {
-                    Ok((dl_path, dl_size)) => self
-                        .maybe_remux_direct_to_preferred_format(&job, &dl_path, dl_size, &sig)
-                        .await
-                        .map(|(conv_path, conv_size)| (conv_path, conv_size, Vec::new())),
-                    Err(stop) => Err(stop),
+                self.run_direct_job(&mut job, &root, &sig, allow_below_target)
+                    .await
+                    .map(|(path, size)| (path, size, Vec::new()))
+            };
+            let outcome = match fetched {
+                Ok((path, size, subs)) => {
+                    self.note_finished(&mut job, &path, &subs);
+                    if matches!(job.kind.as_str(), "hls" | "dash") {
+                        Ok((path, size, subs))
+                    } else {
+                        match self.maybe_remux_direct_to_preferred_format(&job, &path, size, &sig).await {
+                            Ok((conv_path, conv_size)) => {
+                                self.note_finished(&mut job, &conv_path, &subs);
+                                Ok((conv_path, conv_size, subs))
+                            }
+                            Err(stop) => Err(stop),
+                        }
+                    }
                 }
+                Err(stop) => Err(stop),
+            };
+            let outcome = match outcome {
+                Err(JobStop::Failed(msg)) if !is_local_fatal_error(&msg) => {
+                    match self.ride_out_outage(&job, &msg, &mut tries, &sig).await {
+                        Ok(true) => {
+                            // The part already saved counts, with the size it was started with.
+                            let g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                            if let Some(j) = g.jobs.iter().find(|j| j.id == job.id) {
+                                job = j.clone();
+                            }
+                            continue;
+                        }
+                        Ok(false) => {
+                            tries = SameServerTries::default();
+                            Err(JobStop::Failed(msg))
+                        }
+                        Err(stop) => Err(stop),
+                    }
+                }
+                other => other,
             };
 
             // Post-download quality gate: if remote ffprobe failed or an encrypted/untagged stream
@@ -3978,6 +4335,20 @@ impl DownloadManager {
                         None
                     };
                     let probed_m = probed.unwrap_or_default();
+                    // A page, a "link expired" clip cut short, a broken file: nothing a player could open.
+                    let not_video = if probed_m.quality.is_none() && probed_m.video_codec_raw.is_none() {
+                        match app_opt.as_ref().and_then(|app| crate::ffmpeg_tool(app, "ffprobe").ok()) {
+                            Some(ffprobe) => {
+                                let p_c = final_path.clone();
+                                tauri::async_runtime::spawn_blocking(move || has_no_video(&ffprobe, &p_c))
+                                    .await
+                                    .unwrap_or(false)
+                            }
+                            None => false,
+                        }
+                    } else {
+                        false
+                    };
                     let post_reject = if !allow_below_target {
                         if let (Some(target), Some(actual_h)) = (
                             job.preferred_quality.filter(|&q| q > 0),
@@ -3994,7 +4365,10 @@ impl DownloadManager {
                     } else {
                         None
                     };
-                    if let Some((actual_height, target)) = post_reject {
+                    if not_video {
+                        let _ = tokio::fs::remove_file(&final_path).await;
+                        Err(JobStop::Failed("The server sent a file that isn't a playable video".into()))
+                    } else if let Some((actual_height, target)) = post_reject {
                         let _ = tokio::fs::remove_file(&final_path).await;
                         Err(JobStop::LowQuality { actual_height, target })
                     } else {
@@ -4180,8 +4554,9 @@ impl DownloadManager {
                                 let subs_c = subtitle_paths.clone();
                                 let cancel_c = sig.cancel.clone();
                                 let replaced_c = sig.replaced.clone();
+                                let pause_c = sig.pause.clone();
                                 match tauri::async_runtime::spawn_blocking(move || {
-                                    mux_subtitles_into_mkv(&ffmpeg, &p_c, &subs_c, &cancel_c, &replaced_c)
+                                    mux_subtitles_into_mkv(&ffmpeg, &p_c, &subs_c, &cancel_c, &replaced_c, &pause_c)
                                 })
                                 .await
                                 {
@@ -4311,13 +4686,17 @@ impl DownloadManager {
                         downloaded_at: now_ms(),
                         media_snapshot: job.media_snapshot.clone(),
                     };
+                    let mut superseded = Vec::new();
+                    let mut remaining = Vec::new();
                     let view = {
                         let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                        superseded.extend(g.items.iter().filter(|it| is_superseded_by(it, &entry)).cloned());
                         upsert_index_entry(&mut g.items, entry);
                         let mut out = None;
                         if let Some(j) = g.jobs.iter_mut().find(|j| j.id == job.id) {
                             j.status = DownloadStatus::Completed;
                             j.stage = Some("Saved offline".into());
+                            j.finished = None;
                             j.file_path = Some(final_str);
                             j.bytes_downloaded = final_size;
                             j.total_bytes = Some(final_size);
@@ -4334,10 +4713,16 @@ impl DownloadManager {
                             out = Some(DownloadJobView::from(&*j));
                         }
                         Self::persist_locked(&g);
+                        if !superseded.is_empty() {
+                            remaining = g.items.clone();
+                        }
                         out
                     };
                     if let Some(v) = view {
                         self.emit_job(&v);
+                    }
+                    for old in &superseded {
+                        remove_superseded_files(&root, old, &remaining);
                     }
                     break;
                 }
@@ -4596,7 +4981,7 @@ impl DownloadManager {
                         j.stage = Some("Failed".into());
                         j.speed_bps = 0;
                         j.eta_sec = None;
-                        j.error = Some(msg);
+                        j.error = Some(shown_error(msg));
                     });
                     break;
                 }
@@ -4666,6 +5051,21 @@ impl DownloadManager {
             .unwrap_or("video.mp4")
             .to_string();
         let mut part_path = folder.join(format!(".{file_name}.abxpart"));
+        // The link has no extension, but an earlier run learned from the server what the file is.
+        if init_ext == "mp4" && !part_path.is_file() {
+            for ext in ["mkv", "webm", "mov"] {
+                let (_, other_final) = resolve_target_paths(root, &req_meta, ext);
+                let other_part = other_final
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .map(|name| folder.join(format!(".{name}.abxpart")));
+                if let Some(other_part) = other_part.filter(|p| p.is_file()) {
+                    final_path = other_final;
+                    part_path = other_part;
+                    break;
+                }
+            }
+        }
 
         let mut downloaded = tokio::fs::metadata(&part_path)
             .await
@@ -4675,6 +5075,7 @@ impl DownloadManager {
         // The file's size as last seen, while the first answer to a resumed download is still due.
         let mut resumed_total = job.total_bytes.filter(|_| downloaded > 0);
         let mut reconnects = 0usize;
+        let mut most_bytes = downloaded;
         let mut last_emit = Instant::now();
         let mut win_start = Instant::now();
         let mut win_bytes = 0u64;
@@ -4682,6 +5083,15 @@ impl DownloadManager {
 
         loop {
             check_sig(sig)?;
+            // Every answer to a reconnect is checked against the size seen before: a link that expires
+            // halfway often leads to a short clip from then on.
+            if downloaded > 0 && resumed_total.is_none() {
+                resumed_total = total_bytes;
+            }
+            // All of it is here already: the app closed, or the line broke, right after the last byte.
+            if downloaded > 0 && resumed_total == Some(downloaded) {
+                break;
+            }
             let attempt_offset = downloaded;
             let mut rb = stream::apply(download_client().get(&job.url), &job.headers);
             if attempt_offset > 0 {
@@ -4702,7 +5112,7 @@ impl DownloadManager {
                             j.stage = Some(format!("Reconnecting ({reconnects}/{DIRECT_MAX_RECONNECTS})…"));
                             j.speed_bps = 0;
                         });
-                        sleep_interruptible(sig, Duration::from_secs(delay_s)).await?;
+                        sleep_interruptible(sig, RETRY_UNIT * delay_s as u32).await?;
                         continue;
                     }
                     return Err(JobStop::Failed(msg));
@@ -4715,7 +5125,7 @@ impl DownloadManager {
                             j.stage = Some(format!("Connection timed out · retry {reconnects}/{DIRECT_MAX_RECONNECTS}…"));
                             j.speed_bps = 0;
                         });
-                        sleep_interruptible(sig, Duration::from_secs(delay_s)).await?;
+                        sleep_interruptible(sig, RETRY_UNIT * delay_s as u32).await?;
                         continue;
                     }
                     return Err(JobStop::Failed("Server connection timed out".into()));
@@ -4760,7 +5170,7 @@ impl DownloadManager {
                         j.stage = Some(format!("Server HTTP {code} · retry {reconnects}/{DIRECT_MAX_RECONNECTS}…"));
                         j.speed_bps = 0;
                     });
-                    sleep_interruptible(sig, Duration::from_secs(delay_s)).await?;
+                    sleep_interruptible(sig, RETRY_UNIT * delay_s as u32).await?;
                     continue;
                 }
                 return Err(JobStop::Failed(msg));
@@ -4927,8 +5337,17 @@ impl DownloadManager {
             drop(file);
 
             if finished_eof {
-                break;
+                match total_bytes {
+                    Some(total) if downloaded < total => {
+                        interrupted_by_net = Some(format!("The server stopped early ({downloaded} of {total} bytes)"));
+                    }
+                    _ => break,
+                }
             }
+            if downloaded >= most_bytes.saturating_add(FRESH_PROGRESS_BYTES) {
+                reconnects = 0;
+            }
+            most_bytes = most_bytes.max(downloaded);
             if let Some(net_err) = interrupted_by_net {
                 if reconnects < DIRECT_MAX_RECONNECTS && total_bytes != Some(downloaded) {
                     reconnects += 1;
@@ -4938,7 +5357,7 @@ impl DownloadManager {
                         j.bytes_downloaded = downloaded;
                         j.speed_bps = 0;
                     });
-                    sleep_interruptible(sig, Duration::from_secs(delay_s)).await?;
+                    sleep_interruptible(sig, RETRY_UNIT * delay_s as u32).await?;
                     continue;
                 }
                 return Err(JobStop::Failed(net_err));
@@ -5232,7 +5651,7 @@ impl DownloadManager {
             if seg0_path.is_file() {
                 if let Some(ref map_uri) = seg0.map_uri {
                     let map_path = work_dir.join("vmap_probe.mp4");
-                    if download_single_segment(map_uri, None, &map_path, &job.headers, sig)
+                    if download_single_segment(map_uri, seg0.map_range, &map_path, &job.headers, sig)
                         .await
                         .is_ok()
                         && map_path.is_file()
@@ -5523,6 +5942,7 @@ impl DownloadManager {
         let pref_fmt = normalize_preferred_format(job.preferred_format.as_deref()).to_string();
         let cancel_c = sig.cancel.clone();
         let replaced_c = sig.replaced.clone();
+        let pause_c = sig.pause.clone();
         let final_out = tauri::async_runtime::spawn_blocking(move || {
             remux_local_hls(
                 &ffmpeg,
@@ -5533,6 +5953,7 @@ impl DownloadManager {
                 &pref_fmt,
                 &cancel_c,
                 &replaced_c,
+                &pause_c,
             )
         })
         .await
@@ -5626,7 +6047,8 @@ impl DownloadManager {
                             if let Ok(mut entries) = tokio::fs::read_dir(work_dir).await {
                                 while let Ok(Some(ent)) = entries.next_entry().await {
                                     let name = ent.file_name().to_string_lossy().into_owned();
-                                    if name.starts_with("vseg_") || name.starts_with("aseg_") {
+                                    // The init and key files belong to the old version of the video too.
+                                    if ["vseg_", "aseg_", "vinit_", "ainit_", "vkey_", "akey_"].iter().any(|p| name.starts_with(p)) {
                                         let _ = tokio::fs::remove_file(ent.path()).await;
                                     }
                                 }
@@ -5859,6 +6281,70 @@ fn cleanup_job_artifacts(job: &DownloadJob) {
             let _ = std::fs::remove_file(folder.join(format!(".{fname}.abxpart")));
         }
         let _ = std::fs::remove_dir_all(hls_work_dir(&folder, &job.id));
+    }
+    if let Some((path, ..)) = finished_file(job) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// The complete video an earlier run left behind for the finishing steps.
+fn finished_file(job: &DownloadJob) -> Option<(PathBuf, u64, Vec<HlsSubtitleRendition>)> {
+    if job.status == DownloadStatus::Completed {
+        return None;
+    }
+    let finished = job.finished.as_ref()?;
+    let path = ensure_path_inside_root(Path::new(&finished.path), Path::new(&job.root)).ok()?;
+    let size = path.metadata().ok().filter(|m| m.is_file())?.len();
+    (size >= DIRECT_MIN_VALID_BYTES).then(|| (path, size, finished.subtitles.clone()))
+}
+
+/// `new` takes the place of `old` in the list, in another file. Files the viewer put in the folder
+/// themself are never ours to delete.
+fn is_superseded_by(old: &DownloadedEntry, new: &DownloadedEntry) -> bool {
+    old.canonical_key == new.canonical_key
+        && old.season == new.season
+        && old.episode == new.episode
+        && old.audio == new.audio
+        && old.provider_id != "local-vault"
+        && normalize_cmp_path(Path::new(&old.file_path)) != normalize_cmp_path(Path::new(&new.file_path))
+}
+
+/// Deletes the older copy of an episode that was just saved again. One that is open right now stays.
+fn remove_superseded_files(root: &Path, old: &DownloadedEntry, remaining: &[DownloadedEntry]) {
+    let in_use = |p: &str| {
+        let key = normalize_cmp_path(Path::new(p));
+        remaining.iter().any(|it| {
+            normalize_cmp_path(Path::new(&it.file_path)) == key
+                || it.subtitle_paths.iter().any(|s| normalize_cmp_path(Path::new(s)) == key)
+        })
+    };
+    if in_use(&old.file_path) {
+        return;
+    }
+    let Ok(path) = ensure_path_inside_root(Path::new(&old.file_path), root) else { return };
+    if std::fs::remove_file(path).is_err() {
+        return;
+    }
+    for sub in old.subtitle_paths.iter().filter(|s| !in_use(s)) {
+        if let Ok(path) = ensure_path_inside_root(Path::new(sub), root) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// ffprobe looked at the file and found no picture in it. Not being able to look counts as fine.
+fn has_no_video(ffprobe: &Path, path: &Path) -> bool {
+    let mut cmd = crate::background_command(ffprobe);
+    cmd.args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name", "-of", "csv=p=0"]).arg(path);
+    match crate::run_background_output(&mut cmd) {
+        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim().is_empty(),
+        // Its own complaint about the file, as opposed to not starting at all or being stopped.
+        // A file it couldn't open (a virus scanner still has it, say) is not one without a picture.
+        Ok(out) => {
+            let locked = String::from_utf8_lossy(&out.stderr).contains("Permission denied") || std::fs::File::open(path).is_err();
+            out.status.code() == Some(1) && !out.stderr.is_empty() && !locked
+        }
+        Err(_) => false,
     }
 }
 
@@ -6235,16 +6721,16 @@ async fn download_aux_hls_assets(
 
     for seg in &pl.segments {
         check_sig(sig)?;
-        if let Some(ref uri) = seg.map_uri {
-            if !map_files.contains_key(uri) {
+        if let (Some(uri), Some(map_key)) = (&seg.map_uri, seg.map_key()) {
+            if !map_files.contains_key(&map_key) {
                 let fname = format!("{prefix}init_{map_idx}.mp4");
                 map_idx += 1;
                 let dest = work_dir.join(&fname);
                 let exists = tokio::fs::metadata(&dest).await.map(|m| m.len() > 0).unwrap_or(false);
                 if !exists {
-                    download_single_segment(uri, None, &dest, headers, sig).await?;
+                    download_single_segment(uri, seg.map_range, &dest, headers, sig).await?;
                 }
-                map_files.insert(uri.clone(), fname);
+                map_files.insert(map_key, fname);
             }
         }
         if let Some(ref k) = seg.key {
@@ -6263,6 +6749,14 @@ async fn download_aux_hls_assets(
         }
     }
     Ok((map_files, key_files))
+}
+
+/// The bytes of `chunk` (which starts `at` bytes into the file) that belong to `want` (offset, length).
+fn part_of_chunk(chunk: &[u8], at: u64, want: (u64, u64)) -> &[u8] {
+    let end = at + chunk.len() as u64;
+    let from = want.0.clamp(at, end) - at;
+    let to = want.0.saturating_add(want.1).clamp(at, end) - at;
+    &chunk[from as usize..to as usize]
 }
 
 async fn download_single_segment(
@@ -6303,6 +6797,12 @@ async fn download_single_segment(
 
         match send_res {
             Ok(mut res) if res.status().is_success() => {
+                // The whole file instead of the part asked for: pick the part out of it.
+                let cut_out = byte_range.filter(|_| res.status() != reqwest::StatusCode::PARTIAL_CONTENT);
+                if cut_out.is_some_and(|(off, _)| off > MAX_IGNORED_RANGE_SKIP) {
+                    return Err(JobStop::Failed("The server can't send parts of a file".into()));
+                }
+                let mut seen = 0u64;
                 let ct = res
                     .headers()
                     .get(reqwest::header::CONTENT_TYPE)
@@ -6343,7 +6843,16 @@ async fn download_single_segment(
                                 }
                             }
                             crate::pace::charge(chunk.len() as u64);
-                            buf.extend_from_slice(&chunk);
+                            match cut_out {
+                                None => buf.extend_from_slice(&chunk),
+                                Some(want) => {
+                                    buf.extend_from_slice(part_of_chunk(&chunk, seen, want));
+                                    seen += chunk.len() as u64;
+                                    if buf.len() as u64 >= want.1 {
+                                        break;
+                                    }
+                                }
+                            }
                         }
                         Ok(Ok(None)) => break,
                         Ok(Err(e)) => {
@@ -6359,6 +6868,8 @@ async fn download_single_segment(
 
                 if let Some(err) = stream_err {
                     last_err = err;
+                } else if cut_out.is_some_and(|(_, len)| (buf.len() as u64) < len) {
+                    last_err = "Segment read error: the server stopped early".into();
                 } else {
                     check_sig(sig)?;
                     if let Err(e) = tokio::fs::write(&part, &buf).await {
@@ -6440,6 +6951,11 @@ impl StallWatch {
         let bytes = process_io_bytes(child).unwrap_or_else(|| out_path.metadata().map(|m| m.len()).unwrap_or(0));
         self.stalled_at(bytes, Instant::now())
     }
+
+    /// It is being held back on purpose: that isn't standing still.
+    fn held(&mut self) {
+        self.since = Instant::now();
+    }
 }
 
 /// The first picture stream of `input` is HEVC. Unreadable counts as no.
@@ -6462,6 +6978,9 @@ fn wait_ffmpeg_child(
     replaced_flag: &AtomicBool,
     pause_flag: Option<&AtomicBool>,
 ) -> Result<(), JobStop> {
+    // Left running, it would go on writing to a file the next start of the app picks up again.
+    let _guard = crate::ActivePidGuard::new(child.id());
+    crate::remote_media::end_with_app(&child);
     let stderr_handle = spawn_bounded_stderr_drain(child.stderr.take());
     let mut watch = StallWatch::new();
     let status = loop {
@@ -6535,6 +7054,7 @@ fn remux_local_hls(
     preferred_format: &str,
     cancel_flag: &AtomicBool,
     replaced_flag: &AtomicBool,
+    pause_flag: &AtomicBool,
 ) -> Result<PathBuf, JobStop> {
     if replaced_flag.load(Ordering::Relaxed) {
         return Err(JobStop::Replaced);
@@ -6590,7 +7110,7 @@ fn remux_local_hls(
         let child = cmd
             .spawn()
             .map_err(|e| JobStop::Failed(format!("Failed to start FFmpeg remux: {e}")))?;
-        wait_ffmpeg_child(child, out_path, cancel_flag, replaced_flag, None)
+        wait_ffmpeg_child(child, out_path, cancel_flag, replaced_flag, Some(pause_flag))
     };
 
     let target = normalize_preferred_format(Some(preferred_format));
@@ -6671,11 +7191,14 @@ fn remux_direct_file(
         Err(stop @ (JobStop::Cancelled | JobStop::Replaced | JobStop::Paused | JobStop::LowQuality { .. })) => {
             return Err(stop);
         }
+        // The disk is full, say: the downloaded file stays, for a retry.
+        Err(JobStop::Failed(e)) if is_local_fatal_error(&e) => return Err(JobStop::Failed(e)),
         Err(JobStop::Failed(_)) => match pass(true) {
             Ok(()) => true,
             Err(stop @ (JobStop::Cancelled | JobStop::Replaced | JobStop::Paused | JobStop::LowQuality { .. })) => {
                 return Err(stop);
             }
+            Err(JobStop::Failed(e)) if is_local_fatal_error(&e) => return Err(JobStop::Failed(e)),
             Err(JobStop::Failed(_)) => false,
         },
     };
@@ -6700,6 +7223,7 @@ fn mux_subtitles_into_mkv(
     subtitle_paths: &[String],
     cancel_flag: &AtomicBool,
     replaced_flag: &AtomicBool,
+    pause_flag: &AtomicBool,
 ) -> Result<Option<u64>, JobStop> {
     use std::process::Stdio;
 
@@ -6762,7 +7286,7 @@ fn mux_subtitles_into_mkv(
     let child = cmd
         .spawn()
         .map_err(|e| JobStop::Failed(format!("Failed starting subtitle MKV mux: {e}")))?;
-    match wait_ffmpeg_child(child, &tmp_mkv, cancel_flag, replaced_flag, None) {
+    match wait_ffmpeg_child(child, &tmp_mkv, cancel_flag, replaced_flag, Some(pause_flag)) {
         Ok(()) => {
             if tmp_mkv.metadata().map(|m| m.len() >= 1024).unwrap_or(false) {
                 if std::fs::rename(&tmp_mkv, mkv_path).is_ok() {
@@ -6894,9 +7418,12 @@ fn run_dash_ffmpeg(
         let mut child = cmd
             .spawn()
             .map_err(|e| JobStop::Failed(format!("Failed starting DASH FFmpeg download: {e}")))?;
+        let _guard = crate::ActivePidGuard::new(child.id());
+        crate::remote_media::end_with_app(&child);
         let stderr_handle = spawn_bounded_stderr_drain(child.stderr.take());
         let stdout = child.stdout.take();
         let mut watch = StallWatch::new();
+        let mut pace = crate::pace::ProcessPace::new();
         let (tx, rx) = std::sync::mpsc::channel::<(Option<u64>, Option<f64>)>();
         if let Some(out) = stdout {
             std::thread::spawn(move || {
@@ -6953,6 +7480,10 @@ fn run_dash_ffmpeg(
                 };
                 cb(b, pct);
             }
+            // Streams are copied as they are, so the file grows by what was downloaded.
+            if pace.tick(&child, out_p.metadata().map(|m| m.len()).unwrap_or(0)) {
+                watch.held();
+            }
             if watch.stalled(&child, out_p) {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -6964,7 +7495,7 @@ fn run_dash_ffmpeg(
             }
             match child.try_wait() {
                 Ok(Some(st)) => break st,
-                Ok(None) => std::thread::sleep(Duration::from_millis(200)),
+                Ok(None) => std::thread::sleep(Duration::from_millis(100)),
                 Err(e) => {
                     let _ = child.kill();
                     let _ = child.wait();
@@ -7729,7 +8260,7 @@ pub async fn download_switch_source(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn download_clear_failed() -> DownloadSnapshot {
     manager().clear_failed()
 }
@@ -7764,12 +8295,12 @@ pub async fn download_resume_interrupted(app: tauri::AppHandle, ids: Option<Vec<
     manager().resume_interrupted(&app, ids.as_deref())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn download_cancel(id: String) -> Result<(), String> {
     manager().cancel(&id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn download_cancel_all(canonical_key: Option<String>, season: Option<u32>) -> DownloadSnapshot {
     manager().cancel_all(canonical_key.as_deref(), season)
 }
@@ -7886,6 +8417,37 @@ fn prune_empty_vault_dirs(dir: &Path, root: &Path) {
     }
 }
 
+/// Files of a download that isn't in the list yet: they are not strays to be adopted.
+fn unlisted_job_paths(job: &DownloadJob) -> Vec<String> {
+    if job.status == DownloadStatus::Completed {
+        return Vec::new();
+    }
+    [job.file_path.as_deref(), job.finished.as_ref().map(|f| f.path.as_str())]
+        .into_iter()
+        .flatten()
+        .map(|p| normalize_cmp_path(Path::new(p)))
+        .collect()
+}
+
+/// Brings a tidied copy of the list back into the live one, which downloads and the viewer may
+/// have changed since the copy (`before`: its ids) was taken.
+fn merge_tidied(live: &[DownloadedEntry], jobs: &[DownloadJob], before: &HashSet<String>, tidied: Vec<DownloadedEntry>) -> Vec<DownloadedEntry> {
+    let live_ids: HashSet<&str> = live.iter().map(|it| it.id.as_str()).collect();
+    let new_since: Vec<DownloadedEntry> = live.iter().filter(|it| !before.contains(&it.id)).cloned().collect();
+    let mut taken: HashSet<String> = jobs.iter().flat_map(unlisted_job_paths).collect();
+    taken.extend(new_since.iter().map(|it| normalize_cmp_path(Path::new(&it.file_path))));
+    let kept = tidied.into_iter().filter(|it| {
+        if before.contains(&it.id) {
+            live_ids.contains(it.id.as_str())
+        } else {
+            !taken.contains(&normalize_cmp_path(Path::new(&it.file_path)))
+        }
+    });
+    let mut out = new_since;
+    out.extend(kept);
+    out
+}
+
 pub(crate) fn organize_vault_root(
     root: &Path,
     items: &mut Vec<DownloadedEntry>,
@@ -7898,9 +8460,7 @@ pub(crate) fn organize_vault_root(
         .collect();
     let active_paths: HashSet<String> = jobs
         .iter()
-        .filter(|j| j.status != DownloadStatus::Completed)
-        .filter_map(|j| j.file_path.as_deref())
-        .map(|p| normalize_cmp_path(Path::new(p)))
+        .flat_map(unlisted_job_paths)
         .collect();
 
     normalize_local_vault_entries(root, items);
@@ -8058,16 +8618,30 @@ pub async fn download_organize_vault(app: tauri::AppHandle) -> Result<OrganizeVa
     tauri::async_runtime::spawn_blocking(move || {
         let mgr = manager();
         mgr.reconcile_snapshot();
-        let mut g = mgr.state.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(root) = g.root.clone() else {
-            return Err("Choose a Downloads folder in Settings first.".into());
+        let Some(_busy) = FolderBusy::begin() else {
+            return Err("The downloads folder is still being moved or tidied. Try again in a moment.".into());
         };
-        let mut items = g.items.clone();
-        let mut jobs = g.jobs.clone();
+        // Looking into every file takes a while: running downloads and the app must not wait for it.
+        let (root, mut items, mut jobs) = {
+            let g = mgr.state.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(root) = g.root.clone() else {
+                return Err("Choose a Downloads folder in Settings first.".into());
+            };
+            (root, g.items.clone(), g.jobs.clone())
+        };
+        let before: HashSet<String> = items.iter().map(|it| it.id.clone()).collect();
+        let old_paths: HashMap<String, Option<String>> = jobs.iter().map(|j| (j.id.clone(), j.file_path.clone())).collect();
         let (moved_files, adopted_files) =
             organize_vault_root(&root, &mut items, &mut jobs, ffprobe.as_deref());
-        g.items = items;
-        g.jobs = jobs;
+        let mut g = mgr.state.lock().unwrap_or_else(|e| e.into_inner());
+        g.items = merge_tidied(&g.items, &g.jobs, &before, items);
+        for tidied in jobs {
+            if let Some(j) = g.jobs.iter_mut().find(|j| j.id == tidied.id) {
+                if old_paths.get(&j.id) == Some(&j.file_path) {
+                    j.file_path = tidied.file_path;
+                }
+            }
+        }
         DownloadManager::persist_locked(&g);
         let scope = app.asset_protocol_scope();
         for it in &g.items {
@@ -8300,6 +8874,65 @@ seg2.m4s
         let done = 60 * 500 * 1024 * 1024;
         assert!(!watch.stalled_at(done + 400, at(3600 + 119)));
         assert!(watch.stalled_at(done + 900, at(3600 + 121)));
+    }
+
+    /// Needs the bundled tools, like the test below.
+    #[test]
+    #[ignore]
+    fn a_dash_download_keeps_to_the_limit_and_still_stops_at_once() {
+        let ffmpeg = PathBuf::from(std::env::var_os("ABX_FFMPEG").expect("ABX_FFMPEG"));
+        let dir = std::env::temp_dir().join(format!("abx-dash-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(crate::background_command(&ffmpeg)
+            .current_dir(&dir)
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=24:d=20", "-pix_fmt", "yuv420p", "-c:v", "libopenh264", "-b:v", "3M", "-g", "24", "-seg_duration", "1", "-f", "dash", "film.mpd"])
+            .status()
+            .unwrap()
+            .success());
+        // A server that needs a moment for each piece: read from disk, it would be over in one gulp.
+        let files = dir.clone();
+        let server = TestServer::start(0, move |req| {
+            std::thread::sleep(Duration::from_millis(60));
+            let name = req.split_whitespace().nth(1).unwrap_or("/").trim_start_matches('/');
+            let body = std::fs::read(files.join(name)).unwrap_or_default();
+            let mut res = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).into_bytes();
+            res.extend(body);
+            res
+        });
+        let url = format!("http://127.0.0.1:{}/film.mpd", server.port);
+        let off = AtomicBool::new(false);
+        let out = dir.join("film.mp4");
+        let run = |pause: &AtomicBool| {
+            let t = Instant::now();
+            let done = run_dash_ffmpeg(&ffmpeg, &url, &Hdrs::default(), 0, None, "mp4", &out, Some(20.0), &off, &off, pause, |_, _| {});
+            (done, t.elapsed())
+        };
+
+        let (done, free) = run(&off);
+        assert!(done.is_ok());
+        let size = out.metadata().unwrap().len();
+
+        // Slow enough to need about six seconds.
+        crate::pace::download_pace(size / 6);
+        let (done, slow) = run(&off);
+        assert!(done.is_ok());
+        assert!(out.metadata().unwrap().len().abs_diff(size) < 1024, "the held copy is whole");
+        assert!(slow > free + Duration::from_secs(2), "free {free:?}, limited {slow:?}");
+
+        // Far too slow to finish: held for good, until the viewer pauses it.
+        crate::pace::download_pace(size / 600);
+        let pause = AtomicBool::new(false);
+        let (done, took) = std::thread::scope(|sc| {
+            sc.spawn(|| {
+                std::thread::sleep(Duration::from_secs(2));
+                pause.store(true, Ordering::Relaxed);
+            });
+            run(&pause)
+        });
+        crate::pace::download_pace(0);
+        assert!(matches!(done, Err(JobStop::Paused)));
+        assert!(took >= Duration::from_secs(2) && took < Duration::from_secs(12), "{took:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Needs the bundled tools: `ABX_FFMPEG=<ffmpeg.exe> cargo test -- --ignored`.
@@ -8582,6 +9215,7 @@ seg2.m4s
             eta_sec: Some(20),
             percent: 30.0,
             file_path: None,
+            finished: None,
             error: Some("HTTP 403".into()),
             created_at: 1,
             updated_at: 2,
@@ -8670,7 +9304,7 @@ seg2.m4s
         let src_file = ep_dir.join("Andor - S01E01.mp4");
         std::fs::write(&src_file, b"video-bytes-12345").unwrap();
 
-        let count = move_path_recursive(&old_dir.join("Series"), &new_dir.join("Series")).unwrap();
+        let count = move_path_recursive(&old_dir.join("Series"), &new_dir.join("Series"), &mut Vec::new()).unwrap();
         assert_eq!(count, 1);
         assert!(!src_file.exists());
         let dst_file = new_dir.join("Series").join("Andor (2022)").join("Season 01").join("Andor - S01E01.mp4");
@@ -8740,6 +9374,7 @@ seg2.m4s
                 eta_sec: Some(5),
                 percent: 25.0,
                 file_path: None,
+                finished: None,
                 error: None,
                 created_at: 1,
                 updated_at: 1,
@@ -9268,6 +9903,7 @@ seg2.m4s
                         byte_range: None,
                         discontinuity: false,
                         map_uri: None,
+                        map_range: None,
                         key: None,
                     },
                     HlsSegment {
@@ -9277,6 +9913,7 @@ seg2.m4s
                         byte_range: None,
                         discontinuity: false,
                         map_uri: None,
+                        map_range: None,
                         key: None,
                     },
                 ],
@@ -9522,6 +10159,42 @@ seg2.m4s
     }
 
     #[test]
+    fn a_folder_move_keeps_finished_files_and_what_changed_meanwhile() {
+        let (old, new) = (Path::new("C:/Old"), Path::new("D:/New"));
+        let mut arrived = staged("arrived", DownloadStatus::Paused, MOVE_PAUSE_STAGE);
+        arrived.root = "C:/Old".into();
+        arrived.finished = Some(FinishedFile { path: "C:/Old/Movies/.film.mp4.abxpart".into(), subtitles: Vec::new() });
+        let mut g = ManagerState {
+            root: Some(old.into()),
+            // "added" was put in the queue while the files moved.
+            jobs: vec![staged("added", DownloadStatus::Queued, "Queued"), arrived],
+            queue: ["added".to_string()].into(),
+            ..Default::default()
+        };
+        g.finish_move_locked(old, new, Vec::new(), vec![staged("arrived", DownloadStatus::Failed, "Old copy"), staged("there", DownloadStatus::Failed, "Failed")]);
+        assert_eq!(g.jobs.iter().map(|j| j.id.as_str()).collect::<Vec<_>>(), ["added", "arrived", "there"]);
+        assert_eq!(g.queue, ["added"]);
+        assert!(g.jobs[..2].iter().all(|j| Path::new(&j.root) == new));
+        let kept = &g.jobs[1].finished.as_ref().unwrap().path;
+        assert_eq!(Path::new(kept), new.join("Movies/.film.mp4.abxpart"));
+    }
+
+    #[test]
+    fn nothing_starts_while_the_folder_moves() {
+        let mgr = Arc::new(DownloadManager::new());
+        {
+            let mut g = mgr.state.lock().unwrap();
+            g.moving = true;
+            g.queue.push_back("later".into());
+        }
+        mgr.pump();
+        assert_eq!(mgr.state.lock().unwrap().queue.len(), 1);
+        drop(MoveHold(&mgr));
+        let g = mgr.state.lock().unwrap();
+        assert!(!g.moving && g.queue.is_empty());
+    }
+
+    #[test]
     fn only_jobs_the_app_interrupted_resume_and_only_once() {
         let mut g = ManagerState {
             // Newest first, as `enqueue` keeps them.
@@ -9529,7 +10202,7 @@ seg2.m4s
                 staged("ep3", DownloadStatus::Paused, RESTART_PAUSE_STAGE),
                 staged("viewer", DownloadStatus::Paused, "Paused"),
                 staged("viewer_finishing", DownloadStatus::Paused, "Paused (awaiting finish)"),
-                staged("moved", DownloadStatus::Paused, "Paused for folder move"),
+                staged("moved", DownloadStatus::Paused, MOVE_PAUSE_STAGE),
                 staged("failed", DownloadStatus::Failed, "Failed"),
                 staged("asking", DownloadStatus::AwaitingQuality, "No 4K found"),
                 staged("done", DownloadStatus::Completed, "Saved offline"),
@@ -9545,11 +10218,11 @@ seg2.m4s
         assert!(pump);
         // ...then the start-up resume takes the rest, oldest first, and leaves that one alone.
         let (views, _) = g.resume_interrupted_locked(None);
-        assert_eq!(views.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(), ["ep1", "ep3"]);
-        assert_eq!(g.queue, ["ep2", "ep1", "ep3"]);
+        assert_eq!(views.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(), ["ep1", "moved", "ep3"]);
+        assert_eq!(g.queue, ["ep2", "ep1", "moved", "ep3"]);
         let (views, pump) = g.resume_interrupted_locked(None);
         assert!(views.is_empty() && !pump);
-        assert_eq!(g.queue.len(), 3);
+        assert_eq!(g.queue.len(), 4);
         assert_eq!(g.jobs[1].status, DownloadStatus::Paused);
         assert_eq!(g.jobs[1].stage.as_deref(), Some("Paused"));
     }
@@ -9609,5 +10282,454 @@ seg2.m4s
         assert!(!resumed_link_changed(GB, GB, 416, None));
         // Refusals have their own handling.
         assert!(!resumed_link_changed(GB, GB / 2, 403, Some(120)));
+    }
+
+    /* ---- downloads against a local server ---- */
+
+    fn header<'a>(request: &'a str, name: &str) -> Option<&'a str> {
+        request.lines().find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.eq_ignore_ascii_case(name).then(|| v.trim())
+        })
+    }
+
+    /// Answers each request with the bytes `answer` makes of it, then closes. Stops when dropped.
+    struct TestServer {
+        port: u16,
+        stop: Arc<AtomicBool>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl TestServer {
+        fn start(port: u16, answer: impl Fn(&str) -> Vec<u8> + Send + 'static) -> Self {
+            use std::io::{Read, Write};
+            let listener = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            listener.set_nonblocking(true).unwrap();
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_c = stop.clone();
+            let thread = std::thread::spawn(move || {
+                while !stop_c.load(Ordering::Relaxed) {
+                    let Ok((mut sock, _)) = listener.accept() else {
+                        std::thread::sleep(Duration::from_millis(3));
+                        continue;
+                    };
+                    let _ = sock.set_nonblocking(false);
+                    let _ = sock.set_read_timeout(Some(Duration::from_secs(2)));
+                    let mut req = Vec::new();
+                    let mut buf = [0u8; 2048];
+                    while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match sock.read(&mut buf) {
+                            Ok(n) if n > 0 => req.extend_from_slice(&buf[..n]),
+                            _ => break,
+                        }
+                    }
+                    let _ = sock.write_all(&answer(&String::from_utf8_lossy(&req)));
+                    let _ = sock.shutdown(std::net::Shutdown::Write);
+                    // Read what is left, or Windows resets the connection before the answer arrives.
+                    while matches!(sock.read(&mut buf), Ok(n) if n > 0) {}
+                }
+            });
+            Self { port, stop, thread: Some(thread) }
+        }
+
+        fn url(&self) -> String {
+            format!("http://127.0.0.1:{}/film.mp4", self.port)
+        }
+    }
+
+    impl Drop for TestServer {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+            if let Some(t) = self.thread.take() {
+                let _ = t.join();
+            }
+        }
+    }
+
+    fn film(len: usize) -> Vec<u8> {
+        (0..len).map(|i| (i * 7 + i / 251) as u8).collect()
+    }
+
+    /// `body` from the byte the request asks for, but only `most` bytes of it before the line drops.
+    fn serve(request: &str, body: &[u8], most: usize) -> Vec<u8> {
+        let from = header(request, "range")
+            .and_then(|r| r.strip_prefix("bytes=")?.split('-').next()?.parse::<usize>().ok());
+        let start = from.unwrap_or(0);
+        let head = match from {
+            Some(f) => format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {f}-{}/{}\r\nContent-Length: {}\r\n",
+                body.len() - 1,
+                body.len(),
+                body.len() - f
+            ),
+            None => format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n", body.len()),
+        };
+        let mut out = format!("{head}Content-Type: video/mp4\r\nConnection: close\r\n\r\n").into_bytes();
+        if !request.starts_with("HEAD") {
+            out.extend_from_slice(&body[start..(start + most).min(body.len())]);
+        }
+        out
+    }
+
+    fn temp_root(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("abx-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn film_job(root: &Path, url: String) -> DownloadJob {
+        DownloadJob {
+            root: root.to_string_lossy().into_owned(),
+            url,
+            kind: "mp4".into(),
+            title: "Film".into(),
+            media_kind: "movie".into(),
+            is_film: true,
+            season: None,
+            episode: None,
+            quality: None,
+            preferred_quality: None,
+            requested_quality: None,
+            preferred_format: Some("mp4".into()),
+            bytes_downloaded: 0,
+            total_bytes: None,
+            fallbacks: Vec::new(),
+            subtitles: Vec::new(),
+            tried_providers: Vec::new(),
+            tried_urls: Vec::new(),
+            finished: None,
+            file_path: None,
+            ..quality_job("best", 1080)
+        }
+    }
+
+    /// Runs `job` to its end and returns what became of it.
+    fn run_to_end(job: DownloadJob) -> (DownloadManager, DownloadJob) {
+        let mgr = DownloadManager::new();
+        {
+            let mut g = mgr.state.lock().unwrap();
+            g.root = Some(PathBuf::from(&job.root));
+            g.jobs.push(job.clone());
+        }
+        let id = job.id.clone();
+        tauri::async_runtime::block_on(async {
+            tokio::time::timeout(Duration::from_secs(20), mgr.run_job(job, JobSignals::default())).await.expect("the download ends")
+        });
+        let after = mgr.state.lock().unwrap().jobs.iter().find(|j| j.id == id).cloned().unwrap();
+        (mgr, after)
+    }
+
+    #[test]
+    fn a_connection_that_keeps_dropping_still_gets_the_whole_file() {
+        let root = temp_root("drops");
+        let body = film(900_000);
+        let served = body.clone();
+        let server = TestServer::start(0, move |req| serve(req, &served, 300_000));
+        let (_, job) = run_to_end(film_job(&root, server.url()));
+        assert_eq!(job.status, DownloadStatus::Completed, "{:?}", job.error);
+        assert_eq!(std::fs::read(job.file_path.unwrap()).unwrap(), body);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn backup(url: &str) -> DownloadFallbackSource {
+        DownloadFallbackSource {
+            provider_id: "backup".into(),
+            provider_name: "Backup".into(),
+            url: url.into(),
+            kind: "mp4".into(),
+            headers: Hdrs::default(),
+            quality: None,
+            subtitles: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn losing_the_internet_waits_and_keeps_the_server_and_the_data() {
+        let root = temp_root("outage");
+        let body = film(900_000);
+        let served = body.clone();
+        let lost_at = Mutex::new(None::<Instant>);
+        let ranges = Arc::new(Mutex::new(Vec::<String>::new()));
+        let ranges_c = ranges.clone();
+        let server = TestServer::start(0, move |req| {
+            let mut lost_at = lost_at.lock().unwrap();
+            match *lost_at {
+                None => {
+                    *lost_at = Some(Instant::now());
+                    serve(req, &served, 400_000)
+                }
+                // No answer at all, to anything.
+                Some(t) if t.elapsed() < Duration::from_millis(900) => Vec::new(),
+                Some(_) => {
+                    if !req.starts_with("HEAD") {
+                        ranges_c.lock().unwrap().push(header(req, "range").unwrap_or("").to_string());
+                    }
+                    serve(req, &served, usize::MAX / 2)
+                }
+            }
+        });
+        let mut job = film_job(&root, server.url());
+        // Would take over, and start from zero, if the outage counted against the server.
+        job.fallbacks = vec![backup("http://127.0.0.1:9/other.mp4")];
+        let (_, job) = run_to_end(job);
+        assert_eq!(job.status, DownloadStatus::Completed, "{:?}", job.error);
+        assert_ne!(job.provider_id, "backup");
+        assert_eq!(*ranges.lock().unwrap(), ["bytes=400000-"]);
+        assert_eq!(std::fs::read(job.file_path.unwrap()).unwrap(), body);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_link_that_expires_halfway_is_not_glued_to_the_film() {
+        let root = temp_root("expired");
+        let (body, clip) = (film(900_000), film(120_000));
+        let (served, first) = (body.clone(), AtomicBool::new(true));
+        let server = TestServer::start(0, move |req| {
+            if first.swap(false, Ordering::Relaxed) {
+                serve(req, &served, 400_000)
+            } else if req.contains("/backup.mp4") {
+                serve(req, &served, usize::MAX / 2)
+            } else {
+                // From now on the link leads to a short "expired" clip.
+                let whole = req.replace("range", "x-ignored").replace("Range", "x-ignored");
+                serve(&whole, &clip, usize::MAX / 2)
+            }
+        });
+        let mut job = film_job(&root, server.url());
+        job.fallbacks = vec![backup(&format!("http://127.0.0.1:{}/backup.mp4", server.port))];
+        let (_, job) = run_to_end(job);
+        assert_eq!(job.status, DownloadStatus::Completed, "{:?}", job.error);
+        assert_eq!(job.provider_id, "backup");
+        assert_eq!(std::fs::read(job.file_path.unwrap()).unwrap(), body);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_dead_server_is_left_for_the_backup() {
+        let root = temp_root("dead");
+        let body = film(200_000);
+        let served = body.clone();
+        let server = TestServer::start(0, move |req| {
+            if req.contains("/backup.mp4") { serve(req, &served, usize::MAX / 2) } else { Vec::new() }
+        });
+        let mut job = film_job(&root, server.url());
+        job.fallbacks = vec![backup(&format!("http://127.0.0.1:{}/backup.mp4", server.port))];
+        let (_, job) = run_to_end(job);
+        assert_eq!(job.status, DownloadStatus::Completed, "{:?}", job.error);
+        assert_eq!(job.provider_id, "backup");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn closing_the_app_in_the_finishing_steps_does_not_download_again() {
+        let root = temp_root("finishing");
+        let body = film(200_000);
+        let saved = root.join("Movies").join("Film").join("Film.mp4");
+        std::fs::create_dir_all(saved.parent().unwrap()).unwrap();
+        std::fs::write(&saved, &body).unwrap();
+        // Nothing answers here: asking for the film again would fail.
+        let mut job = film_job(&root, "http://127.0.0.1:9/film.mp4".into());
+        job.finished = Some(FinishedFile { path: saved.to_string_lossy().into_owned(), subtitles: Vec::new() });
+        // It survives being saved to disk and read back.
+        let job: DownloadJob = serde_json::from_str(&serde_json::to_string(&job).unwrap()).unwrap();
+        let (mgr, job) = run_to_end(job);
+        assert_eq!(job.status, DownloadStatus::Completed, "{:?}", job.error);
+        assert_eq!(job.finished, None);
+        // Clearing the finished job from the list must not touch the film.
+        cleanup_job_artifacts(&job);
+        assert_eq!(std::fs::read(&mgr.state.lock().unwrap().items[0].file_path).unwrap(), body);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resuming_finds_the_part_file_whatever_type_the_first_run_learned() {
+        let root = temp_root("mkvpart");
+        let body = film(300_000);
+        let served = body.clone();
+        let ranges = Arc::new(Mutex::new(Vec::<String>::new()));
+        let ranges_c = ranges.clone();
+        let server = TestServer::start(0, move |req| {
+            ranges_c.lock().unwrap().push(header(req, "range").unwrap_or("").to_string());
+            serve(req, &served, usize::MAX / 2)
+        });
+        let mut job = film_job(&root, format!("http://127.0.0.1:{}/get?id=1", server.port));
+        job.preferred_format = Some("mkv".into());
+        let (_, target) = resolve_target_paths(&root, &start_req_from_job(&job), "mkv");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        let part = target.with_file_name(format!(".{}.abxpart", target.file_name().unwrap().to_str().unwrap()));
+        std::fs::write(&part, &body[..100_000]).unwrap();
+        job.total_bytes = Some(body.len() as u64);
+        let (_, job) = run_to_end(job);
+        assert_eq!(job.status, DownloadStatus::Completed, "{:?}", job.error);
+        assert_eq!(*ranges.lock().unwrap(), ["bytes=100000-"]);
+        assert_eq!(std::fs::read(&target).unwrap(), body);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_part_is_cut_out_when_the_server_sends_the_whole_file() {
+        let root = temp_root("wholefile");
+        let body = film(200_000);
+        let served = body.clone();
+        let server = TestServer::start(0, move |req| {
+            let whole = req.replace("range", "x-ignored").replace("Range", "x-ignored");
+            serve(&whole, &served, usize::MAX / 2)
+        });
+        let dest = root.join("vinit_0.mp4");
+        let got = tauri::async_runtime::block_on(download_single_segment(
+            &server.url(),
+            Some((1_000, 70_000)),
+            &dest,
+            &Hdrs::default(),
+            &JobSignals::default(),
+        ));
+        assert_eq!(got.ok(), Some(70_000));
+        assert_eq!(std::fs::read(&dest).unwrap(), body[1_000..71_000]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn init_parts_inside_the_video_file_keep_their_range_and_clear_parts_say_so() {
+        let text = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI=\"all.mp4\",BYTERANGE=\"720@0\"\n#EXT-X-KEY:METHOD=AES-128,URI=\"k\"\n#EXTINF:4,\n#EXT-X-BYTERANGE:1000@720\nall.mp4\n#EXT-X-DISCONTINUITY\n#EXT-X-KEY:METHOD=NONE\n#EXT-X-MAP:URI=\"all.mp4\",BYTERANGE=\"700@9000\"\n#EXTINF:4,\n#EXT-X-BYTERANGE:1000@9700\nall.mp4\n#EXT-X-ENDLIST\n";
+        let pl = parse_media_playlist(text, "https://cdn.example/v.m3u8").unwrap();
+        assert_eq!(pl.segments[0].map_range, Some((0, 720)));
+        assert_eq!(pl.segments[1].map_range, Some((9000, 700)));
+        let maps: HashMap<String, String> =
+            pl.segments.iter().enumerate().map(|(i, s)| (s.map_key().unwrap(), format!("vinit_{i}.mp4"))).collect();
+        assert_eq!(maps.len(), 2, "two init parts in one file are two files here");
+        let keys = HashMap::from([("https://cdn.example/k".to_string(), "vkey_0.key".to_string())]);
+        let local = build_local_m3u8(&pl, "vseg", &maps, &keys);
+        let after_break = local.split("#EXT-X-DISCONTINUITY").nth(1).unwrap();
+        assert!(after_break.contains("#EXT-X-KEY:METHOD=NONE"), "{local}");
+        assert!(after_break.contains("vinit_1.mp4"), "{local}");
+        // A playlist without keys doesn't mention them.
+        let plain = parse_media_playlist("#EXTM3U\n#EXTINF:4,\na.ts\n", "https://cdn.example/v.m3u8").unwrap();
+        assert!(!build_local_m3u8(&plain, "vseg", &HashMap::new(), &HashMap::new()).contains("EXT-X-KEY"));
+    }
+
+    #[test]
+    fn long_titles_keep_the_episode_number_and_the_tags() {
+        let root = Path::new("C:/D");
+        for title in ["\u{3042}".repeat(60), "A very long light novel title that goes on and on ".repeat(4)] {
+            let mut names = HashSet::new();
+            for ep in [1, 2] {
+                for audio in ["sub", "dub"] {
+                    let mut req = start_req_from_job(&quality_job("best", 1080));
+                    req.media_kind = "anime".into();
+                    req.title = title.clone();
+                    req.episode = Some(ep);
+                    req.episode_title = Some("The one where the name is long as well, of course".into());
+                    req.audio = Some(audio.into());
+                    req.quality = Some(1080);
+                    let (_, path) = resolve_target_paths(root, &req, "mkv");
+                    let name = path.file_stem().unwrap().to_str().unwrap().to_string();
+                    assert!(name.contains(&format!("S01E{ep:02}")) && name.ends_with("[1080p]"), "{name}");
+                    assert!(name.len() <= MAX_NAME_BYTES, "{name}");
+                    names.insert(name);
+                }
+            }
+            assert_eq!(names.len(), 4);
+        }
+        // A film's year and tags stay too.
+        let mut req = start_req_from_job(&quality_job("best", 1080));
+        (req.is_film, req.media_kind, req.title, req.year, req.quality) =
+            (true, "movie".into(), "Word ".repeat(40), Some(1999), Some(720));
+        let (_, path) = resolve_target_paths(root, &req, "mp4");
+        assert!(path.to_string_lossy().contains("(1999)"), "{path:?}");
+        // Ordinary names are what they always were.
+        (req.is_film, req.media_kind, req.title, req.episode_title) = (false, "tv".into(), "Show".into(), Some("Ash".into()));
+        let (_, path) = resolve_target_paths(root, &req, "mp4");
+        assert_eq!(path.file_name().unwrap().to_str(), Some("Show - S01E03 - Ash [720p].mp4"));
+    }
+
+    #[test]
+    fn a_full_or_missing_drive_is_recognised_in_any_language() {
+        for full in ["There is not enough space on the disk. (os error 112)", "Der Datentr\u{e4}ger ist voll (os error 112)"] {
+            assert!(is_local_fatal_error(full));
+            assert!(shown_error(full.into()).starts_with("Disk full"));
+        }
+        assert!(is_local_fatal_error("The system cannot find the path specified. (os error 3)"));
+        assert!(!is_local_fatal_error("connection reset (os error 10054)"));
+        assert_eq!(shown_error("HTTP 502".into()), "HTTP 502");
+    }
+
+    #[test]
+    fn one_server_gets_new_chances_only_while_data_keeps_coming() {
+        let mut tries = SameServerTries::default();
+        assert!(tries.again(0) && tries.again(0));
+        assert!(!tries.again(1000));
+        assert!(tries.again(FRESH_PROGRESS_BYTES + 1000));
+        // Starting over from zero is not progress.
+        assert!(tries.again(0));
+        assert!(!tries.again(FRESH_PROGRESS_BYTES));
+    }
+
+    #[test]
+    fn a_folder_move_that_fails_puts_everything_back() {
+        let base = temp_root("undo");
+        let (old, new) = (base.join("old"), base.join("new"));
+        std::fs::create_dir_all(old.join("Series/A")).unwrap();
+        std::fs::create_dir_all(new.join("Series/A")).unwrap();
+        std::fs::write(old.join("Series/A/1.mp4"), b"one").unwrap();
+        std::fs::write(new.join("Series/A/mine.mp4"), b"was here before").unwrap();
+        let mut moved = Vec::new();
+        assert_eq!(move_path_recursive(&old.join("Series"), &new.join("Series"), &mut moved), Ok(1));
+        assert!(!old.join("Series/A/1.mp4").exists());
+        undo_moves(&moved);
+        assert_eq!(std::fs::read(old.join("Series/A/1.mp4")).unwrap(), b"one");
+        assert!(new.join("Series/A/mine.mp4").is_file() && !old.join("Series/A/mine.mp4").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn tidying_keeps_what_happened_meanwhile() {
+        let entry = |id: &str, path: &str| {
+            let mut e = index_with(&[id]).items.remove(0);
+            e.file_path = path.into();
+            e
+        };
+        let before: HashSet<String> = ["a", "gone"].map(String::from).into();
+        // Meanwhile "gone" was deleted, "new" finished downloading and one job is in its last steps.
+        let live = [entry("new", "C:/V/new.mp4"), entry("a", "C:/V/a.mp4")];
+        let mut finishing = quality_job("best", 1080);
+        finishing.finished = Some(FinishedFile { path: "C:/V/last.mp4".into(), subtitles: Vec::new() });
+        let tidied = vec![
+            entry("a", "C:/V/A/a.mp4"),
+            entry("gone", "C:/V/gone.mp4"),
+            entry("adopted_1", "C:/V/new.mp4"),
+            entry("adopted_2", "C:/V/last.mp4"),
+            entry("adopted_3", "C:/V/own.mp4"),
+        ];
+        let merged = merge_tidied(&live, &[finishing], &before, tidied);
+        let got: Vec<(&str, &str)> = merged.iter().map(|e| (e.id.as_str(), e.file_path.as_str())).collect();
+        assert_eq!(got, [("new", "C:/V/new.mp4"), ("a", "C:/V/A/a.mp4"), ("adopted_3", "C:/V/own.mp4")]);
+    }
+
+    #[test]
+    fn saving_an_episode_again_removes_only_our_older_copy() {
+        let root = temp_root("again");
+        let entry = |id: &str, name: &str| {
+            let mut e = index_with(&[id]).items.remove(0);
+            e.file_path = root.join(name).to_string_lossy().into_owned();
+            std::fs::write(root.join(name), b"x").unwrap();
+            e
+        };
+        let (mut old, mut new) = (entry("old", "Film [720p].mp4"), entry("new", "Film [1080p].mp4"));
+        for (e, sub) in [(&mut old, "Film [720p].en.srt"), (&mut new, "Film [1080p].en.srt")] {
+            std::fs::write(root.join(sub), b"s").unwrap();
+            e.subtitle_paths = vec![root.join(sub).to_string_lossy().into_owned()];
+        }
+        assert!(is_superseded_by(&old, &new) && !is_superseded_by(&new, &new));
+        let mut own = old.clone();
+        own.provider_id = "local-vault".into();
+        assert!(!is_superseded_by(&own, &new), "the viewer's own file");
+        remove_superseded_files(&root, &old, std::slice::from_ref(&new));
+        let mut left: Vec<String> =
+            std::fs::read_dir(&root).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, ["Film [1080p].en.srt", "Film [1080p].mp4"]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

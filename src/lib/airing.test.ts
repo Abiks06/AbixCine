@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { getTrackingState } from "./airing";
 import { fmtAirBadge, fmtCountdown, fmtEpCode } from "./format";
-import type { ProgressEntry } from "./progress";
+import { removeProgress, restoreProgress, type ProgressEntry } from "./progress";
 import type { Media } from "./types";
 
 const BASE_MS = Date.UTC(2026, 10, 20, 12, 0, 0);
@@ -148,6 +148,51 @@ describe("getTrackingState caught-up and new-episode transitions", () => {
     );
     expect(state.kind).toBe("new-episode");
     expect(state.nextPlay).toEqual({ season: undefined, episode: 11 });
+  });
+
+  const watchedEps = (season: number, count: number) =>
+    Object.fromEntries(
+      Array.from({ length: count }, (_, i) => [
+        `s${season}:e${i + 1}`,
+        { season, episode: i + 1, position: 2400, duration: 2400, completed: true, updatedAt: BASE_MS - 86_400_000 },
+      ]),
+    );
+  const secondSeasonOut = {
+    key: ongoingShow.key,
+    ongoing: true,
+    airedCount: 5,
+    lastEpisode: { season: 2, episode: 5 },
+    checkedAt: BASE_MS,
+  };
+
+  it("isn't caught up on season 2 because all of season 1 was watched", () => {
+    const entry: ProgressEntry = {
+      media: ongoingShow, season: 2, episode: 1, position: 0, duration: 2400, upNext: true,
+      updatedAt: BASE_MS - 86_400_000, episodes: watchedEps(1, 10), schemaVersion: 2,
+    };
+    // Episodes are read from the saved history, which also joins a show's other keys.
+    const stateFor = (e: ProgressEntry) => {
+      removeProgress(ongoingShow.key);
+      restoreProgress(e);
+      return getTrackingState(ongoingShow, e, secondSeasonOut, BASE_MS);
+    };
+    const state = stateFor(entry);
+    expect(state.kind).toBe("watching");
+    expect(state.watchedCount).toBe(10);
+    expect(state.behindCount).toBe(5);
+    // Season 1 ticked off by hand, with no place kept.
+    expect(stateFor({ ...entry, upNext: undefined, season: 1, episode: 10 }).kind).toBe("watching");
+    const all = { ...entry, upNext: undefined, season: 2, episode: 5, episodes: { ...entry.episodes, ...watchedEps(2, 5) } };
+    expect(stateFor(all).kind).toBe("caught-up");
+    removeProgress(ongoingShow.key);
+  });
+
+  it("goes on with the first new episode when several came out", () => {
+    const entry: ProgressEntry = {
+      media: ongoingShow, season: 2, episode: 2, position: 0, duration: 2400, caughtUp: true,
+      updatedAt: BASE_MS - 86_400_000, episodes: watchedEps(2, 2), schemaVersion: 2,
+    };
+    expect(getTrackingState(ongoingShow, entry, secondSeasonOut, BASE_MS).nextPlay).toEqual({ season: 2, episode: 3 });
   });
 
   it("promotes a caught-up dateOnly show to new-episode on release day even before noon local time", () => {

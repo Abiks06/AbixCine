@@ -27,6 +27,8 @@ export const STREMIO_STORAGE_KEY = "abx.stremio.v1";
 
 const DEFAULT_TIMEOUT_MS = 8_000;
 const DEBRID_RESOLVE_CONCURRENCY = 4;
+/** When the Debrid part ends, counted from the start of the lookup (which itself gets 14 s). */
+const DEBRID_DONE_BY_MS = 12_500;
 /** Each resolution adds a torrent to the account: a pick plus two backups is plenty. */
 const DEBRID_MAX_CANDIDATES = 3;
 /** 4K releases fail more often (size, format), so someone who prefers 4K gets more of them to fall back on. */
@@ -180,7 +182,8 @@ async function fetchWithAbort(
       if (settled) return;
       settled = true;
       cleanup();
-      reject(new Error(`Stremio request timed out after ${timeoutMs}ms: ${url}`));
+      // Never the address: it can hold the addon's settings and keys.
+      reject(new Error("took too long to answer"));
     }, timeoutMs);
 
     signal?.addEventListener("abort", onAbort, { once: true });
@@ -833,7 +836,7 @@ async function queryAddonStreams(
     res = await fetchWithAbort(url, { Accept: "application/json" }, signal);
   } catch (err) {
     if (!signal?.aborted && !isAbortErr(err)) {
-      recordAddonStat(addon.id, { ok: false, ms: performance.now() - t0, error: err instanceof Error ? err.message : "unreachable" });
+      recordAddonStat(addon.id, { ok: false, ms: performance.now() - t0, error: err instanceof Error && err.message === "took too long to answer" ? err.message : "couldn't be reached" });
     }
     throw err;
   }
@@ -871,6 +874,7 @@ export async function resolveStremioStreams(
   signal?: AbortSignal,
 ): Promise<StremioStreamCandidate[]> {
   if (signal?.aborted) return [];
+  const startedAt = Date.now();
 
   const cfg = getStremioConfig(options?.settings);
   const addons = (options?.addons ?? cfg.addons).filter((a) => a.enabled !== false);
@@ -963,13 +967,19 @@ export async function resolveStremioStreams(
 
   const debridActive = Boolean(debrid && debrid.enabled !== false && debrid.apiKey.trim());
   const resolvedHashes = new Set<string>();
+  let refusal: string | undefined;
 
   // A preview (Title page) never adds magnets: each resolution creates a torrent in the user's
   // Debrid account. The session asks again, for real, once playback is requested.
   if (debridActive && debrid && !options?.warm) {
     const uniqueHashes = [...new Set(pendingTorrents.map((t) => t.infoHash))];
+    // One slow torrent must not cost the streams already found: stop here in time to return them.
+    const late = new AbortController();
+    const stop = () => late.abort();
+    signal?.addEventListener("abort", stop, { once: true });
+    const timer = setTimeout(stop, Math.max(1_000, DEBRID_DONE_BY_MS - (Date.now() - startedAt)));
     try {
-      const cacheMap = await checkDebridInstantCache(debrid.provider, debrid.apiKey, uniqueHashes, signal);
+      const cacheMap = await checkDebridInstantCache(debrid.provider, debrid.apiKey, uniqueHashes, late.signal);
       if (signal?.aborted) return candidates;
 
       const desiredQualities = new Set<number>([
@@ -1003,27 +1013,25 @@ export async function resolveStremioStreams(
 
       // A bad key or a rate limit applies to every remaining item: stop asking instead of
       // spending each one on the same refusal (and deepening the rate limit).
-      let blocked = false;
       const resolved = await mapWithConcurrency(cachedItems, DEBRID_RESOLVE_CONCURRENCY, async (item) => {
-        if (signal?.aborted || blocked) return null;
+        if (late.signal.aborted || refusal) return null;
         try {
           const res = await resolveDebridStream(
             debrid.provider,
             debrid.apiKey,
             item.magnetUri,
             item.stream.fileIdx,
-            signal,
+            late.signal,
             {
               filename: item.stream.behaviorHints?.filename,
-              ...(req.season != null ? { season: req.season } : {}),
-              ...(req.episode != null ? { episode: req.episode } : {}),
+              ...(numbered.season != null ? { season: numbered.season } : {}),
+              ...(numbered.episode != null ? { episode: numbered.episode } : {}),
             },
           );
           return { item, res };
         } catch (err) {
-          if (signal?.aborted || isAbortErr(err)) throw err;
-          const code = (err as { code?: string } | null)?.code;
-          if (code === "INVALID_KEY" || code === "RATE_LIMIT") blocked = true;
+          if (signal?.aborted) throw err;
+          refusal ??= debridRefusal(err);
           return null;
         }
       });
@@ -1058,8 +1066,12 @@ export async function resolveStremioStreams(
         });
       }
     } catch (err) {
-      if (signal?.aborted || isAbortErr(err)) return candidates;
+      if (signal?.aborted) return candidates;
+      refusal ??= debridRefusal(err);
       // Non-fatal Debrid error (invalid key, rate limit, network): keep any direct HTTP streams and fall through to torrentMode if enabled.
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", stop);
     }
   }
 
@@ -1088,7 +1100,18 @@ export async function resolveStremioStreams(
     }
   }
 
+  // Nothing to play because the Debrid service said no: say so. It isn't the addons' fault, so
+  // it doesn't count against them.
+  if (!candidates.length && refusal) throw Object.assign(new Error(refusal), { dependencyOutage: true });
   return candidates;
+}
+
+/** What to tell the viewer when the Debrid service turns every request down. */
+function debridRefusal(err: unknown): string | undefined {
+  const code = (err as { code?: string } | null)?.code;
+  if (code === "INVALID_KEY") return "Your Debrid key was refused. Check it in Settings.";
+  if (code === "RATE_LIMIT") return "Your Debrid service is limiting requests. Try again in a minute.";
+  return undefined;
 }
 
 export const stremioProvider: SourceProvider = {

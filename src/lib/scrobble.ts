@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 import { httpFetch } from "../sources/native";
 import type { MediaDetail } from "./types";
 import { isFilm } from "./types";
+import { resolveAnimeIds, resolveTmdbEpisode } from "./animeMapping";
 
 /**
  * Scrobbling: when you finish a film or an episode, tell the trackers you've connected.
@@ -84,11 +85,14 @@ export const connection = (s: Service) => store.conns[s];
 
 export function disconnect(s: Service) {
   const { [s]: _, ...rest } = store.conns;
-  save({ ...store, conns: rest });
+  // With no tracker left there is nobody to hold finishes for.
+  save({ ...store, conns: rest, ...(Object.keys(rest).length ? {} : { queue: [] }) });
 }
 
 function setConnection(s: Service, c: Connection) {
   save({ ...store, conns: { ...store.conns, [s]: c }, last: { ...store.last, [s]: { ok: true, at: Date.now(), note: "Connected" } } });
+  // Whatever finished while the old sign-in was refused goes now.
+  kick();
 }
 
 function note(s: Service, ok: boolean, msg?: string) {
@@ -153,6 +157,8 @@ const itemId = (w: Watched) =>
 /* ------------------------------------------------------------------ */
 
 class Offline extends Error {}
+/** The sign-in ran out: what was watched waits until the viewer connects again. */
+class SignedOut extends Error {}
 
 async function call(url: string, headers: Record<string, string>, method = "GET", body?: unknown) {
   let r;
@@ -177,7 +183,11 @@ const ANILIST = "https://graphql.anilist.co";
 
 async function anilistGql(token: string, query: string, variables: Record<string, unknown> = {}) {
   const r = await call(ANILIST, { Authorization: `Bearer ${token}` }, "POST", { query, variables });
-  if (r.status === 401 || r.status === 400) throw new Error(r.json?.errors?.[0]?.message ?? "AniList refused the token");
+  if (r.status === 401 || r.status === 400) {
+    const why: string = r.json?.errors?.[0]?.message ?? "AniList refused the token";
+    if (r.status === 401 || /token|unauthori[sz]ed/i.test(why)) throw new SignedOut("AniList sign-in expired: connect again");
+    throw new Error(why);
+  }
   if (r.status !== 200) throw new Error(`AniList answered ${r.status}`);
   return r.json?.data as Record<string, any>;
 }
@@ -301,12 +311,29 @@ function historyBody(w: Watched, anime: boolean) {
   return { shows: [{ title: w.title, ids: { tmdb: w.tmdb.id }, seasons: [{ number: w.season ?? 1, episodes: [{ number: w.episode, watched_at }] }] }] };
 }
 
+/** Trakt files anime the way TMDB does: find where this AniList entry's episode sits there. */
+async function withTmdb(w: Watched): Promise<Watched> {
+  if (w.tmdb || !w.anilistId) return w;
+  const key = `anilist:${w.anilistId}`;
+  const media = { key, kind: "anime" as const, title: w.title, overview: "", genres: [], anilistId: w.anilistId };
+  try {
+    if (w.film) {
+      const ids = await resolveAnimeIds({ media });
+      return ids.tmdbId && ids.tmdbKind === "movie" ? { ...w, tmdb: { kind: "movie", id: ids.tmdbId } } : w;
+    }
+    const at = await resolveTmdbEpisode({ media, episode: w.entryEpisode ?? w.episode ?? 1 });
+    return at ? { ...w, tmdb: { kind: "tv", id: at.tmdbId }, season: at.season, episode: at.episode } : w;
+  } catch {
+    throw new Offline("no anime mapping yet");
+  }
+}
+
 async function sendTrakt(c: Connection, w: Watched) {
-  const body = historyBody(w, false);
+  const body = historyBody(await withTmdb(w), false);
   if (!body) return "skip";
   const conn = await traktToken(c);
   const r = await call(`${TRAKT}/sync/history`, traktHeaders(conn), "POST", body);
-  if (r.status === 401 || r.status === 403) throw new Error("Trakt sign-in expired: connect again");
+  if (r.status === 401 || r.status === 403) throw new SignedOut("Trakt sign-in expired: connect again");
   if (r.status !== 201 && r.status !== 200) throw new Error(`Trakt answered ${r.status}`);
   return "ok";
 }
@@ -341,7 +368,7 @@ async function sendSimkl(c: Connection, w: Watched) {
   const body = historyBody(w, !!w.anilistId);
   if (!body) return "skip";
   const r = await call(`${SIMKL}/sync/history`, { "simkl-api-key": c.clientId, Authorization: `Bearer ${c.token}` }, "POST", body);
-  if (r.status === 401 || r.status === 403) throw new Error("SIMKL sign-in expired: connect again");
+  if (r.status === 401 || r.status === 403) throw new SignedOut("SIMKL sign-in expired: connect again");
   if (r.status !== 201 && r.status !== 200) throw new Error(`SIMKL answered ${r.status}`);
   return "ok";
 }
@@ -357,20 +384,32 @@ const senders: Record<Service, (c: Connection, w: Watched) => Promise<"ok" | "sk
 let running: Promise<void> | null = null;
 
 async function drain() {
-  // Each queued finish goes to every connected service it hasn't reached yet.
-  for (const w of [...store.queue]) {
-    let offline = false;
+  // A tracker that can't be reached, or wants signing in again, isn't asked again for the rest.
+  const resting = new Set<Service>();
+  const tried = new Set<string>();
+  // Each queued finish goes to every connected service it hasn't reached yet. Looked up anew each
+  // time, so one that joins the queue meanwhile goes too.
+  for (let w; (w = store.queue.find((q) => !tried.has(itemId(q)))); ) {
+    const now = w;
+    tried.add(itemId(now));
+    let waiting = false;
     for (const s of Object.keys(store.conns) as Service[]) {
       const c = store.conns[s];
       const id = `${s}:${itemId(w)}`;
       if (!c || store.sent.includes(id)) continue;
+      if (resting.has(s)) {
+        waiting = true;
+        continue;
+      }
       try {
         const r = await senders[s](c, w);
         save({ ...store, sent: [...store.sent, id].slice(-MAX_SENT) });
         if (r === "ok") note(s, true, `Sent: ${w.title}${w.episode != null && !w.film ? ` · episode ${w.entryEpisode ?? w.episode}` : ""}`);
       } catch (e) {
-        if (e instanceof Offline) {
-          offline = true;
+        if (e instanceof Offline || e instanceof SignedOut) {
+          waiting = true;
+          resting.add(s);
+          if (e instanceof SignedOut) note(s, false, e.message);
           continue;
         }
         // A refusal won't get better by retrying: record it and move on.
@@ -378,8 +417,8 @@ async function drain() {
         note(s, false, e instanceof Error ? e.message : "failed");
       }
     }
-    if (offline) return; // keep it (and the rest) for next time
-    save({ ...store, queue: store.queue.filter((q) => q !== w) });
+    if (waiting) continue; // kept for next time
+    save({ ...store, queue: store.queue.filter((q) => q !== now) });
   }
 }
 

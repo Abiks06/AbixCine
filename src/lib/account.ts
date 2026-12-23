@@ -26,6 +26,8 @@ interface AuthState {
    * expired, so they wait for that account and never go up to another one.
    */
   owner?: string;
+  /** Their address: the same person signing up again (a server that lost its data) gets a new id. */
+  ownerEmail?: string;
 }
 
 const KEY = "abx.auth.v1";
@@ -72,7 +74,7 @@ function load(): AuthState {
     // `online` is a live reading, not a setting: a timeout once saved "offline" for good.
     if (raw) {
       const saved = JSON.parse(raw) as AuthState;
-      return { ...saved, tmdbProxy: saved.tmdbProxy ?? false, online: true, owner: saved.owner ?? saved.user?.id };
+      return { ...saved, tmdbProxy: saved.tmdbProxy ?? false, online: true, owner: saved.owner ?? saved.user?.id, ownerEmail: saved.ownerEmail ?? saved.user?.email };
     }
   } catch {
     /* ignore */
@@ -115,7 +117,7 @@ if (typeof window !== "undefined") {
 function adopt(next: Partial<AuthState> | null) {
   const owner = next?.owner ?? next?.user?.id;
   const stale = !!state.owner && state.owner !== owner;
-  state = { ...state, user: next?.user ?? null, accessToken: next?.accessToken ?? null, refreshToken: next?.refreshToken ?? null, guest: next?.guest, owner };
+  state = { ...state, user: next?.user ?? null, accessToken: next?.accessToken ?? null, refreshToken: next?.refreshToken ?? null, guest: next?.guest, owner, ownerEmail: next?.ownerEmail ?? next?.user?.email };
   if (stale) {
     syncCache = null;
     // What is stored by now is the other account's queue; ours was only still in memory.
@@ -293,8 +295,13 @@ export async function api<T = any>(path: string, init: RequestInit = {}): Promis
 
 async function finishAuth(r: { user: User; accessToken: string; refreshToken: string }) {
   // Another account's sign-in expired here and its data is still around: it isn't this one's to upload.
-  if (state.owner && state.owner !== r.user.id) clearLocal();
-  set({ user: r.user, accessToken: r.accessToken, refreshToken: r.refreshToken, guest: false, owner: r.user.id });
+  if (state.owner && state.owner !== r.user.id) {
+    const same = !!state.ownerEmail && state.ownerEmail.trim().toLowerCase() === r.user.email.trim().toLowerCase();
+    // Same address, new id: the server started afresh, and this PC may hold the only copy.
+    if (same) writeOutbox(Object.fromEntries(Object.entries(readOutbox()).map(([path, p]) => [path, { ...p, by: r.user.id }])));
+    else clearLocal();
+  }
+  set({ user: r.user, accessToken: r.accessToken, refreshToken: r.refreshToken, guest: false, owner: r.user.id, ownerEmail: r.user.email });
   try {
     localStorage.setItem("abx.hadAccount", "1");
   } catch {
@@ -389,7 +396,7 @@ export async function signOut(opts: { discard?: boolean } = {}): Promise<boolean
   }
   // Read after the wait: sending may have renewed the sign-in.
   const rt = state.refreshToken;
-  set({ user: null, accessToken: null, refreshToken: null, guest: false, owner: undefined });
+  set({ user: null, accessToken: null, refreshToken: null, guest: false, owner: undefined, ownerEmail: undefined });
   clearLocal();
   if (rt) raw("/auth/logout", { method: "POST", body: JSON.stringify({ refreshToken: rt }) }).catch(() => {});
   return true;
@@ -531,14 +538,16 @@ export function push(path: string, method: "PUT" | "DELETE", body?: unknown) {
 
 /** Many writes at once: the queue is saved a single time, however long the list. */
 export function pushAll(writes: { path: string; method: "PUT" | "DELETE"; body?: unknown }[]) {
-  if (!state.user || !writes.length) return;
+  // Also after a sign-in expired: a removal made then would be undone by the next pull otherwise.
+  const by = state.user?.id ?? state.owner;
+  if (!by || !writes.length) return;
   const o = readOutbox();
   for (const { path, method, body } of writes) {
     lastStamp = Math.max(Date.now(), lastStamp + 1);
     // Settings go up as the few keys that changed, so a newer change adds to a waiting one. Every
     // other path carries its whole value and simply replaces it.
     const merged = path === SETTINGS_PATH && o[path] ? { ...(o[path].body as object), ...(body as object) } : body;
-    o[path] = { method, body: merged, at: lastStamp, by: state.user.id };
+    o[path] = { method, body: merged, at: lastStamp, by };
   }
   writeOutbox(o);
   dirty = true;
@@ -554,6 +563,9 @@ const BATCH_MAX = 25;
 /** An older server without /sync/batch: send one by one for the rest of the session. */
 let batchUnsupported = false;
 
+/** What goes up for a queued write. A removal says how long it waited, so it can't undo something newer. */
+const bodyOf = (p: Pending) => (p.method === "DELETE" ? { agoMs: Math.max(0, Date.now() - p.at) } : p.body);
+
 function settle(path: string, at: number) {
   const o = readOutbox();
   if (o[path]?.at === at) {
@@ -565,7 +577,7 @@ function settle(path: string, at: number) {
 /** Send one write. False when the server couldn't be reached (the write stays queued). */
 async function sendOne(path: string, p: Pending): Promise<boolean> {
   try {
-    await api(path, { method: p.method, body: p.body ? JSON.stringify(p.body) : undefined });
+    await api(path, { method: p.method, body: bodyOf(p) ? JSON.stringify(bodyOf(p)) : undefined });
   } catch (e) {
     if (retryable(e)) return false;
     // Refused for good (bad data, list full): retrying would never succeed.
@@ -594,7 +606,7 @@ async function sendQueued(entries: [string, Pending][]): Promise<boolean> {
     try {
       res = await api("/sync/batch", {
         method: "POST",
-        body: JSON.stringify({ ops: chunk.map(([path, p]) => ({ path, method: p.method, body: p.body })) }),
+        body: JSON.stringify({ ops: chunk.map(([path, p]) => ({ path, method: p.method, body: bodyOf(p) })) }),
       });
     } catch (e) {
       if (retryable(e)) return true;
@@ -634,9 +646,14 @@ export function flushOutbox(): Promise<void> {
   return flushing;
 }
 
+let lastResync = 0;
+/** A window left open for days catches up with other devices when it is looked at again. */
+const RESYNC_AFTER_MS = 10 * 60_000;
+
 /** Queued writes first, then the server's copy: pulling first would undo what was done offline. */
 async function resync() {
   if (!state.user) return;
+  lastResync = Date.now();
   await flushOutbox();
   syncHooks.forEach((h) => h.pull?.());
 }
@@ -650,3 +667,11 @@ export async function bootAccount() {
 
 // Coming back online: replay queued writes, then catch up with other devices.
 if (typeof window !== "undefined") window.addEventListener("online", () => void checkServer().then((up) => (up ? resync() : undefined)));
+if (typeof document !== "undefined") {
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible" || !lastResync || Date.now() - lastResync < RESYNC_AFTER_MS) return;
+    // Counted from the attempt: a server that is down isn't asked at every glance.
+    lastResync = Date.now();
+    void checkServer().then((up) => (up ? resync() : undefined));
+  });
+}

@@ -315,6 +315,36 @@ describe("stremioProvider & resolveStremioStreams", () => {
     expect(out[0].label).toContain("RD");
   });
 
+  describe("when Debrid gets in the way", () => {
+    const addons = [makeAddon({ id: "one", name: "One", baseUrl: "https://one.example", manifestUrl: "https://one.example/manifest.json" })];
+    const film = () => makeReq({ key: "tmdb:movie:9", kind: "movie", title: "Film", imdbId: "tt0000009" });
+    const torrent = { name: "T 1080p", title: "Film.1080p.mkv", infoHash: HASH_CACHED, fileIdx: 0 };
+    const answers = (streams: unknown[], debrid: (url: string) => Promise<{ status: number; url: string; body: string }>) =>
+      mockHttpFetch.mockImplementation(async (url) =>
+        url.includes("/stream/") ? { status: 200, url, body: JSON.stringify({ streams }) } : debrid(url),
+      );
+
+    it("says so when the key is refused and there is nothing else to play", async () => {
+      answers([torrent], async (url) => ({ status: 401, url, body: "{}" }));
+      const debrid = { provider: "realdebrid" as const, apiKey: "bad" };
+      await expect(resolveStremioStreams(film(), { addons, debrid })).rejects.toMatchObject({ message: expect.stringMatching(/key was refused/), dependencyOutage: true });
+      answers([torrent, { name: "Direct", url: "https://cdn.example/film.mp4" }], async (url) => ({ status: 401, url, body: "{}" }));
+      expect(await resolveStremioStreams(film(), { addons, debrid })).toHaveLength(1);
+    });
+
+    it("returns the other streams in time when a torrent takes too long", async () => {
+      vi.useFakeTimers();
+      try {
+        answers([torrent, { name: "Direct", url: "https://cdn.example/film.mp4" }], () => new Promise(() => {}));
+        const got = resolveStremioStreams(film(), { addons, debrid: { provider: "torbox", apiKey: "k" } });
+        await vi.advanceTimersByTimeAsync(13_000);
+        expect(await got).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
   it("resolves more cached torrents when 4K is preferred, and no more than before otherwise", async () => {
     const hashes = [1, 2, 3, 4, 5, 6].map((n) => String(n).repeat(40));
     const added = async (preferredQuality: number) => {

@@ -8,7 +8,7 @@ import { TrackersPanel } from "../components/TrackersPanel";
 import { Icon } from "../components/Icon";
 import { errorMessage, getApiBase, leaveGuest, updateProfile, useAuth } from "../lib/account";
 import { requestSignOut } from "../lib/signOut";
-import { loadDebridConfig, saveDebridConfig, type DebridProvider } from "../lib/debrid";
+import { checkDebridKey, loadDebridConfig, saveDebridConfig, type DebridProvider } from "../lib/debrid";
 import { updateSettings, useSettings } from "../lib/settings";
 import { isCircuitOpen } from "../sources/health";
 import { scanLibrary } from "../sources/local";
@@ -48,7 +48,9 @@ import {
   updateStremioConfig,
   type StremioAddonConfig,
 } from "../sources/stremio";
-import { appVersion, checkForUpdates, installUpdate, useUpdate } from "../lib/updater";
+import { RELEASES_URL, appVersion, checkForUpdates, installUpdate, useUpdate } from "../lib/updater";
+import { couldNot } from "../lib/errorText";
+import { openExternal } from "../components/TrailerModal";
 
 /** Two tiers: what viewers change, then the plumbing. The page follows the same order. */
 const GROUPS = [
@@ -148,6 +150,8 @@ export function Settings() {
   });
   const [debridKey, setDebridKey] = useState(() => loadDebridConfig()?.apiKey ?? "");
   const [debridMsg, setDebridMsg] = useState("");
+  /** The key being checked, so a late answer about an older one says nothing. */
+  const debridAsked = useRef("");
 
   const [plugins, setPlugins] = useState<ProviderPluginManifest[]>(() => listPlugins());
   const [pluginUrl, setPluginUrl] = useState("");
@@ -195,7 +199,7 @@ export function Settings() {
       setStremioMsg(`Added ${addon.name} (v${addon.version})`);
     } catch (err) {
       if (!mountedRef.current || ctl.signal.aborted) return;
-      setStremioMsg(err instanceof Error ? err.message : "Could not add Stremio addon");
+      setStremioMsg(couldNot("add the addon", err));
     } finally {
       if (mountedRef.current) setStremioBusy(false);
     }
@@ -238,7 +242,7 @@ export function Settings() {
       );
     } catch (err) {
       if (!mountedRef.current || ctl.signal.aborted) return;
-      setStremioMsg(err instanceof Error ? err.message : "Could not load public addons");
+      setStremioMsg(couldNot("add the public addons", err));
     } finally {
       if (mountedRef.current) {
         setStremioBusy(false);
@@ -269,6 +273,7 @@ export function Settings() {
 
   const handleSaveDebrid = (e: React.FormEvent) => {
     e.preventDefault();
+    debridAsked.current = "";
     if (debridProvider === "none") {
       saveDebridConfig(null);
       invalidateSessions();
@@ -282,10 +287,23 @@ export function Settings() {
     }
     saveDebridConfig({ provider: debridProvider, apiKey: key, enabled: true });
     invalidateSessions();
-    setDebridMsg(`Saved ${debridProvider} API key locally.`);
+    const asked = `${debridProvider}:${key}`;
+    debridAsked.current = asked;
+    setDebridMsg("Saved on this device. Checking the key…");
+    void checkDebridKey(debridProvider, key).then((answer) => {
+      if (!mountedRef.current || debridAsked.current !== asked) return;
+      setDebridMsg(
+        answer === "ok"
+          ? "Saved on this device. The key works."
+          : answer === "refused"
+            ? "Saved, but the service refused this key. Check that you copied all of it."
+            : "Saved on this device. The key couldn't be checked right now.",
+      );
+    });
   };
 
   const handleClearDebrid = () => {
+    debridAsked.current = "";
     saveDebridConfig(null);
     invalidateSessions();
     setDebridProvider("none");
@@ -353,7 +371,7 @@ export function Settings() {
     try {
       safeUrl = validatePluginFetchUrl(raw);
     } catch (err) {
-      setPluginMsg(err instanceof Error ? err.message : "Invalid plugin URL");
+      setPluginMsg(couldNot("use that address", err));
       return;
     }
     pluginCtlRef.current?.abort();
@@ -374,7 +392,7 @@ export function Settings() {
       setPluginMsg(`Installed ${installed.name} (v${installed.version})`);
     } catch (err) {
       if (!mountedRef.current || ctl.signal.aborted) return;
-      setPluginMsg(err instanceof Error ? err.message : "Could not install plugin from URL");
+      setPluginMsg(couldNot("install the plugin", err));
     } finally {
       if (mountedRef.current) setPluginBusy(false);
     }
@@ -392,7 +410,7 @@ export function Settings() {
       setPluginPaste("");
       setPluginMsg(`Installed ${installed.name} (v${installed.version})`);
     } catch (err) {
-      setPluginMsg(err instanceof Error ? err.message : "Could not install pasted plugin");
+      setPluginMsg(couldNot("install the plugin", err));
     }
   };
 
@@ -447,7 +465,7 @@ export function Settings() {
         rescan(paths);
       }
     } catch (e: unknown) {
-      if (mountedRef.current) setScan(`Couldn't open folder picker: ${e instanceof Error ? e.message : String(e)}`);
+      if (mountedRef.current) setScan(couldNot("open the folder picker", e));
     }
   };
   const rescan = async (paths = s.libraryPaths) => {
@@ -456,7 +474,7 @@ export function Settings() {
       const files = await scanLibrary(paths, true);
       if (mountedRef.current) setScan(`${files.length} video files indexed`);
     } catch (e: unknown) {
-      if (mountedRef.current) setScan(`Scan failed: ${e instanceof Error ? e.message : String(e)}`);
+      if (mountedRef.current) setScan(couldNot("scan your folders", e));
     }
   };
   const testJellyfin = async () => {
@@ -472,7 +490,7 @@ export function Settings() {
     setJfTest("Testing…");
     try {
       const r = await fetch(base + "/System/Info", { headers: { "X-Emby-Token": snap.apiKey }, signal: ctl.signal });
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      if (!r.ok) throw new Error(r.status === 401 || r.status === 403 ? "it refused the API key" : `it answered with an error (${r.status})`);
       const j = await r.json();
       if (!mountedRef.current || ctl.signal.aborted) return;
       setJfTest(`Connected to ${j.ServerName} (v${j.Version})`);
@@ -481,7 +499,7 @@ export function Settings() {
       setJf(next);
     } catch (e: unknown) {
       if (!mountedRef.current || ctl.signal.aborted) return;
-      setJfTest(`Couldn't connect: ${e instanceof Error ? e.message : String(e)}`);
+      setJfTest(couldNot("connect to Jellyfin", e));
     }
   };
 
@@ -765,7 +783,7 @@ export function Settings() {
               <button type="submit" className="btn btn-glass sm">Save Debrid</button>
               <button type="button" className="btn btn-glass sm" onClick={handleClearDebrid}>Clear</button>
             </div>
-            {debridMsg && <p className="muted">{debridMsg}</p>}
+            {debridMsg && <p className="muted" role="status">{debridMsg}</p>}
           </form>
         </div>
 
@@ -878,16 +896,18 @@ export function Settings() {
                 : upd.status === "current" ? "You're on the latest version."
                 : upd.status === "available" ? `Version ${upd.version} is available.`
                 : upd.status === "downloading" ? `Downloading ${upd.version}… ${Math.round(upd.progress * 100)}%`
-                : upd.status === "ready" ? "Installing, AbixCine will restart."
-                : upd.status === "error" ? `Couldn't check for updates: ${upd.message}`
+                : upd.status === "ready" ? (upd.waiting ? "Downloaded. It installs when you leave the player." : "Installing, AbixCine will restart.")
+                : upd.status === "error" ? upd.phase === "check" ? `Couldn't check for updates: ${upd.message}` : `The update couldn't be installed${upd.message ? `: ${upd.message}` : ""}.`
                 : upd.status === "unsupported" ? "Updates install automatically in the desktop app."
                 : "Updates are checked automatically when the app starts."}
             </span>
           </div>
           {upd.status === "available" ? (
-            <button className="btn btn-ion sm" onClick={installUpdate}>Update and restart</button>
+            upd.portable
+              ? <button className="btn btn-ion sm" onClick={() => openExternal(RELEASES_URL)}>Download the new zip</button>
+              : <button className="btn btn-ion sm" onClick={installUpdate}>Update and restart</button>
           ) : (
-            <button className="btn btn-glass sm" disabled={upd.status === "unsupported" || upd.status === "checking" || upd.status === "downloading"} onClick={() => checkForUpdates()}>
+            <button className="btn btn-glass sm" disabled={upd.status === "unsupported" || upd.status === "checking" || upd.status === "downloading" || upd.status === "ready"} onClick={() => checkForUpdates()}>
               <Icon name="refresh" size={14} /> Check for updates
             </button>
           )}

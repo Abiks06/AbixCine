@@ -1,3 +1,4 @@
+import { couldNot, plainReason } from "./errorText";
 import { convertFileSrc, invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -173,7 +174,13 @@ let initializedRoot: string | null = null;
 let listenerReady = false;
 let unlistenProgress: UnlistenFn | null = null;
 let batchCancelHook: ((scope?: { canonicalKey?: string; season?: number }) => boolean) | null = null;
-const autoRecoveryAttempted = new Set<string>();
+/** Automatic server changes since a download last finished or was changed by hand, and the servers they left. */
+const autoRecoveries = new Map<string, { count: number; tried: Set<string> }>();
+/** More than this and the problem isn't the server: each round can cost a whole film's worth of data. */
+const MAX_AUTO_RECOVERIES = 2;
+/** Failures another server can't fix: the disk, its folder, or the exact quality that was asked for. */
+const NOT_THE_SERVER =
+  /no space|not enough space|disk full|permission|access is denied|read-only|outside the downloads|disk write|downloads folder can't be reached|os error (3|5|19|21|28|32|33|39|112|1167)\b|exact\s+\S+\s+unavailable/i;
 
 export function registerBatchCancelHook(
   hook: (scope?: { canonicalKey?: string; season?: number }) => boolean,
@@ -361,24 +368,28 @@ export function useOfflineCountForMedia(canonicalKey: string, mediaKey: string):
  */
 const titleDownloadsCache = new Map<string, { sig: string; value: { root: string | null; items: DownloadedEntry[]; jobs: DownloadJob[]; switchingIds: ReadonlySet<string> } }>();
 
-export function useDownloadsForMedia(canonicalKey: string, mediaKey?: string) {
+const NO_KEYS: readonly string[] = [];
+
+/** `moreKeys`: further names of the same title. An anime's seasons each have their own. */
+export function useDownloadsForMedia(canonicalKey: string, mediaKey?: string, moreKeys: readonly string[] = NO_KEYS) {
   return useSyncExternalStore(
     (cb) => {
       listeners.add(cb);
       return () => listeners.delete(cb);
     },
     () => {
-      const items = state.items.filter(
-        (e) => e.canonicalKey === canonicalKey || e.mediaKey === canonicalKey || (mediaKey && (e.canonicalKey === mediaKey || e.mediaKey === mediaKey)),
-      );
-      const jobs = state.jobs.filter(
-        (j) => j.canonicalKey === canonicalKey || j.mediaKey === canonicalKey || (mediaKey && (j.canonicalKey === mediaKey || j.mediaKey === mediaKey)),
-      );
+      const mine = (e: { canonicalKey: string; mediaKey: string }) =>
+        [e.canonicalKey, e.mediaKey].some((k) => k === canonicalKey || (mediaKey && k === mediaKey) || moreKeys.includes(k));
+      const items = state.items.filter(mine);
+      const jobs = state.jobs.filter(mine);
       const sig = `${state.root ?? ""}|${itemSignature(items)}|${jobs.map((j) => `${j.id}:${j.status}:${Math.round(j.percent)}:${j.resolvedQuality ?? ""}`).join(",")}|${[...state.switchingIds].filter((id) => jobs.some((j) => j.id === id)).join(",")}`;
-      const prev = titleDownloadsCache.get(canonicalKey);
+      // Both keys: two callers asking for different items under one name would replace each
+      // other's snapshot for ever, and React gives up on a value that never settles.
+      const slot = `${canonicalKey}|${mediaKey ?? ""}|${moreKeys.join(",")}`;
+      const prev = titleDownloadsCache.get(slot);
       if (prev && prev.sig === sig) return prev.value;
       const value = { root: state.root, items, jobs, switchingIds: state.switchingIds };
-      titleDownloadsCache.set(canonicalKey, { sig, value });
+      titleDownloadsCache.set(slot, { sig, value });
       return value;
     },
   );
@@ -564,7 +575,7 @@ async function attachProgressListener() {
       emit();
 
       if (job.status === "completed" && prev?.status !== "completed") {
-        autoRecoveryAttempted.delete(job.id);
+        autoRecoveries.delete(job.id);
         const epTag = !job.isFilm && job.episode != null ? ` S${String(job.season ?? 1).padStart(2, "0")}E${String(job.episode).padStart(2, "0")}` : "";
         const qInfo = formatDownloadQuality(job);
         const fmtTag = (job.container || job.preferredFormat || "mp4").toUpperCase();
@@ -573,39 +584,38 @@ async function attachProgressListener() {
         void refreshDownloads().then(() => notifyDownloadsChanged());
       } else if (job.status === "failed" && prev?.status !== "failed") {
         const msg = job.error || "";
-        const isLocalError = /no space|disk full|permission|access is denied|read-only|outside the downloads|disk write/i.test(msg);
-        const isPolicyError = /exact\s+\S+\s+unavailable/i.test(msg);
-        if (!isLocalError && !isPolicyError && !autoRecoveryAttempted.has(job.id)) {
-          autoRecoveryAttempted.add(job.id);
+        const past = autoRecoveries.get(job.id) ?? { count: 0, tried: new Set<string>() };
+        if (!NOT_THE_SERVER.test(msg) && past.count < MAX_AUTO_RECOVERIES) {
+          past.count++;
+          for (const id of [job.providerId, ...(job.triedProviders ?? [])]) past.tried.add(id);
+          autoRecoveries.set(job.id, past);
           void recoverInTurn(job).then((switched) => {
             if (!switched) {
-              toast(`Download failed: ${msg || job.title}`, { icon: "info" });
+              // Nothing was used up: a retry by hand may look for a server again.
+              autoRecoveries.delete(job.id);
+              toast(`Download failed: ${plainReason(msg) || job.title}`, { icon: "info" });
             }
           });
         } else {
-          toast(`Download failed: ${msg || job.title}`, { icon: "info" });
+          toast(`Download failed: ${plainReason(msg) || job.title}`, { icon: "info" });
         }
       }
     });
     if (typeof window !== "undefined" && !reconcileCleanup) {
       const onFocus = () => {
-        if (state.root) void refreshDownloads({ minIntervalMs: 30_000 });
+        if (downloadsInitialized()) void refreshDownloads({ minIntervalMs: 30_000 });
+        else openFolderAgain();
       };
       const onVis = () => {
-        if (typeof document !== "undefined" && document.visibilityState === "visible" && state.root) {
-          void refreshDownloads({ minIntervalMs: 30_000 });
-        }
+        if (typeof document === "undefined" || document.visibilityState !== "visible") return;
+        onFocus();
       };
       window.addEventListener("focus", onFocus);
       document?.addEventListener?.("visibilitychange", onVis);
       const timer = window.setInterval(() => {
-        if (
-          state.root &&
-          state.items.length > 0 &&
-          (typeof document === "undefined" || document.visibilityState === "visible")
-        ) {
-          void refreshDownloads({ minIntervalMs: 30_000 });
-        }
+        if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+        if (!downloadsInitialized()) openFolderAgain();
+        else if (state.items.length > 0) void refreshDownloads({ minIntervalMs: 30_000 });
       }, 60_000);
       reconcileCleanup = () => {
         window.removeEventListener("focus", onFocus);
@@ -666,10 +676,11 @@ export async function migrateDownloadsFolder(
   if (!isTauri() || !newDir.trim()) {
     return { root: null, movedFiles: 0, migrated: false };
   }
+  // Moving stops the downloads that are running. They go on afterwards, also when the move failed.
   const res = await invoke<{ snapshot: DownloadSnapshot; movedFiles: number; migrated: boolean }>(
     "download_migrate_root",
     { newRoot: newDir.trim(), moveFiles },
-  );
+  ).finally(() => scheduleInterruptedResume(500));
   initializedRoot = res.snapshot.root ?? newDir.trim();
   if (normalizePathKey(getSettings().downloadsPath) !== normalizePathKey(initializedRoot)) {
     updateSettings({ downloadsPath: initializedRoot });
@@ -690,15 +701,15 @@ let resumeTimer: ReturnType<typeof setTimeout> | undefined;
  * After a folder is opened: start again the downloads that stopped only because the app closed.
  * Offline, every one of them would fail and use up its backup servers, so that waits for a connection.
  */
-function scheduleInterruptedResume(): void {
+function scheduleInterruptedResume(delayMs = RESUME_DELAY_MS): void {
   clearTimeout(resumeTimer);
   resumeTimer = setTimeout(() => {
     if (typeof navigator !== "undefined" && navigator.onLine === false) {
-      window.addEventListener("online", scheduleInterruptedResume, { once: true });
+      window.addEventListener("online", () => scheduleInterruptedResume(), { once: true });
       return;
     }
     void resumeInterruptedDownloads();
-  }, RESUME_DELAY_MS);
+  }, delayMs);
 }
 
 /** What a freshly opened folder brings: a message about its list, and downloads to go on with. */
@@ -744,7 +755,20 @@ export function initDownloads(): Promise<void> {
   return initPromise;
 }
 
-async function initDownloadsOnce(): Promise<void> {
+let reopening = false;
+/** The drive with the downloads wasn't there at start-up: look whether it has been plugged in since. */
+function openFolderAgain(): void {
+  if (reopening || !getSettings().downloadsPath || downloadsInitialized()) return;
+  reopening = true;
+  void initDownloads()
+    .then(() => (downloadsInitialized() ? undefined : initDownloadsOnce(true)))
+    .catch(() => undefined)
+    .finally(() => {
+      reopening = false;
+    });
+}
+
+async function initDownloadsOnce(quiet = false): Promise<void> {
   if (!isTauri()) return;
   await attachProgressListener();
   void getDefaultDownloadsDir();
@@ -762,7 +786,7 @@ async function initDownloadsOnce(): Promise<void> {
     } catch (e: unknown) {
       /* folder unreachable (unplugged drive): keep configured path without losing settings */
       const unreadable = unreadableListMessage(e);
-      if (unreadable) toast(unreadable, { icon: "info", lifeMs: NOTICE_MS });
+      if (unreadable && !quiet) toast(unreadable, { icon: "info", lifeMs: NOTICE_MS });
     }
   }
 }
@@ -829,7 +853,7 @@ async function chooseCustomDownloadFolder() {
       return;
     }
   } catch (e: unknown) {
-    toast(`Couldn't select folder: ${e instanceof Error ? e.message : String(e)}`, { icon: "info" });
+    toast(couldNot("select folder", e), { icon: "info" });
   }
   setupState = { ...setupState, busy: false };
   emitSetup();
@@ -847,7 +871,7 @@ async function confirmDefaultDownloadFolder() {
       return;
     }
   } catch (e: unknown) {
-    toast(`Couldn't initialize Downloads folder: ${e instanceof Error ? e.message : String(e)}`, { icon: "info" });
+    toast(couldNot("initialize Downloads folder", e), { icon: "info" });
   }
   setupState = { ...setupState, busy: false };
   emitSetup();
@@ -998,7 +1022,8 @@ function mergeDownloadSubtitleLists(
   for (const s of [...base, ...extra]) {
     if (out.length >= 8) break;
     const key = s.url.toLowerCase();
-    if (!seenUrls.add(key)) continue;
+    if (seenUrls.has(key)) continue;
+    seenUrls.add(key);
     out.push(s);
   }
   return out;
@@ -1088,6 +1113,7 @@ async function enrichDownloadSubtitles(
           try {
             const parsed = await fetchAndParseSubtitle(sub.url, {
               formatHint: sub.format,
+              lang: sub.lang,
               headers: streamHeadersToRecord(sub.headers),
               signal: ctl.signal,
               episode: { season: req.season, episode: req.episode },
@@ -1136,6 +1162,7 @@ async function enrichDownloadSubtitles(
         try {
           const parsed = await fetchAndParseSubtitle(match.url, {
             formatHint: match.format,
+            lang: match.lang,
             signal: ctl.signal,
             episode: { season: req.season, episode: req.episode },
           });
@@ -1231,6 +1258,7 @@ export async function fetchMissingDownloadSubtitles(entry: DownloadedEntry): Pro
       if (!hit) continue;
       const parsed = await fetchAndParseSubtitle(hit.url, {
         formatHint: hit.format,
+        lang: hit.lang,
         episode: { season: entry.season, episode: entry.episode },
       });
       if (!parsed.raw.trim()) continue;
@@ -1255,7 +1283,7 @@ export async function fetchMissingDownloadSubtitles(entry: DownloadedEntry): Pro
     }
     return saved;
   } catch (e: unknown) {
-    toast(`Subtitle lookup failed: ${e instanceof Error ? e.message : String(e)}`, { icon: "info" });
+    toast(couldNot("look up subtitles", e), { icon: "info" });
     return 0;
   }
 }
@@ -1288,6 +1316,8 @@ export async function startDownload(
     qualityPolicy?: DownloadQualityPolicy;
     replaceExisting?: boolean;
     owner?: string;
+    /** Asked right before the download is queued: true when it was called off meanwhile. */
+    cancelled?: () => boolean;
   },
 ): Promise<DownloadJob | null> {
   if (!isTauri()) {
@@ -1322,6 +1352,7 @@ export async function startDownload(
   }
 
   await enrichDownloadSubtitles(req, primary, fallbacks, detail, pref);
+  if (opts?.cancelled?.()) return null;
 
   const mediaDetail = detail ?? (req.media as Partial<MediaDetail>);
   const posterUrl = sizeTmdbArt(req.media.poster ?? detail?.poster, "w500");
@@ -1359,7 +1390,7 @@ export async function startDownload(
   try {
     const before = new Set(state.jobs.map((j) => j.id));
     const job = await invoke<DownloadJob>("download_start", { req: payload });
-    autoRecoveryAttempted.delete(job.id);
+    autoRecoveries.delete(job.id);
     // The engine announces new jobs too, sometimes before this returns: go by what was here before.
     const isNew = !before.has(job.id);
     const exists = state.jobs.some((j) => j.id === job.id);
@@ -1377,7 +1408,7 @@ export async function startDownload(
     return job;
   } catch (e: unknown) {
     if (!opts?.silent) {
-      toast(`Couldn't start download: ${e instanceof Error ? e.message : String(e)}`, { icon: "info" });
+      toast(couldNot("start download", e), { icon: "info" });
     }
     return null;
   }
@@ -1389,6 +1420,7 @@ export async function switchDownloadSource(
   extraFallbacks: StreamCandidate[] = [],
   preferredQuality?: number,
   preferredFormat?: DownloadFormat,
+  opts?: { auto?: boolean },
 ): Promise<DownloadJob | null> {
   if (!isTauri()) return null;
   const existing = state.jobs.find((j) => j.id === id);
@@ -1422,14 +1454,15 @@ export async function switchDownloadSource(
       qualityPolicy: existing?.qualityPolicy ?? normalizeDownloadQualityPolicy(getSettings().downloadQualityPolicy),
     });
     if (job) {
-      autoRecoveryAttempted.delete(job.id);
+      // Only a choice by hand earns new automatic ones, or a download that can't work never ends.
+      if (!opts?.auto) autoRecoveries.delete(job.id);
       const exists = state.jobs.some((j) => j.id === job.id);
       state = { ...state, jobs: exists ? state.jobs.map((j) => (j.id === job.id ? job : j)) : [job, ...state.jobs] };
       emit();
     }
     return job;
   } catch (e: unknown) {
-    toast(`Couldn't switch server: ${e instanceof Error ? e.message : String(e)}`, { icon: "info" });
+    toast(couldNot("switch server", e), { icon: "info" });
     return null;
   }
 }
@@ -1473,7 +1506,7 @@ export async function switchDownloadToNextServer(
       };
     }
 
-    const tried = new Set<string>([job.providerId, ...(job.triedProviders ?? [])]);
+    const tried = new Set<string>([job.providerId, ...(job.triedProviders ?? []), ...(autoRecoveries.get(job.id)?.tried ?? [])]);
     const currentUrlLow = job.url.toLowerCase();
     const targetQ = job.preferredQuality ?? getDownloadQuality(getSettings());
     const targetFmt = normalizeDownloadFormat(job.preferredFormat ?? getSettings().downloadFormat);
@@ -1547,7 +1580,7 @@ export async function switchDownloadToNextServer(
       return false;
     }
 
-    const updated = await switchDownloadSource(job.id, picked.next, picked.rest.slice(0, 10), targetQ, targetFmt);
+    const updated = await switchDownloadSource(job.id, picked.next, picked.rest.slice(0, 10), targetQ, targetFmt, { auto: opts?.auto });
     if (updated) {
       toast(
         opts?.auto
@@ -1571,7 +1604,7 @@ export async function clearFailedDownloads(): Promise<void> {
     const snap = await invoke<DownloadSnapshot>("download_clear_failed");
     applySnapshot(snap);
   } catch (e: unknown) {
-    toast(`Couldn't clear failed downloads: ${e instanceof Error ? e.message : String(e)}`, { icon: "info" });
+    toast(couldNot("clear failed downloads", e), { icon: "info" });
   }
 }
 
@@ -1584,7 +1617,7 @@ export async function pauseDownload(id: string): Promise<void> {
       emit();
     }
   } catch (e: unknown) {
-    toast(`Couldn't pause download: ${e instanceof Error ? e.message : String(e)}`, { icon: "info" });
+    toast(couldNot("pause download", e), { icon: "info" });
   }
 }
 
@@ -1597,7 +1630,7 @@ export async function resumeDownload(id: string): Promise<void> {
       emit();
     }
   } catch (e: unknown) {
-    toast(`Couldn't resume download: ${e instanceof Error ? e.message : String(e)}`, { icon: "info" });
+    toast(couldNot("resume download", e), { icon: "info" });
   }
 }
 
@@ -1621,7 +1654,7 @@ export async function cancelDownload(id: string): Promise<void> {
     state = { ...state, jobs: state.jobs.filter((j) => j.id !== id) };
     emit();
   } catch (e: unknown) {
-    toast(`Couldn't cancel download: ${e instanceof Error ? e.message : String(e)}`, { icon: "info" });
+    toast(couldNot("cancel download", e), { icon: "info" });
   }
 }
 
@@ -1638,7 +1671,7 @@ export async function pauseAllDownloads(scope?: { canonicalKey?: string; season?
       { icon: "info" },
     );
   } catch (e: unknown) {
-    toast(`Couldn't pause downloads: ${e instanceof Error ? e.message : String(e)}`, { icon: "info" });
+    toast(couldNot("pause downloads", e), { icon: "info" });
   }
 }
 
@@ -1655,7 +1688,7 @@ export async function resumeAllDownloads(scope?: { canonicalKey?: string; season
       { icon: "download" },
     );
   } catch (e: unknown) {
-    toast(`Couldn't resume downloads: ${e instanceof Error ? e.message : String(e)}`, { icon: "info" });
+    toast(couldNot("resume downloads", e), { icon: "info" });
   }
 }
 
@@ -1678,7 +1711,7 @@ export async function cancelAllDownloads(scope?: { canonicalKey?: string; season
       { icon: "info" },
     );
   } catch (e: unknown) {
-    toast(`Couldn't stop downloads: ${e instanceof Error ? e.message : String(e)}`, { icon: "info" });
+    toast(couldNot("stop downloads", e), { icon: "info" });
   }
 }
 
@@ -1700,7 +1733,7 @@ export async function resolveQualityMismatch(
     });
     return snap;
   } catch (e: unknown) {
-    toast(`Couldn't update held downloads: ${e instanceof Error ? e.message : String(e)}`, { icon: "info" });
+    toast(couldNot("update held downloads", e), { icon: "info" });
     return null;
   }
 }
@@ -1714,7 +1747,7 @@ export async function removeDownloadedItem(id: string, deleteFile = true, opts?:
     notifyDownloadsChanged();
     return true;
   } catch (e: unknown) {
-    if (!opts?.silent) toast(`Couldn't remove download: ${e instanceof Error ? e.message : String(e)}`, { icon: "info" });
+    if (!opts?.silent) toast(couldNot("remove download", e), { icon: "info" });
     return false;
   }
 }
@@ -1726,7 +1759,7 @@ export async function openDownloadsFolder(path?: string): Promise<void> {
   try {
     await invoke("download_open_folder", { path: target });
   } catch (e: unknown) {
-    toast(`Couldn't open folder: ${e instanceof Error ? e.message : String(e)}`, { icon: "info" });
+    toast(couldNot("open folder", e), { icon: "info" });
   }
 }
 
@@ -2028,7 +2061,7 @@ export async function organizeDownloadedVault(): Promise<OrganizeVaultResult | n
     applySnapshot(res.snapshot);
     return res;
   } catch (e: unknown) {
-    toast(`Couldn't organize vault: ${e instanceof Error ? e.message : String(e)}`, { icon: "info" });
+    toast(couldNot("organize vault", e), { icon: "info" });
     return null;
   }
 }

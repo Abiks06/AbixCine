@@ -133,6 +133,81 @@ export function createPictureWatch() {
   };
 }
 
+/** The clock may stand still this long before it is nudged, and this long before the player is rebuilt. */
+export const FROZEN_NUDGE_MS = 2_500;
+export const FROZEN_REBUILD_MS = 6_000;
+/** This much real playback afterwards means the rescue worked. */
+const RESCUED_SEC = 10;
+/** Samples further apart than this were interrupted (the PC slept, the app was suspended). */
+const SAMPLE_GAP_MS = 2_000;
+
+export interface ClockSample {
+  at: number;
+  currentTime: number;
+  readyState: number;
+  paused: boolean;
+  seeking: boolean;
+  ended: boolean;
+  /** 0 is a player library holding playback back while it buffers. */
+  rate: number;
+  hidden: boolean;
+}
+
+/**
+ * Watches for a still picture: the video is playing as far as the browser is concerned, with media
+ * ready to show, and its clock doesn't move. No event reports that, and the stall timer looks for
+ * missing data, which this isn't. "nudge": try to get it going where it is. "rebuild": start over
+ * with a new video element at the same spot. "switch": a rebuild didn't help, try another server.
+ * One watch lasts across rebuilds, which is how it knows.
+ */
+export function createFreezeWatch() {
+  let last: { at: number; time: number } | null = null;
+  let still = 0;
+  let nudged = false;
+  let rebuilt = false;
+  let played = 0;
+  return {
+    sample(s: ClockSample): "ok" | "nudge" | "rebuild" | "switch" {
+      const prev = last;
+      // Starved (readyState under 3) is the stall timer's case; hidden windows may stop decoding.
+      if (s.paused || s.seeking || s.ended || s.hidden || s.rate === 0 || s.readyState < 3) {
+        // A nudge is a seek: the time spent still goes on counting from before it.
+        if (!s.seeking) {
+          still = 0;
+          nudged = false;
+        }
+        last = null;
+        return "ok";
+      }
+      last = { at: s.at, time: s.currentTime };
+      if (!prev || s.at - prev.at > SAMPLE_GAP_MS) return "ok";
+      const step = s.currentTime - prev.time;
+      if (Math.abs(step) > 0.01) {
+        still = 0;
+        nudged = false;
+        if (step > 0 && step < 10) played += step;
+        if (played >= RESCUED_SEC) rebuilt = false;
+        return "ok";
+      }
+      played = 0;
+      still += s.at - prev.at;
+      if (still >= FROZEN_REBUILD_MS) {
+        still = 0;
+        nudged = false;
+        last = null;
+        if (rebuilt) return "switch";
+        rebuilt = true;
+        return "rebuild";
+      }
+      if (still >= FROZEN_NUDGE_MS && !nudged) {
+        nudged = true;
+        return "nudge";
+      }
+      return "ok";
+    },
+  };
+}
+
 /** Links and file paths carry titles and tokens: neither belongs in a shared log. */
 const redactAddresses = (text: string) =>
   text.replace(/\b(?:[a-z][a-z0-9+.-]*:\/\/|magnet:)\S+/gi, "<url>").replace(/\b[a-z]:[\\/].*/gi, "<path>");
@@ -142,7 +217,7 @@ const redactAddresses = (text: string) =>
  * report, so it names the server and the format, never the title, the address or its tokens.
  */
 export function playbackLogLine(
-  event: "playing" | "failed",
+  event: "playing" | "failed" | "froze",
   c: Pick<StreamCandidate, "providerId" | "kind" | "via" | "quality" | "probe" | "notWebReady"> | undefined,
   info: { why?: string; detail?: string; afterMs?: number; started?: boolean; width?: number; height?: number; readyState?: number; codec?: string },
 ): string {

@@ -419,7 +419,7 @@ a.file:hover,
 
 /* ---------- Lumen ---------- */
 
-body { font: 400 14px/1.5 var(--f-ui); letter-spacing: -0.003em; font-feature-settings: "ss01" off; text-rendering: optimizeLegibility; }
+body { font: 400 14px/1.5 var(--f-ui); letter-spacing: -0.003em; font-feature-settings: "ss01" off; }
 :focus-visible { outline: 2px solid var(--tone-ink); outline-offset: 3px; border-radius: 6px; }
 kbd { font: 600 11px/1.4 var(--f-ui); border-radius: 5px; background: var(--mat-thin); box-shadow: inset 0 0 0 1px var(--line-2); }
 code { font-family: var(--f-code); }
@@ -433,7 +433,7 @@ small { font-size: max(11px, 0.85em); }
     radial-gradient(50% 40% at 50% 40%, color-mix(in oklab, var(--tone) 6%, transparent), transparent 72%),
     var(--bg);
 }
-.light[data-art="a"]::before, .light[data-art="b"]::after { opacity: 0.14; filter: blur(48px) saturate(1.3); }
+.light[data-art="a"]::before, .light[data-art="b"]::after { opacity: 0.14; filter: blur(36px) saturate(1.3); }
 .app::after { opacity: 0.035; }
 
 /* ---------- shell: one floating bar, content runs underneath ---------- */
@@ -507,7 +507,8 @@ small { font-size: max(11px, 0.85em); }
 @media (max-width: 1100px) { .navtab svg { display: none; } .navtab { padding: 0 13px; } }
 @media (max-width: 1020px) { .navtab { padding: 0 11px; font-size: 12.5px; } .topbar-left { gap: 8px; } }
 @media (max-width: 1180px) {
-  .topbar-left .tb-lbl { display: none; }
+  /* Shorter, never gone: a bare dot doesn't say that you are offline. */
+  .topbar-left .tb-lbl { display: inline-block; max-width: 88px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
   .topbar-dl .dl-spd { display: none; }
 }
 

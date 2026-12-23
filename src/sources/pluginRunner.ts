@@ -839,7 +839,8 @@ export function normalizePluginCandidates(manifest: ProviderPluginManifest, rawS
     const headers = pickStreamHeaders(raw.headers, pageUrl ?? safeUrl);
     const finalUrl = kind === "embed" ? safeUrl : proxyUrl(safeUrl, headers, pageUrl ?? headers.referer ?? safeUrl);
 
-    const key = pageUrl ?? finalUrl;
+    // A direct stream is its own address: a plugin often gives every quality the same page.
+    const key = kind === "embed" ? (pageUrl ?? finalUrl) : finalUrl;
     if (seen.has(key)) continue;
     seen.add(key);
 
@@ -1157,6 +1158,9 @@ export function createPluginProviders(): SourceProvider[] {
   }));
 }
 
+/** How long the plugins get when they are asked as one server. */
+const TOGETHER_MS = 14_000;
+
 /**
  * Aggregate `SourceProvider` running all enabled installed JS plugins matching the request's
  * `media.kind` in parallel inside isolated WebWorker sandboxes.
@@ -1166,7 +1170,7 @@ export const pluginProvidersSource: SourceProvider = {
   name: "JS Plugins",
   category: "external",
   priority: 22,
-  timeoutMs: 15_000,
+  timeoutMs: TOGETHER_MS + 1_000,
   isEnabled: (s: Settings) =>
     !s.disabledSources?.includes("plugins") &&
     listPlugins().some((p) => isPluginProviderEnabled(p, s)),
@@ -1177,7 +1181,13 @@ export const pluginProvidersSource: SourceProvider = {
     );
     if (active.length === 0) return [];
 
-    const settled = await Promise.allSettled(active.map((p) => runPlugin(p, req, signal)));
+    // One slow plugin must not cost the others their streams: whoever isn't done in time is left out.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<StreamCandidate[]>((resolve) => {
+      timer = setTimeout(() => resolve([]), TOGETHER_MS);
+    });
+    const settled = await Promise.allSettled(active.map((p) => Promise.race([runPlugin(p, req, signal), late])));
+    clearTimeout(timer);
     if (signal.aborted) return [];
 
     const seen = new Set<string>();
@@ -1185,7 +1195,7 @@ export const pluginProvidersSource: SourceProvider = {
     for (const res of settled) {
       if (res.status !== "fulfilled") continue;
       for (const c of res.value) {
-        const key = c.pageUrl ?? c.url;
+        const key = c.kind === "embed" ? (c.pageUrl ?? c.url) : c.url;
         if (seen.has(key)) continue;
         seen.add(key);
         out.push(c);

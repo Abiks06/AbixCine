@@ -1331,6 +1331,19 @@ export function getTmdbSeasonMappingSync(
 }
 
 /**
+ * How many episodes of the same season come before `anilistId`'s first one, when it is a later part
+ * of the season `firstId` starts. 0 when it isn't, or nobody knows.
+ */
+export function courOffsetSync(firstId: number, anilistId: number): number {
+  if (!areSameTmdbSeasonCoursSync(firstId, anilistId)) return 0;
+  const { index } = getOrHydrateMemIndex();
+  const first = index.fribbByAnilist.get(firstId);
+  const later = index.fribbByAnilist.get(anilistId);
+  if (!first || !later || first.tmdbId !== later.tmdbId || first.tmdbSeason !== later.tmdbSeason) return 0;
+  return Math.max(0, later.tmdbOffset - first.tmdbOffset);
+}
+
+/**
  * Synchronously check whether two AniList entries belong to the same TMDB TV season
  * with a split-cour offset, helping `reconcileAnimeSeasons` fold untagged split cours.
  */

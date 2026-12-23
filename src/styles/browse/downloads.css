@@ -736,6 +736,7 @@
   display: block;
   overflow: visible;
 }
+.tp-load-fail { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 12px; max-width: 60ch; color: var(--fg2); font-size: 14px; }
 .tp-plot-more {
   /* .link-btn centres itself; under a left-aligned synopsis it belongs on the left. */
   align-self: flex-start;

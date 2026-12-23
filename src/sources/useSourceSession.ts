@@ -28,7 +28,7 @@ export function useSourceSession(req: PlaybackRequest | null, want = 1) {
 
   const snap = useSyncExternalStore(session?.subscribe ?? noSub, session?.getSnapshot ?? noSnap);
   const recheck = useCallback(() => {
-    invalidateSessions();
+    invalidateSessions(true);
     setEpoch((n) => n + 1);
   }, []);
 

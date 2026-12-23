@@ -171,7 +171,7 @@ export function Auth() {
               </div>
             )}
 
-            <button className="btn play wide" disabled={busy}>
+            <button className="btn play wide" disabled={busy} aria-label={busy ? (mode === "up" ? "Creating your account…" : "Signing in…") : undefined}>
               {busy ? <span className="mini-spin" /> : <>{mode === "up" ? "Create account" : "Sign in"} <Icon name="arrowR" size={16} /></>}
             </button>
 

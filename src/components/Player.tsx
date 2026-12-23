@@ -18,6 +18,8 @@ import { useFullscreen, useIdleChrome, usePip } from "./player/useChrome";
 import { fetchSkipSegments, mergeSkipRanges, type SkipSegments } from "../lib/skipSegments";
 import { chapterTicks, chapterTitleAt, preferFileSkip, skipFromChapters, type Chapter } from "../lib/chapters";
 import { TranscriptSheet } from "./TranscriptSheet";
+import { WindowButtons } from "./TitleBar";
+import { keepSleepTimer, keptSleepTimer } from "../lib/sleepTimer";
 import { hasAudioFx, loadAudioFx, releaseAudioFx, resumeAudioFx, saveAudioFx, setAudioFx, type AudioFx } from "../lib/audioFx";
 import { createHoverStore, createPlayhead, Scrubber, TimeReadout, usePlayhead } from "./Playhead";
 import {
@@ -136,6 +138,8 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     () => initialSource ?? (snap.pick ? candKey(snap.pick) : candidates[0] ? candKey(candidates[0]) : ""),
   );
   const [retrySeq, setRetrySeq] = useState(0);
+  /** Which <video> element this is: raised to replace one that froze. */
+  const [videoGen, setVideoGen] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [hasStarted, setHasStarted] = useState(false);
   const [liveStreamId, setLiveStreamId] = useState<string | null>(null);
@@ -220,7 +224,12 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     return () => cancelAnimationFrame(id);
   }, [sheet]);
   const [videoFit, setVideoFit] = useState<VideoFit>("contain");
-  const [sleepTimer, setSleepTimer] = useState<SleepTimer>(null);
+  const [sleepTimer, setSleepTimer] = useState<SleepTimer>(() => {
+    const at = keptSleepTimer();
+    return at == null ? null : { kind: "at", endsAt: at };
+  });
+  /** "After this episode" just stopped here: the next one is offered, not counted down to. */
+  const [sleptHere, setSleptHere] = useState(false);
   const sleepTimerRef = useRef<SleepTimer>(null);
   sleepTimerRef.current = sleepTimer;
   const [, setSleepTick] = useState(0);
@@ -233,7 +242,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
    */
   // `meter`: a continuous setting (volume, speed) shows its level as a bar; `mark` notches a reference point.
   const [toast, setToast] = useState<{ msg: string; id: number; out: boolean; meter?: { v: number; mark?: number } } | null>(null);
-  const [levels, setLevels] = useState<{ height: number }[]>([]);
+  const [levels, setLevels] = useState<{ height: number; width?: number }[]>([]);
   const [level, setLevel] = useState(-1);
   const [activeLevel, setActiveLevel] = useState(-1);
   const [videoHeight, setVideoHeight] = useState<number | undefined>(undefined);
@@ -335,6 +344,8 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   const reported = useRef(new Set<string>());
   const localRetriesRef = useRef(0);
   const forceLocalRemuxRef = useRef(false);
+  const carryPausedRef = useRef(false);
+  const intentionallyPausedRef = useRef(false);
   useEffect(() => {
     localRetriesRef.current = 0;
     forceLocalRemuxRef.current = false;
@@ -419,6 +430,9 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
 
     clearStall();
     saveNowRef.current();
+    // Paused while its stream died: whatever takes over waits for the viewer too.
+    const wasPaused = keepPausedRef.current || intentionallyPausedRef.current || (!!el && started.current && el.paused && !el.ended);
+    keepPausedRef.current = wasPaused;
     setPlaying(false);
     setHasStarted(false);
     started.current = false;
@@ -472,6 +486,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
         if (next) {
           const nextId = candKey(next);
           activeIdRef.current = nextId;
+          carryPausedRef.current = wasPaused;
           setActiveId(nextId);
           flash(`Switched to ${next.providerName} (${why})`);
           return;
@@ -587,14 +602,15 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     toggleSub,
     trackData,
     cycleSub,
-  } = useSubtitles({ media, flash, cur, mountedRef, isEmbed, title, originalLanguage, video, hlsRef, curRef, playing, episodes, dashSubIdRef, audio, shakaRef, season, initPtsRef, episode, dashCollectorRef, activeKey, mediaOffsetRef });
+  } = useSubtitles({ media, flash, cur, mountedRef, isEmbed, title, originalLanguage, video, hlsRef, curRef, playing, episodes, dashSubIdRef, audio, shakaRef, season, initPtsRef, episode, dashCollectorRef, activeKey, mediaOffsetRef, videoGen });
 
   useDownloadPace({ video, embed: isEmbed, local: !!cur?.localPath, bufferEnd: bufferedAhead });
   // Scrub previews (player/useTrickplay.ts).
   const thumb = useTrickplay({ video, curRef, hoverStore, sourceUrl: cur?.url, retrySeq, isEmbed, localPath: cur?.localPath });
 
-  // Sound effects and >100% pre-amp boost follow the <video> element, which is replaced per
-  // stream: apply them to each new one when needed, and release the old one's nodes when it goes.
+  // Sound effects and >100% pre-amp boost belong to the <video> element. It is kept from one server to
+  // the next, and must stay connected then: cut off, it shows a still picture (lib/audioFx).
+  // Only an element that is really gone (a web player or a rebuild took its place) is released.
   useEffect(() => {
     const v = video.current;
     if (!v || isEmbed) return;
@@ -602,13 +618,23 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     if (audioFx.night || audioFx.dialogue || boost > 1.001 || hasAudioFx(v)) {
       setAudioFx(v, { ...audioFx, boost });
     }
-  }, [audioFx, muted, vol, isEmbed, cur?.url, retrySeq]);
+  }, [audioFx, muted, vol, isEmbed, cur?.url, retrySeq, videoGen]);
   useEffect(() => {
     const v = video.current;
     return () => {
-      if (v) releaseAudioFx(v);
+      if (v && video.current !== v) releaseAudioFx(v);
     };
-  }, [cur?.url, retrySeq]);
+  }, [isEmbed, videoGen]);
+
+  const dropSoundEffects = () => {
+    const v = video.current;
+    if (!v || !hasAudioFx(v)) return false;
+    // Night mode and dialogue boost come back next time: the saved choice isn't touched.
+    setAudioFxState({ night: false, dialogue: false });
+    volRef.current = Math.min(1, volRef.current);
+    setVol(volRef.current);
+    return true;
+  };
 
   // Stream engine (player/useStreamEngine.ts): attach, audio tracks, watchdog. One block, same hook order.
   const { armStall, chooseAudioTrack, onVideoError, clearIntentionalPause, holdStart, seekConverted, resumeCutConversion } = useStreamEngine({
@@ -619,12 +645,14 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     attachStartRef,
     audio,
     audioTracks,
+    carryPausedRef,
     clearStall,
     cur,
     curRef,
     dashCollectorRef,
     dashHeightsRef,
     dashSubIdRef,
+    dropSoundEffects,
     embedPos,
     evaluateCuesRef,
     failover,
@@ -632,6 +660,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     forceLocalRemuxRef,
     hlsRef,
     initPtsRef,
+    intentionallyPausedRef,
     keepPausedRef,
     knownDurationRef,
     localAudioModeRef,
@@ -675,6 +704,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     setRetrySeq,
     setSelectedAudioTrack,
     setTime,
+    setVideoGen,
     setVideoHeight,
     setWaiting,
     shakaRef,
@@ -683,6 +713,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     stopActiveTorrent,
     streamIdentityRef,
     video,
+    videoGen,
   });
 
   /* ------------------------------------------------------------------ embeds */
@@ -716,6 +747,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
         setEnded(true);
         if (sleepTimerRef.current?.kind === "episode") {
           setSleepTimer(null);
+          setSleptHere(true);
           flash("Sleep timer — stopped after episode");
           return;
         }
@@ -733,6 +765,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     video,
     canvas,
     sourceUrl: cur?.url,
+    videoGen,
     isEmbed,
     preparingLocal,
     statsActive: sheet === "picture",
@@ -769,7 +802,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
       }
     }
     try { localStorage.setItem("abx.vol", String(vol)); } catch { /* ignore */ }
-  }, [vol, muted, speed, isEmbed, audioFx, cur?.url, retrySeq]);
+  }, [vol, muted, speed, isEmbed, audioFx, cur?.url, retrySeq, videoGen]);
   useEffect(() => saveSessionMute(muted), [muted]);
 
   // Report progress every 5s (video element or the embed's last report).
@@ -821,6 +854,11 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     // Move the playhead on screen now, not at the next timeupdate.
     setTime(off + v.currentTime);
   };
+  // The transcript is a long list: with a new function each time it would redraw on every tick.
+  const seekToRef = useRef(seekTo);
+  seekToRef.current = seekTo;
+  const seekFromTranscript = useCallback((t: number) => seekToRef.current(t), []);
+  const syncFromTranscript = useCallback((n: number) => nudge(n - offsetRef.current), [nudge, offsetRef]);
   const seek = (d: number) => {
     const v = video.current;
     if (!v || curRef.current?.kind === "embed" || (!v.duration && !knownDurationRef.current)) return;
@@ -879,6 +917,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   };
   const pickSleepTimer = (next: SleepTimer) => {
     setSleepTimer(next);
+    keepSleepTimer(next?.kind === "at" ? next.endsAt : null);
     if (!next) flash("Sleep timer off");
     else if (next.kind === "episode") flash("Sleep timer · after this episode");
     else {
@@ -890,8 +929,11 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     if (!sleepTimer || sleepTimer.kind !== "at") return;
     const check = () => {
       if (Date.now() >= sleepTimer.endsAt) {
+        // Between two episodes there is nothing to pause yet: it fires once this one plays.
+        if (video.current?.paused && video.current.readyState < 3) return;
         pause();
         setSleepTimer(null);
+        keepSleepTimer(null);
         flash("Sleep timer — playback paused");
       } else {
         setSleepTick((n) => n + 1);
@@ -1146,6 +1188,9 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   useEffect(() => () => saveNowRef.current(), []);
 
   // With autoplay off the card used to vanish exactly at the end (0.5 s left), when it's needed most.
+  useEffect(() => {
+    if (!ended) setSleptHere(false);
+  }, [ended]);
   const showUpNext = upNextVisible({ hasNext: !!onNext, dismissed: upNextDismissed, remaining, duration: clock.duration, ended });
   const showCaughtUp = !onNext && !upNextDismissed && (ongoing || Boolean(nextAiring)) && (ended || (clock.duration > 120 && remaining <= UP_NEXT_AT && remaining > 0.5));
   // Closure at the true end of a finished show: say so instead of leaving a black frame.
@@ -1273,7 +1318,9 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   const embedHide = isEmbed && idle && !sheet && !keysOpen;
   const q = cur?.probe?.quality ?? cur?.quality;
   const curLevel = level >= 0 ? levels[level]?.height : activeLevel >= 0 ? levels[activeLevel]?.height : undefined;
-  const shownQ = curLevel ?? videoHeight ?? q;
+  // A widescreen film is cropped top and bottom: 1920×800 is 1080p, as everywhere else in the app.
+  const curLevelObj = level >= 0 ? levels[level] : activeLevel >= 0 ? levels[activeLevel] : undefined;
+  const shownQ = (curLevelObj ? normalizeVideoResolution(curLevelObj.width, curLevelObj.height) : undefined) ?? curLevel ?? (videoHeight ? normalizeVideoResolution(video.current?.videoWidth, videoHeight) ?? videoHeight : undefined) ?? q;
   const primTrack = selectedSub ? subTracks.find((t) => t.id === selectedSub) : undefined;
   const secTrack = secondarySub ? subTracks.find((t) => t.id === secondarySub) : undefined;
   const primLangCode = primTrack ? langBase(primTrack.lang) : "";
@@ -1351,7 +1398,9 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
         kind: media?.kind,
         tmdbId: media?.tmdbId,
         imdbId: media?.imdbId,
-        malId: media?.malId,
+        // The part of the season this episode is in has its own MAL entry, and counts from 1 again.
+        malId: session.req.media.malId ?? media?.malId,
+        malEpisode: session.req.courEpisode,
         season: epSeason,
         episode: epNumber,
         durationSec: dur > 0 ? dur : undefined,
@@ -1569,6 +1618,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
           <>
             {cinemaGlow && <Ambilight video={video} playing={playing} />}
             <video
+              key={videoGen}
               ref={video}
               playsInline
               crossOrigin="anonymous"
@@ -1642,6 +1692,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
                 setEnded(true);
                 if (sleepTimerRef.current?.kind === "episode") {
                   setSleepTimer(null);
+                  setSleptHere(true);
                   flash("Sleep timer — stopped after episode");
                   return;
                 }
@@ -1689,6 +1740,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
               </div>
             )}
             <SubtitleOverlay
+              key={`subs-${videoGen}`}
               cues={activePrimaryCues}
               secondaryCues={activeSecondaryCues}
               subPref={pref}
@@ -1761,7 +1813,13 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
       <div className="chrome">
         {/* Over the picture but under both bars: the click that closes a quick menu doesn't also pause. */}
         {quick && <div className="pq-scrim" onClick={(e) => { e.stopPropagation(); closeQuick(); }} onDoubleClick={(e) => e.stopPropagation()} />}
-        <header className="ptop">
+        <header
+          className="ptop"
+          data-tauri-drag-region={isFull ? undefined : true}
+          // A double click here is Windows' own maximize, not the picture's fullscreen.
+          onClick={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
+        >
           <button className="pbtn round" onClick={leave} aria-label="Back" title="Back (Esc)"><Icon name="back" size={20} /></button>
           {onInfo ? (
             <button type="button" className="ptitle ptitle-btn" onClick={goInfo} title="Title details (I)" aria-label={`Open title details for ${title}`}>
@@ -1815,6 +1873,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
             {!isEmbed && <button className={`pbtn icon ${keysOpen ? "on" : ""}`} onClick={() => setKeysOpen((x) => !x)} aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)"><Icon name="keys" size={18} /></button>}
             {isEmbed && <button className="pbtn icon" onClick={toggleFull} aria-label="Fullscreen" title="Fullscreen (F)"><Icon name={isFull ? "unfull" : "full"} size={18} /></button>}
           </div>
+          {!isFull && <WindowButtons />}
         </header>
 
         {!isEmbed && (
@@ -2013,7 +2072,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
           label={episodes?.nextLabel ?? nextLabel ?? "Next episode"}
           still={media?.backdrop}
           seconds={ended || !Number.isFinite(remaining) ? 0 : Math.ceil(remaining)}
-          auto={!!autoNext && sleepTimer?.kind !== "episode" && !autoplayHeld()}
+          auto={!!autoNext && sleepTimer?.kind !== "episode" && !sleptHere && !autoplayHeld()}
           onPlay={goNext}
           onDismiss={() => setUpNextDismissed(true)}
         />
@@ -2145,8 +2204,8 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
               secondaryOffset={secOffset}
               primaryLabel={primTrack?.label}
               secondaryLabel={secTrack?.label}
-              onSeek={seekTo}
-              onSyncTo={(n) => nudge(n - offsetRef.current)}
+              onSeek={seekFromTranscript}
+              onSyncTo={syncFromTranscript}
             />
           )}
 

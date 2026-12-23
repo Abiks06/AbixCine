@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// Keep the app version identical in package.json, tauri.conf.json and Cargo.toml.
+// Keep the app version identical in package.json, tauri.conf.json, Cargo.toml and both lock files.
 //   node scripts/bump-version.mjs 1.0.1          set the version everywhere
-//   node scripts/bump-version.mjs --check 1.0.1  fail unless all three already say 1.0.1 (used by CI)
+//   node scripts/bump-version.mjs --check 1.0.1  fail unless all of them already say 1.0.1 (used by CI)
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,6 +19,18 @@ const files = {
   "package.json": {
     get: (s) => JSON.parse(s).version,
     set: (s) => s.replace(/("version":\s*")[^"]+(")/, `$1${version}$2`),
+  },
+  "package-lock.json": {
+    get: (s) => JSON.parse(s).packages[""].version,
+    // Its first two versions are the app's own; the rest belong to packages.
+    set: (s) => {
+      let n = 0;
+      return s.replace(/("version":\s*")[^"]+(")/g, (m, a, b) => (n++ < 2 ? `${a}${version}${b}` : m));
+    },
+  },
+  "src-tauri/Cargo.lock": {
+    get: (s) => s.match(/name = "abixcine"\r?\nversion = "([^"]+)"/)?.[1],
+    set: (s) => s.replace(/(name = "abixcine"\r?\nversion = ")[^"]+(")/, `$1${version}$2`),
   },
   "src-tauri/tauri.conf.json": {
     get: (s) => JSON.parse(s).version,
@@ -46,4 +58,4 @@ for (const [rel, f] of Object.entries(files)) {
   }
 }
 if (bad) process.exit(1);
-if (!check) console.log("\nNext: update Cargo.lock (cargo check), commit, then tag v" + version + " and push the tag.");
+if (!check) console.log("\nNext: commit, then tag v" + version + " and push the tag.");

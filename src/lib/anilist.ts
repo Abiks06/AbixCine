@@ -1,6 +1,7 @@
 import { whenAnimeMappingsHydrated } from "./animeMapping";
 import { cached, cacheReady, peekCache, seedCache } from "./cache";
 import { buildAnilistCrew } from "./credits";
+import { fetchTimed } from "./fetchTimed";
 import { stripHtml } from "./format";
 import { rankHotAnime, type AnimeHotSignal, type HotEntry } from "./hot";
 import {
@@ -28,6 +29,19 @@ const HOUR = 3600_000;
 const inflightGql = new Map<string, Promise<unknown>>();
 /** A dozen at the same moment gets some of them refused (HTTP 429). */
 const inGqlLane = createLanes(5);
+/** Told to slow down (429): until then nothing is asked, since every extra request only makes it longer. */
+let pausedUntil = 0;
+/** Waits up to this long are sat out; a longer one is reported, so nobody stares at an empty page. */
+const PAUSE_WORTH_WAITING_MS = 5_000;
+const DEFAULT_PAUSE_MS = 30_000;
+const LONGEST_PAUSE_MS = 90_000;
+
+async function waitOutPause(): Promise<void> {
+  const left = pausedUntil - Date.now();
+  if (left <= 0) return;
+  if (left > PAUSE_WORTH_WAITING_MS) throw new Error(`AniList is busy right now. Try again in ${Math.ceil(left / 1000)} seconds.`);
+  await new Promise((r) => setTimeout(r, left));
+}
 
 interface AnilistRelationNode {
   id: number;
@@ -36,6 +50,7 @@ interface AnilistRelationNode {
 }
 
 interface AnilistMediaItem extends RawAnilistNode {
+  isAdult?: boolean | null;
   description?: string | null;
   averageScore?: number | null;
   genres?: string[] | null;
@@ -95,15 +110,25 @@ async function gql<T = unknown>(query: string, variables: Record<string, unknown
 
   const req = inGqlLane(async () => {
     for (let attempt = 0; ; attempt++) {
-      const res = await fetch(API, {
-        method: "POST",
-        headers: { "content-type": "application/json", accept: "application/json" },
-        body: JSON.stringify({ query, variables }),
-      });
-      if ((res.status === 429 || res.status >= 500) && attempt === 0) {
+      await waitOutPause();
+      const res = await fetchTimed(
+        API,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json", accept: "application/json" },
+          body: JSON.stringify({ query, variables }),
+        },
+        "AniList",
+      );
+      if (res.status === 429) {
         const ra = Number(res.headers.get("retry-after"));
-        const delayMs = Number.isFinite(ra) && ra > 0 ? Math.min(2500, Math.max(400, ra * 1000)) : 1200;
-        await new Promise((r) => setTimeout(r, delayMs));
+        // Without a time, one short wait first: it may only have been too many at once.
+        const pause = Number.isFinite(ra) && ra > 0 ? ra * 1000 : attempt === 0 ? 1200 : DEFAULT_PAUSE_MS;
+        pausedUntil = Math.max(pausedUntil, Date.now() + Math.min(LONGEST_PAUSE_MS, pause));
+        if (attempt === 0) continue;
+      }
+      if (res.status >= 500 && attempt === 0) {
+        await new Promise((r) => setTimeout(r, 1200));
         continue;
       }
       if (!res.ok) throw new Error(`AniList ${res.status}`);
@@ -118,7 +143,7 @@ async function gql<T = unknown>(query: string, variables: Record<string, unknown
 }
 
 const FIELDS = `id idMal title { romaji english native } synonyms description(asHtml: false) seasonYear startDate { year month day } averageScore genres
-  coverImage { extraLarge color } bannerImage nextAiringEpisode { episode airingAt } episodes duration format status`;
+  coverImage { extraLarge color } bannerImage nextAiringEpisode { episode airingAt } episodes duration format status isAdult`;
 
 const isoDate = (d?: { year?: number | null; month?: number | null; day?: number | null } | null) =>
   d?.year ? `${d.year}-${String(d.month ?? 1).padStart(2, "0")}-${String(d.day ?? 1).padStart(2, "0")}` : undefined;
@@ -184,14 +209,19 @@ export async function loadAnimeFeed(f: (typeof ANIME_FEEDS)[number], _i?: number
   return cached(`anilist:feed:v3:${f.id}`, 3 * HOUR, async () => {
     const { season, year } = currentSeason();
     if (airing) {
+      let failure: unknown;
+      const none = (e: unknown) => {
+        failure = e;
+        return { Page: { media: [] as AnilistMediaItem[] } };
+      };
       const [seasonal, releasing] = await Promise.all([
         gql<{ Page?: { media?: AnilistMediaItem[] } }>(
           `query($sort:[MediaSort],$season:MediaSeason,$year:Int){ Page(perPage:36){ media(type:ANIME,sort:$sort,status_not_in:[NOT_YET_RELEASED,CANCELLED],isAdult:false,season:$season,seasonYear:$year){ ${FIELDS} } } }`,
           { sort: [f.sort], season, year },
-        ).catch(() => ({ Page: { media: [] as AnilistMediaItem[] } })),
+        ).catch(none),
         gql<{ Page?: { media?: AnilistMediaItem[] } }>(
           `query{ Page(perPage:30){ media(type:ANIME,status:RELEASING,sort:[TRENDING_DESC,POPULARITY_DESC],isAdult:false){ ${FIELDS} } } }`,
-        ).catch(() => ({ Page: { media: [] as AnilistMediaItem[] } })),
+        ).catch(none),
       ]);
       const seen = new Set<string>();
       const merged: Media[] = [];
@@ -201,6 +231,8 @@ export async function loadAnimeFeed(f: (typeof ANIME_FEEDS)[number], _i?: number
         seen.add(item.key);
         merged.push(item);
       }
+      // An empty shelf because nothing answered must not be remembered for hours.
+      if (!merged.length && failure) throw failure;
       return merged;
     }
     const d = await gql<{ Page?: { media?: AnilistMediaItem[] } }>(
@@ -533,7 +565,7 @@ export async function anilistDetail(key: string): Promise<MediaDetail> {
           // Recommendations the community voted down are worse than none.
           .filter((n) => (n.rating ?? 0) >= 0)
           .map((n) => n.mediaRecommendation)
-          .filter((r): r is AnilistMediaItem => Boolean(r))
+          .filter((r): r is AnilistMediaItem => Boolean(r) && !r?.isAdult)
           .map(toMedia),
       };
     },
@@ -545,6 +577,13 @@ export async function anilistDetail(key: string): Promise<MediaDetail> {
   );
 }
 
+/** What there is of an episode list when a source for it didn't answer. */
+class UnfinishedEpisodes extends Error {
+  constructor(readonly rows: Episode[]) {
+    super("episode data incomplete");
+  }
+}
+
 /**
  * Per-episode titles, stills, synopses and air dates for an AniList entry. ani.zip maps AniList
  * ids to TheTVDB episode data; AniList's own streaming-episode thumbnails fill in when it has none.
@@ -554,8 +593,10 @@ export async function animeEpisodes(key: string, seasonNumber = 1, expectedCount
   if (!id || !Number.isFinite(id)) return [];
   const rawList = await cached(`anilist:episodes:v3:${id}`, 12 * HOUR, async () => {
     const byNo = new Map<number, Episode>();
+    let failed = false;
     try {
-      const res = await fetch(`https://api.ani.zip/mappings?anilist_id=${id}`);
+      const res = await fetchTimed(`https://api.ani.zip/mappings?anilist_id=${id}`, {}, "ani.zip", 12_000);
+      if (!res.ok && res.status !== 404) failed = true;
       if (res.ok) {
         const j: { episodes?: Record<string, AniZipEpisode> } = await res.json();
         for (const [k, e] of Object.entries(j.episodes ?? {})) {
@@ -573,7 +614,7 @@ export async function animeEpisodes(key: string, seasonNumber = 1, expectedCount
         }
       }
     } catch {
-      /* fall through to AniList */
+      failed = true; // fall through to AniList
     }
     if (![...byNo.values()].some((e) => e.still)) {
       try {
@@ -600,11 +641,14 @@ export async function animeEpisodes(key: string, seasonNumber = 1, expectedCount
           });
         }
       } catch {
-        /* no episode data: callers fall back to numbered entries */
+        failed = true;
       }
     }
-    return [...byNo.values()].sort((a, b) => a.number - b.number);
-  });
+    const rows = [...byNo.values()].sort((a, b) => a.number - b.number);
+    // Shown now, but not remembered: for half a day the show would have had no titles or stills.
+    if (failed) throw new UnfinishedEpisodes(rows);
+    return rows;
+  }).catch((e: unknown): Episode[] => (e instanceof UnfinishedEpisodes ? e.rows : []));
 
   return normalizeEpisodes(rawList, seasonNumber, expectedCount, defaultRuntime, { key });
 }
@@ -613,7 +657,7 @@ export async function animeEpisodes(key: string, seasonNumber = 1, expectedCount
 export async function anilistStaff(id: number, fallbackName?: string): Promise<PersonDetail | null> {
   if (!Number.isInteger(id) || id <= 0) return null;
   try {
-    return await cached(`anilist:staff:v2:${id}`, 6 * HOUR, async () => {
+    return await cached(`anilist:staff:v3:${id}`, 6 * HOUR, async () => {
       interface StaffRes {
         Staff?: {
           id?: number;
@@ -645,7 +689,7 @@ export async function anilistStaff(id: number, fallbackName?: string): Promise<P
 
       const byKey = new Map<string, { credit: PersonCredit; score: number }>();
       const pushNode = (node: (AnilistMediaItem & { popularity?: number | null }) | null | undefined, roleText?: string | null, isJob = false) => {
-        if (!node) return;
+        if (!node || node.isAdult) return;
         const media = toMedia(node);
         const cleanRole = roleText?.trim() || undefined;
         const score = (node.popularity ?? 0) + (media.rating ?? 0) * 50;
@@ -726,12 +770,12 @@ export async function animeGenrePage(genre: string, sort: "featured" | "rating" 
 /** A studio's main productions, most popular first. Cached for six hours. */
 export async function anilistStudio(studioId: number): Promise<Media[]> {
   if (!Number.isInteger(studioId) || studioId <= 0) return [];
-  return cached(`anilist:studio:v1:${studioId}`, 6 * HOUR, async () => {
+  return cached(`anilist:studio:v2:${studioId}`, 6 * HOUR, async () => {
     const d = await gql<{ Studio?: { media?: { nodes?: AnilistMediaItem[] | null } | null } | null }>(
       `query($id:Int){ Studio(id:$id){ media(sort:POPULARITY_DESC,perPage:24,isMain:true){ nodes { ${FIELDS} } } } }`,
       { id: studioId },
     );
-    return (d.Studio?.media?.nodes ?? []).map(toMedia).filter((m) => !isUnreleasedMedia(m));
+    return (d.Studio?.media?.nodes ?? []).filter((m) => !m.isAdult).map(toMedia).filter((m) => !isUnreleasedMedia(m));
   });
 }
 

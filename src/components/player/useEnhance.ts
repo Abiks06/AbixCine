@@ -24,6 +24,8 @@ export function useEnhance(opts: {
   canvas: RefObject<HTMLCanvasElement>;
   /** The stream on screen: a new one restarts the enhancer. */
   sourceUrl: string | undefined;
+  /** Changes when the <video> element itself is replaced. */
+  videoGen: number;
   isEmbed: boolean;
   /** A local file is being converted: nothing to enhance yet. */
   preparingLocal: boolean;
@@ -31,7 +33,7 @@ export function useEnhance(opts: {
   statsActive?: boolean;
   flash: (msg: string) => void;
 }) {
-  const { video, canvas, sourceUrl, isEmbed, preparingLocal, statsActive = false } = opts;
+  const { video, canvas, sourceUrl, videoGen, isEmbed, preparingLocal, statsActive = false } = opts;
   const engRef = useRef<Enhancer | null>(null);
   const flashRef = useRef(opts.flash);
   flashRef.current = opts.flash;
@@ -163,7 +165,7 @@ export function useEnhance(opts: {
       eng?.stop();
       setEnhStats(null);
     };
-  }, [enhance, profile, attempt, sourceUrl, isEmbed, preparingLocal]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [enhance, profile, attempt, sourceUrl, videoGen, isEmbed, preparingLocal]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Live stats for the Picture panel ONLY while that panel is open — prevents 1 Hz full-Player re-renders.
   useEffect(() => {

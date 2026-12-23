@@ -81,6 +81,16 @@ function fmtClock(d: Date) {
   return fmtLocal(d, { hour: "2-digit", minute: "2-digit", hour12: false });
 }
 
+/** Every key this title goes by: its own, the franchise's, and one per season or part. */
+function titleKeys(d: MediaDetail): string[] {
+  const out = new Set<string>([d.key, ...(d.canonicalKey ? [d.canonicalKey] : [])]);
+  for (const s of [...(d.seasons ?? []), ...(d.specials ?? [])]) {
+    if (s.key) out.add(s.key);
+    for (const c of s.cours ?? []) out.add(c.key);
+  }
+  return [...out];
+}
+
 export function Title() {
   const tabInd = useSlidingIndicator();
   const seasonInd = useSlidingIndicator();
@@ -93,11 +103,12 @@ export function Title() {
   const loc = useLocation();
 
   useSettings();
-  const dl = useDownloadsForMedia(key);
   const batch = useBatchDownloads();
   const desktop = isTauri();
 
   const { data: detail, error, reload } = useAsync(() => getDetail(key), [key]);
+  // A sequel's own page lists every season, and downloads are filed under the first one's key.
+  const dl = useDownloadsForMedia(key, undefined, useMemo(() => (detail ? titleKeys(detail) : undefined), [detail]));
   const seed = (loc.state as { seed?: Media } | null)?.seed;
   const morphTitle = (loc.state as { morph?: string } | null)?.morph === "title";
   const offlineDetail = useMemo(() => findOfflineDetail(key, dl.items), [key, dl.items]);
@@ -114,12 +125,7 @@ export function Title() {
 
   const progressKeys = useMemo(() => {
     if (!d) return [key];
-    const out = new Set<string>([key, d.key, ...(d.canonicalKey ? [d.canonicalKey] : [])]);
-    for (const s of [...(d.seasons ?? []), ...(d.specials ?? [])]) {
-      if (s.key) out.add(s.key);
-      for (const c of s.cours ?? []) out.add(c.key);
-    }
-    return [...out];
+    return [...new Set([key, ...titleKeys(d)])];
   }, [d, key]);
   const latest = useMatchedProgress(progressKeys);
   const progressStore = useProgressStore();
@@ -540,7 +546,12 @@ export function Title() {
                 return (
                   <button className="btn play" onClick={() => watch(playTargetS, playTargetE)}><Icon name="play" size={16} /> {playLabel}</button>
                 );
-              })() : !ready ? (
+              })() : !ready && error ? (
+                <span className="tp-load-fail" role="alert">
+                  {!hasTmdb() && /^(tmdb|tvdb|imdb)[:]/i.test(key) ? catalogReason() : error instanceof ApiError ? errorMessage(error) : error.message || "The catalog didn't answer."}
+                  <button type="button" className="btn play sm" onClick={reload}><Icon name="refresh" size={15} /> Try again</button>
+                </span>
+              ) : !ready ? (
                 <button className="btn play" disabled><span className="mini-spin" /> Loading</button>
               ) : null}
               {req && <DownloadMenu req={req} detail={d} what={what} />}
@@ -1118,6 +1129,9 @@ export function Title() {
                                   !watched,
                                   epProg?.duration || ((e.runtime ?? d.runtime ?? 24) * 60),
                                   [d.key, ...(e.sourceKey ? [e.sourceKey] : []), ...progressKeys],
+                                  epList.some((x) => x.number === e.number + 1 && !isUnairedEpisode(x, { airedCount, airedCountAuthoritative, seriesStatus: d.status }))
+                                    ? { season, episode: e.number + 1 }
+                                    : undefined,
                                 );
                                 toast(`S${season}·E${e.number} marked ${!watched ? "watched" : "unwatched"}`, {
                                   icon: "check",

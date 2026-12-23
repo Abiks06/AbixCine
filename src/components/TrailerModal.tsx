@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { openExternal } from "../lib/external";
 import { isYouTubeOrigin, parseTrailerMessage, trailerEmbedUrl, trailerWatchUrl } from "../lib/trailer";
+import { isTopModal, useModalFocusTrap } from "../lib/useModalFocusTrap";
 import { Icon } from "./Icon";
 
 export { openExternal };
@@ -9,8 +10,6 @@ export { openExternal };
 /** How long the player gets to report in before we offer the browser as a way out. */
 const SLOW_MS = 9000;
 const CLOSE_MS = 170;
-
-const FOCUSABLE = 'button:not([disabled]), a[href], iframe, [tabindex]:not([tabindex="-1"])';
 
 /** Pause whatever media is playing behind the dialog and hand back a function that resumes it. */
 function hushBackground(): () => void {
@@ -49,65 +48,28 @@ export function TrailerModal({ id, title, onClose }: { id: string; title?: strin
     timer.current = window.setTimeout(onClose, reduce() ? 0 : CLOSE_MS);
   }, [closing, onClose]);
 
-  // Scroll lock, background hush, focus in and back out.
+  // Focus in and back out, and a still page behind.
+  useModalFocusTrap(true, pane);
   useEffect(() => {
-    const opener = document.activeElement as HTMLElement | null;
-    const scroller = document.querySelector<HTMLElement>(".main") ?? document.body;
-    const prevOverflow = scroller.style.overflow;
-    const prevPad = scroller.style.paddingRight;
-    const gap = Math.max(0, scroller.offsetWidth - scroller.clientWidth);
-    scroller.style.overflow = "hidden";
-    if (gap > 0) scroller.style.paddingRight = `${gap}px`;
     const resume = hushBackground();
     closeBtn.current?.focus({ preventScroll: true });
     return () => {
       window.clearTimeout(timer.current);
-      scroller.style.overflow = prevOverflow;
-      scroller.style.paddingRight = prevPad;
       resume();
-      opener?.focus?.({ preventScroll: true });
     };
   }, []);
 
-  // Escape + focus trap. Capture phase so page-level Escape handlers (Watch/Title "go back") don't fire.
+  // Capture phase so page-level Escape handlers (Watch/Title "go back") don't fire.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        close();
-        return;
-      }
-      if (e.key !== "Tab" || !pane.current) return;
-      const items = Array.from(pane.current.querySelectorAll<HTMLElement>(FOCUSABLE));
-      if (!items.length) return;
-      const first = items[0];
-      const last = items[items.length - 1];
-      const active = document.activeElement;
-      if (!pane.current.contains(active)) {
-        e.preventDefault();
-        first.focus();
-      } else if (e.shiftKey && active === first) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && active === last) {
-        e.preventDefault();
-        first.focus();
-      }
+      if (e.key !== "Escape" || !isTopModal(pane.current)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      close();
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, [close]);
-
-  // Tab inside the (cross-origin) player never reaches our keydown handler: if focus escapes the
-  // pane from there, pull it back.
-  useEffect(() => {
-    const onFocus = (e: FocusEvent) => {
-      if (pane.current && e.target instanceof Node && !pane.current.contains(e.target)) closeBtn.current?.focus({ preventScroll: true });
-    };
-    document.addEventListener("focusin", onFocus);
-    return () => document.removeEventListener("focusin", onFocus);
-  }, []);
 
   // Player state from the YouTube iframe API, and a timeout so a silent failure isn't a dead end.
   useEffect(() => {

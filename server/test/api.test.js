@@ -88,6 +88,31 @@ test("deletes leave tombstones so another device's sync can't resurrect them", a
   assert.equal(s.watchlistDeleted.some((d) => d.key === "tmdb:tv:1399"), false);
 });
 
+test("a removal made offline doesn't take what was watched since with it", async () => {
+  const t = tokens.accessToken;
+  const media = (id) => ({ key: `tmdb:tv:${id}`, kind: "tv", title: "Late", genres: [], overview: "" });
+  const at = (id, ago) => call("PUT", `/progress/tmdb:tv:${id}`, { media: media(id), season: 1, episode: 1, position: 10, duration: 3000, updatedAt: Date.now() - ago }, t);
+  const HOUR = 3600_000;
+  await at(71, 5 * HOUR);
+  await at(72, HOUR);
+  await call("PUT", "/watchlist/tmdb:tv:72", { media: media(72) }, t);
+  // Both removed three hours ago on a PC that has only now come online.
+  await call("DELETE", "/progress/tmdb:tv:71", { agoMs: 3 * HOUR }, t);
+  await call("POST", "/sync/batch", { ops: [{ path: "/progress/tmdb:tv:72", method: "DELETE", body: { agoMs: 3 * HOUR } }, { path: "/watchlist/tmdb:tv:72", method: "DELETE", body: { agoMs: 3 * HOUR } }] }, t);
+  let s = (await call("GET", "/sync", null, t)).json();
+  const has = (id) => s.progress.some((p) => p.media.key === `tmdb:tv:${id}`);
+  assert.deepEqual([has(71), has(72)], [false, true]);
+  assert.ok(s.watchlist.some((w) => w.media.key === "tmdb:tv:72"));
+  // Something another device watched after the removal, but sends later still, counts too.
+  await at(71, 2 * HOUR);
+  s = (await call("GET", "/sync", null, t)).json();
+  assert.equal(has(71), true);
+  // A removal made just now always works, whatever the clocks say.
+  await call("DELETE", "/progress/tmdb:tv:72", { agoMs: 900 }, t);
+  s = (await call("GET", "/sync", null, t)).json();
+  assert.equal(has(72), false);
+});
+
 test("refresh rotation, retry grace and reuse detection", async () => {
   let r = await call("POST", "/auth/refresh", { refreshToken: tokens.refreshToken });
   assert.equal(r.statusCode, 200);

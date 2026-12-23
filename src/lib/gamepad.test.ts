@@ -1,9 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { nearestInDirection } from "./gamepad";
+import { nearestInDirection, stepFrom } from "./gamepad";
 
 const rect = (left: number, top: number, w = 100, h = 40) =>
   ({ left, top, right: left + w, bottom: top + h, width: w, height: h, x: left, y: top, toJSON: () => ({}) }) as DOMRect;
 const el = (name: string) => ({ name }) as unknown as HTMLElement;
+
+describe("stepFrom", () => {
+  it("goes round the controls in page order", () => {
+    expect(stepFrom(["a", "b", "c"], "b", 1)).toBe("c");
+    expect(stepFrom(["a", "b", "c"], "c", 1)).toBe("a");
+    expect(stepFrom(["a", "b", "c"], "a", -1)).toBe("c");
+    expect(stepFrom(["a", "b", "c"], null, 1)).toBe("a");
+    expect(stepFrom([], null, 1)).toBeUndefined();
+  });
+});
 
 describe("nearestInDirection", () => {
   // A 3×2 grid of cards, 120 px apart.

@@ -12,6 +12,7 @@ import {
   markSeasonWatched,
   mergeProgressEntry,
   removeProgress,
+  restoreProgress,
   saveProgress,
   type ProgressEntry,
 } from "./progress";
@@ -131,6 +132,79 @@ describe("per-episode progress schema v2 and caught-up tracking", () => {
     markEpisodeWatched(series, 1, 1, false);
     expect(isEpisodeWatched(k, 1, 1)).toBe(false);
     expect(isEpisodeWatched(k, 1, 2)).toBe(true);
+  });
+
+  /** What another device, or the server, holds from before: older records of the same show. */
+  const elsewhere = (entry: ProgressEntry): ProgressEntry => JSON.parse(JSON.stringify(entry));
+  const stored = (k: string) => getAllProgress().find((p) => p.media.key === k)!;
+  const tick = () => new Promise((r) => setTimeout(r, 3));
+
+  it("keeps an episode unwatched when an older copy from elsewhere is merged in", async () => {
+    const k = track(series.key);
+    markSeasonWatched(series, 1, [{ number: 1 }, { number: 2 }, { number: 3 }], true);
+    const old = elsewhere(stored(k));
+    await tick();
+    markEpisodeWatched(series, 1, 1, false);
+    markSeasonWatched(series, 1, [{ number: 2 }], false);
+    const merged = mergeProgressEntry(stored(k), old);
+    expect(Object.values(merged.episodes!).filter((e) => e.completed).map((e) => e.episode)).toEqual([3]);
+    expect(Object.keys(getEpisodesMap(k))).toEqual(["s1:e3"]);
+  });
+
+  it("undoes a mark for good: the resume point is back and stays", async () => {
+    const k = track(series.key);
+    saveProgress({ media: series, season: 1, episode: 2, position: 600, duration: 2400 });
+    await tick();
+    const prev = markEpisodeWatched(series, 1, 2, true)!;
+    const old = elsewhere(stored(k));
+    await tick();
+    restoreProgress(prev);
+    const merged = mergeProgressEntry(stored(k), old);
+    expect(merged.episodes!["s1:e2"]).toMatchObject({ position: 600 });
+    expect(merged.episodes!["s1:e2"].completed).toBeUndefined();
+    expect(getResumePosition(k, 1, 2)).toBe(600);
+  });
+
+  it("dates an undone removal after the removal, so the server takes it", async () => {
+    const k = track(series.key);
+    saveProgress({ media: series, season: 1, episode: 2, position: 600, duration: 2400 });
+    await tick();
+    const gone = removeProgress(k)!;
+    const removedAt = Date.now();
+    await tick();
+    restoreProgress(gone);
+    expect(stored(k).updatedAt).toBeGreaterThan(removedAt);
+    expect(getContinueWatching().some((p) => p.media.key === k)).toBe(true);
+  });
+
+  it("resumes a rewatch, but starts over what was finished or marked", async () => {
+    const k = track(series.key);
+    saveProgress({ media: series, season: 1, episode: 1, position: 2390, duration: 2400 }, { season: 1, episode: 2 });
+    expect(getResumePosition(k, 1, 1)).toBeUndefined();
+    await tick();
+    saveProgress({ media: series, season: 1, episode: 1, position: 900, duration: 2400 });
+    expect(getResumePosition(k, 1, 1)).toBe(900);
+    expect(isEpisodeWatched(k, 1, 1)).toBe(true);
+    markEpisodeWatched(series, 1, 1, true, 2400);
+    expect(getResumePosition(k, 1, 1)).toBeUndefined();
+  });
+
+  it("keeps the place in a show when other episodes are marked", async () => {
+    const k = track(series.key);
+    saveProgress({ media: series, season: 1, episode: 5, position: 600, duration: 2400 });
+    await tick();
+    markEpisodeWatched(series, 1, 3, true);
+    expect(getContinueWatching().find((p) => p.media.key === k)).toMatchObject({ episode: 5, position: 600 });
+    await tick();
+    markSeasonWatched(series, 1, [{ number: 1 }, { number: 2 }], true);
+    expect(stored(k)).toMatchObject({ episode: 5, position: 600 });
+    await tick();
+    saveProgress({ media: series, season: 1, episode: 5, position: 2390, duration: 2400 }, { season: 1, episode: 6 });
+    markEpisodeWatched(series, 1, 2, false);
+    expect(stored(k)).toMatchObject({ episode: 6, upNext: true });
+    // The one you're on: on to the next.
+    markEpisodeWatched(series, 1, 6, true, 2400, undefined, { season: 1, episode: 7 });
+    expect(stored(k)).toMatchObject({ episode: 7, upNext: true, position: 0 });
   });
 
   it("performs per-episode CRDT merge and preserves v2 episodes against legacy v1 remote payloads", () => {

@@ -57,6 +57,42 @@ describe("sync outbox", () => {
     expect(outbox()).toEqual({});
   });
 
+  it("says how long a removal waited, so it can't undo something newer", async () => {
+    let up = false;
+    answer = () => (up ? json({ ok: true }) : json({}, 503));
+    const a = await loadSignedIn();
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000_000_000);
+    a.push("/progress/anilist:1", "DELETE");
+    await tick();
+    await a.flushOutbox();
+    up = true;
+    now.mockReturnValue(1_000_000_000_000 + 3 * 3600_000);
+    await a.flushOutbox();
+    now.mockRestore();
+    expect(calls[0].body).toEqual({ agoMs: 0 });
+    expect(calls.at(-1)!.body).toEqual({ agoMs: 3 * 3600_000 });
+    expect(outbox()).toEqual({});
+  });
+
+  it("catches up with other devices when the window is looked at again after a while", async () => {
+    answer = (c) => json(c.url.endsWith("/sync") ? { progress: [], watchlist: [], settings: {} } : { ok: true });
+    const a = await loadSignedIn();
+    const pull = vi.fn();
+    a.registerSync({ pull });
+    await a.bootAccount();
+    const looks = async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      for (let i = 0; i < 5; i++) await tick();
+    };
+    await looks();
+    expect(pull).toHaveBeenCalledTimes(1);
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 11 * 60_000);
+    await looks();
+    await looks();
+    now.mockRestore();
+    expect(pull).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps a failed write and everything after it", async () => {
     // The server answers up to the write it failed on, then stops.
     answer = (c) => {

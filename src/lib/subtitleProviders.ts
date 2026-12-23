@@ -1008,7 +1008,8 @@ export async function searchOnlineSubtitles(
     (a, b) => b.score - a.score || (b.downloads ?? 0) - (a.downloads ?? 0) || a.id.localeCompare(b.id),
   );
 
-  if (anySucceeded) {
+  // Nothing found while one of the services didn't answer isn't "there are none": it isn't kept.
+  if (anySucceeded && (raw.length || !anyFailed)) {
     searchCache.delete(cacheKey);
     searchCache.set(cacheKey, { at: now, results: deduped });
     while (searchCache.size > CACHE_MAX) {
@@ -1062,6 +1063,10 @@ export function zipEntryEpisodeScore(name: string, ep?: { season?: number; episo
   // "Show - 07.srt", "E07", "Ep 07", "[07]": an episode number without a season.
   const lone = base.match(/(?:\b(?:ep?|episode)[ ._-]?|[ ._-]-[ ._-]|\[)(\d{1,4})(?:\]|\b)/i);
   if (lone) return Number(lone[1]) === ep.episode ? 2 : -1;
+  // "Show 07.srt", "07.srt", "07 Title.srt": a bare number at either end.
+  const stem = base.replace(/\.[a-z]{2,4}$/i, "");
+  const bare = stem.match(/(?:^|[ ._-])(\d{1,3})$/) ?? stem.match(/^(\d{1,3})(?=[ ._-])/);
+  if (bare) return Number(bare[1]) === ep.episode ? 1 : -1;
   return 0;
 }
 
@@ -1156,6 +1161,8 @@ export interface FetchedSubtitle extends ParsedSubtitles {
 export async function fetchAndParseSubtitle(
   url: string,
   opts?: {
+    /** Its language, for files saved in an older encoding than Unicode. */
+    lang?: string;
     formatHint?: string;
     headers?: Record<string, string>;
     signal?: AbortSignal;
@@ -1190,7 +1197,7 @@ export async function fetchAndParseSubtitle(
     if (extracted.formatHint) hint = extracted.formatHint;
   }
 
-  let text = decodeSubtitle(rawBytes);
+  let text = decodeSubtitle(rawBytes, opts?.lang);
   // KissKH serves its subtitles encrypted; they are decrypted here, when a track is opened.
   if (isEncryptedSubCandidateUrl(unwrapProxyUrl(url).url)) {
     const dec = await decryptKisskhSubtitle(text);

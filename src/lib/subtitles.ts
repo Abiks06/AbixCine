@@ -377,15 +377,39 @@ function decodeUtf16BeFallback(bytes: Uint8Array): string {
   return new TextDecoder("utf-16le").decode(swapped);
 }
 
+/** What older subtitle files in each language are saved as when they aren't Unicode. */
+const LEGACY_ENCODINGS: Record<string, string> = {
+  ar: "windows-1256", fa: "windows-1256", ur: "windows-1256",
+  ru: "windows-1251", uk: "windows-1251", bg: "windows-1251", mk: "windows-1251", be: "windows-1251",
+  el: "windows-1253", he: "windows-1255", tr: "windows-1254", vi: "windows-1258", th: "windows-874",
+  pl: "windows-1250", cs: "windows-1250", sk: "windows-1250", hu: "windows-1250", ro: "windows-1250",
+  sl: "windows-1250", hr: "windows-1250", bs: "windows-1250", sr: "windows-1250", sq: "windows-1250",
+  lt: "windows-1257", lv: "windows-1257", et: "windows-1257",
+  zh: "gb18030", ko: "euc-kr", ja: "shift_jis",
+};
+
+function decodeLegacy(bytes: Uint8Array, lang?: string): string {
+  const traditional = normalizeSubLang(lang) === "zh-tw";
+  const encoding = traditional ? "big5" : LEGACY_ENCODINGS[langBase(lang)];
+  if (encoding) {
+    try {
+      return new TextDecoder(encoding, { fatal: true }).decode(bytes);
+    } catch {
+      /* not that either, or this system doesn't know it */
+    }
+  }
+  return new TextDecoder("windows-1252").decode(bytes);
+}
+
 /**
  * Decode subtitle bytes handling:
  * - UTF-8 BOM (`EF BB BF`)
  * - UTF-16LE BOM (`FF FE`)
  * - UTF-16BE BOM (`FE FF`)
  * - Strict UTF-8
- * - Windows-1252 / ISO-8859-1 fallback
+ * - otherwise the encoding files in that language usually have (`lang`), Windows-1252 when unknown
  */
-export function decodeSubtitle(buf: ArrayBuffer): string {
+export function decodeSubtitle(buf: ArrayBuffer, lang?: string): string {
   const bytes = new Uint8Array(buf);
   if (bytes.length === 0) return "";
 
@@ -408,7 +432,7 @@ export function decodeSubtitle(buf: ArrayBuffer): string {
     try {
       return new TextDecoder("utf-8", { fatal: true }).decode(bytes).replace(/^\uFEFF/, "");
     } catch {
-      return new TextDecoder("windows-1252").decode(bytes.subarray(3));
+      return decodeLegacy(bytes.subarray(3), lang);
     }
   }
 
@@ -416,7 +440,7 @@ export function decodeSubtitle(buf: ArrayBuffer): string {
   try {
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes).replace(/^\uFEFF/, "");
   } catch {
-    return new TextDecoder("windows-1252").decode(bytes);
+    return decodeLegacy(bytes, lang);
   }
 }
 

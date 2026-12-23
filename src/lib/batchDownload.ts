@@ -531,6 +531,8 @@ async function drainBatchQueue() {
   if (working) return;
   working = true;
   const myGen = drainGen;
+  // Stop was pressed while an episode was being prepared (its subtitles take a few seconds).
+  const calledOff = () => myGen !== drainGen || currentTaskAborted;
 
   try {
     while (batchQueue.length > 0 && myGen === drainGen) {
@@ -637,9 +639,10 @@ async function drainBatchQueue() {
               qualityPolicy: nextPolicy,
               replaceExisting: true,
               owner: task.owner,
+              cancelled: calledOff,
             });
             ok = Boolean(job);
-            toast(
+            if (ok) toast(
               `Switched Season ${task.season} downloads to ${formatResolution(outcome.bestQuality)} (${outcome.chosen.providerName})`,
               { icon: "download" },
             );
@@ -652,6 +655,7 @@ async function drainBatchQueue() {
               qualityPolicy: "best",
               replaceExisting: true,
               owner: task.owner,
+              cancelled: calledOff,
             });
             ok = Boolean(job);
           } else if (decision === "skip_keep_target") {
@@ -673,6 +677,7 @@ async function drainBatchQueue() {
               qualityPolicy: outcome.policy,
               replaceExisting: true,
               owner: task.owner,
+              cancelled: calledOff,
             });
             ok = Boolean(job);
           }

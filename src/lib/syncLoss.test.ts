@@ -277,6 +277,41 @@ describe("a sign-in that expired", () => {
     expect(new Set(writes.map((w) => w.path))).toEqual(new Set(["/watchlist/tmdb:movie:1", "/watchlist/tmdb:movie:2"]));
   });
 
+  it("still queues what is removed after it, so the title doesn't come back", async () => {
+    signedInAs("a");
+    const { account, progress } = await load();
+    progress.saveProgress({ media: media("tmdb:movie:1"), position: 900, duration: 7000 });
+    await settleAll();
+    expire();
+    await account.bootAccount();
+    await settleAll();
+    expect(account.getAuth().user).toBeNull();
+    account.continueAsGuest();
+    progress.removeProgress("tmdb:movie:1");
+    await settleAll();
+    onRequest = undefined;
+    writes = [];
+    await account.signIn("a@x.y", "password");
+    await settleAll();
+    expect(writes.map((w) => `${w.method} ${w.path}`)).toEqual(["DELETE /progress/tmdb:movie:1"]);
+  });
+
+  it("keeps everything when the same person has to sign up again", async () => {
+    signedInAs("a");
+    const { account, progress, watchlist } = await load();
+    expire();
+    watchlist.toggleList(media("tmdb:movie:1"));
+    progress.saveProgress({ media: media("tmdb:movie:2"), position: 900, duration: 7000 });
+    await settleAll();
+    expect(account.getAuth().user).toBeNull();
+    // The server lost its data: the same address gets a new id.
+    onRequest = (path) => (path === "/auth/signup" ? json({ user: { ...user("a2"), email: "A@x.y" }, accessToken: "a2-token", refreshToken: "a2-refresh" }) : undefined);
+    await account.signUp("a", "a@x.y", "password");
+    await settleAll();
+    expect(new Set(writes.map((w) => w.path))).toEqual(new Set(["/watchlist/tmdb:movie:1", "/progress/tmdb:movie:2"]));
+    expect(progress.getAllProgress()).toHaveLength(1);
+  });
+
   it("never hands them to a different account", async () => {
     signedInAs("a");
     const { account, progress, watchlist } = await load();

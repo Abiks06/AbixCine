@@ -7,12 +7,14 @@ import { CLEANUP_OPTIONS, smartOfflineStatusLine } from "../../components/SmartO
 import {
   clearDownloadsConfig,
   configureDownloadsRoot,
+  downloadsInitialized,
   migrateDownloadsFolder,
   normalizePathKey,
   openDownloadsFolder,
   useDownloads,
 } from "../../lib/downloads";
 import { encodeKey } from "../../lib/catalog";
+import { couldNot } from "../../lib/errorText";
 import { getDownloadQuality, normalizeDownloadFormat, normalizeDownloadQualityPolicy, updateSettings, useSettings } from "../../lib/settings";
 import {
   KEEP_NEXT_OPTIONS,
@@ -25,7 +27,6 @@ import {
 } from "../../lib/smartOffline";
 
 const CAPS_GB = [0, 10, 25, 50, 100, 250] as const;
-const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** Where downloads go, what they look like, and the shows Smart Offline keeps ready. */
 export function OfflineSettings() {
@@ -167,7 +168,17 @@ function DownloadsFolder() {
     }
     if (normalizePathKey(trimmed) === normalizePathKey(s.downloadsPath)) {
       setPending(null);
-      setNote("Already using this folder");
+      if (downloadsInitialized()) {
+        setNote("Already using this folder");
+        return;
+      }
+      // Its drive was missing when the app started.
+      try {
+        const root = await configureDownloadsRoot(trimmed);
+        if (mounted.current && root) setNote("Downloads vault ready");
+      } catch (e) {
+        if (mounted.current) setNote(couldNot("open that folder", e));
+      }
       return;
     }
     setPending(trimmed);
@@ -185,7 +196,7 @@ function DownloadsFolder() {
       if (!mounted.current || typeof dir !== "string" || !dir.trim()) return;
       await select(dir);
     } catch (e: unknown) {
-      if (mounted.current) setNote(`Couldn't set folder: ${message(e)}`);
+      if (mounted.current) setNote(couldNot("set that folder", e));
     }
   };
 
@@ -203,7 +214,7 @@ function DownloadsFolder() {
         else setNote("Switched Downloads folder");
       }
     } catch (e: unknown) {
-      if (mounted.current) setNote(`Couldn't change folder: ${message(e)}`);
+      if (mounted.current) setNote(couldNot("change the folder", e));
     } finally {
       if (mounted.current) setMoving(false);
     }
