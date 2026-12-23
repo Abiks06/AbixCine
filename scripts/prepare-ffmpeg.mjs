@@ -74,7 +74,9 @@ try {
   await mkdir(extractionDir);
   const quote = (value) => `'${value.replace(/'/g, "''")}'`;
   const script = `Expand-Archive -LiteralPath ${quote(archivePath)} -DestinationPath ${quote(extractionDir)} -Force`;
-  execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { stdio: "inherit" });
+  // Started from PowerShell 7, it would inherit that one's modules, which it can't run.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toLowerCase() !== "psmodulepath"));
+  execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { stdio: "inherit", env });
 
   const allFiles = [];
   async function visit(directory) {
