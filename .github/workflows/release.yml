@@ -45,7 +45,10 @@ jobs:
     needs: checks
     runs-on: windows-latest
     steps:
+      # Every step that talks to GitHub is handed its token: nothing needs it left in .git/config.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -90,7 +93,8 @@ jobs:
         run: |
           $overlay = Join-Path $env:RUNNER_TEMP "tauri.signing.json"
           if ($env:AZURE_CLIENT_ID -and $env:AZURE_CLIENT_SECRET -and $env:AZURE_TENANT_ID -and $env:TS_ENDPOINT -and $env:TS_ACCOUNT -and $env:TS_PROFILE) {
-            cargo install trusted-signing-cli --locked
+            # Pinned like the actions: it runs with the signing credentials.
+            cargo install trusted-signing-cli --version 0.11.0 --locked
             $cfg = @{ bundle = @{ windows = @{ signCommand = @{
               cmd  = "trusted-signing-cli"
               args = @("-e", $env:TS_ENDPOINT, "-a", $env:TS_ACCOUNT, "-c", $env:TS_PROFILE, "-d", "AbixCine", "%1")
@@ -106,6 +110,7 @@ jobs:
             $cfg = @{ bundle = @{ windows = @{
               certificateThumbprint = $cert.Thumbprint
               digestAlgorithm       = "sha256"
+              # DigiCert answers over http only; the timestamp it returns is itself signed.
               timestampUrl          = "http://timestamp.digicert.com"
             } } }
             $cfg | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 $overlay
@@ -151,7 +156,8 @@ jobs:
           releaseDraft: true
           prerelease: false
           includeUpdaterJson: true
-          # Existing installs are per-user NSIS; the updater must keep pointing at the NSIS build.
+          # The plain windows-x86_64 entry, for installs older than the updater's per-installer entries: those
+          # are per-user NSIS. An MSI install reads windows-x86_64-msi first and so stays an MSI install.
           updaterJsonPreferNsis: true
           # Torrent streaming is behind a cargo feature; without this the installer shipped the stub.
           args: ${{ steps.signing.outputs.args }}
