@@ -14,6 +14,7 @@
   padding-top: calc(var(--top) + 28px);
 }
 .browse-bar-top { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.browse-title { font: var(--t-large); letter-spacing: -0.03em; }
 
 .browse-ctrls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .browse-genres { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
@@ -27,7 +28,6 @@
   align-items: center;
   padding: 10px 40px 10px 10px;
   border-radius: var(--r-sm);
-  background: var(--s0);
   text-align: left;
   min-height: 108px;
   transition: border-color var(--fast), background var(--fast), transform var(--base) var(--ease-out);
@@ -51,7 +51,7 @@ a.file:hover { transform: translateY(-2px); }
 }
 .file-fix { top: 42px; opacity: 0; }
 .file-slot:hover .file-fix, .file-fix:focus-visible, :root.gamepad-active .file-fix { opacity: 1; }
-.file-ask { position: relative; width: 100%; padding-right: 10px; border: 1px dashed var(--line-3); color: inherit; font: inherit; }
+.file-ask { position: relative; width: 100%; padding-right: 10px; color: inherit; font: inherit; }
 .file-ask:hover { border-color: var(--tone-ink); }
 .file-ask .file-body { flex: 1; }
 .file-ask-cta { align-self: flex-end; flex: none; font: 600 12px var(--f-ui); color: var(--tone-ink); }
@@ -85,13 +85,13 @@ p.muted.drive-note { margin: 0; max-width: 64ch; line-height: 1.6; }
 .qd-scrim {
   position: fixed;
   inset: 0;
-  z-index: 480;
+  z-index: var(--z-modal);
   display: flex;
   justify-content: flex-end;
   animation: fade var(--fast) var(--ease) backwards;
 }
 /* Above .person-scrim (540), whose titles open it. */
-.qd-scrim.over { z-index: 550; }
+.qd-scrim.over { z-index: var(--z-modal-over); }
 .qd-scrim::before {
   content: "";
   position: absolute;
@@ -101,6 +101,7 @@ p.muted.drive-note { margin: 0; max-width: 64ch; line-height: 1.6; }
   background: rgb(4 4 8 / 0.58);
 }
 .qd-scrim.closing { animation: fadeOut 180ms var(--ease) forwards; pointer-events: none; }
+:root[data-mode="light"] .qd-scrim::before { background: rgb(24 22 20 / 0.34); }
 .qd-drawer {
   width: min(460px, calc(100vw - 20px));
   height: calc(100% - 20px);

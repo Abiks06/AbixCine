@@ -1,0 +1,175 @@
+/* =========================================================
+   AbixCine — shared surfaces: recipes that several components wear.
+   Cards, sheets, popovers, the bevel and catch-light on glass, sliding indicators, accent words.
+   A component's own file may add to these; it should not repeat them.
+   - transforms and opacity only for motion; no overshoot on fades or menus;
+   - hover effects only for fine pointers; keyboard focus gets the same lift.
+   ========================================================= */
+
+/* ---------- cards ---------- */
+.panel, .facts, .file, .source-block, .source-tile, .preset-card, .dlv-card, .theme-card, .smart, .tp-telemetry-card, .nw-spotlight, .lp-card, .spread-lead, .filmreel, .top-hit, .dlv-setup, .dlv-queue, .ep-season-prog, .ml-stats {
+  position: relative;
+  background-color: color-mix(in oklab, var(--s0) 84%, transparent);
+  background-image: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid var(--line);
+  box-shadow: inset 0 1px 0 var(--ink-08), var(--card-shadow);
+}
+a.file:hover, .preset-card:hover, .theme-card:hover, .dlv-card:hover {
+  background-color: color-mix(in oklab, var(--s1) 90%, transparent);
+  border-color: var(--line-3);
+  box-shadow: inset 0 1px 0 var(--ink-08), var(--card-hover-shadow);
+}
+
+/* ---------- sheets: thick glass over a dimmed page ---------- */
+.palette, .qd-drawer, .auth-card, .person-modal, .trailer-pane {
+  position: relative;
+  background-color: var(--mat-thick);
+  background-image: var(--glass-sheen);
+  backdrop-filter: var(--blur-thick);
+  -webkit-backdrop-filter: var(--blur-thick);
+  border: 0;
+  box-shadow: var(--edge-hi-strong), var(--glass-shadow);
+}
+.palette, .person-modal, .auth-card { border-radius: var(--r-xl); }
+
+/* ---------- popovers & menus: materialise from the trigger, no overshoot ---------- */
+@keyframes menuIn { from { opacity: 0; transform: scale(0.96) translateY(-4px); } }
+.menu, .theme-popover, .dl-queue-pop, .col-pick-pop {
+  position: absolute;
+  background-color: var(--mat-thick);
+  background-image: none;
+  backdrop-filter: var(--blur-thick);
+  -webkit-backdrop-filter: var(--blur-thick);
+  border: 0;
+  box-shadow: var(--edge-hi-strong), var(--glass-shadow);
+  border-radius: var(--r-lg);
+  animation: menuIn 200ms var(--ease-out) both;
+}
+
+/* ---------- 1px bevel around floating glass (never on something that scrolls) ---------- */
+:is(
+  .palette,
+  .qd-drawer,
+  .person-modal,
+  .trailer-pane,
+  .theme-popover,
+  .dl-pop,
+  .dl-prefs-pop,
+  .ep-dl-pop,
+  .col-pick-pop,
+  .tp-servers-pop > .smart,
+  .race-grid-wrap,
+  .auth-card,
+  .search-box,
+  .pbot,
+  .psheet,
+  .hover-preview
+)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: var(--glass-edge);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+  z-index: 4;
+}
+
+/* ---------- catch-light that follows the pointer (lib/pointerLight.ts) ---------- */
+:is(
+  .topbar-search,
+  .topbar-theme,
+  .topbar-dl,
+  .search-box,
+  .btn.glass,
+  .palette,
+  .theme-popover,
+  .dl-queue-pop,
+  .dl-pop,
+  .dl-modal,
+  .qd-drawer,
+  .person-modal,
+  .trailer-pane,
+  .col-pick-pop,
+  .tp-servers-pop > .smart,
+  .race-grid-wrap,
+  .auth-card,
+  .hover-preview
+).lit {
+  background-image:
+    radial-gradient(280px circle at var(--gx, 50%) var(--gy, 0%), var(--glass-spot), transparent 68%),
+    var(--glass-sheen);
+  background-size: 100% 100%, 100% 100%;
+  background-repeat: no-repeat, no-repeat;
+}
+:is(
+  .smart,
+  .tp-telemetry-card,
+  .nw-spotlight,
+  .lp-card,
+  .spread-lead,
+  .reel-lead,
+  .filmreel,
+  .panel,
+  .dlv-card,
+  .dlv-setup,
+  .dlv-queue,
+  .ep-season-prog,
+  .top-hit
+).lit {
+  background-image: radial-gradient(300px circle at var(--gx, 50%) var(--gy, 0%), color-mix(in oklab, var(--tone) 8%, transparent), transparent 68%);
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+}
+
+/* ---------- sliding indicators (lib/useSlidingIndicator.ts) ----------
+   A component sets --ind-bg, --ind-shadow and --ind-r; the look before the script has measured
+   comes from the component's own `button.on`. */
+.seg-pills, .seg3, .sub-seg, .season-pick, .view-pick, .ps-tabs, .pal-list, .tabbar { position: relative; }
+.seg-pills, .seg3, .sub-seg, .season-pick, .view-pick, .ps-tabs, .pal-list, .tabbar, .set-nav { isolation: isolate; }
+.seg-pills, .seg3, .sub-seg, .season-pick, .view-pick { --ind-r: 999px; }
+[data-ind]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: -1;
+  width: var(--ind-w);
+  height: var(--ind-h);
+  transform: translate(var(--ind-x), var(--ind-y));
+  border-radius: var(--ind-r, 7px);
+  background: var(--ind-bg, var(--fg));
+  box-shadow: var(--ind-shadow, none);
+  pointer-events: none;
+}
+[data-ind="live"]::before {
+  transition: transform var(--emph) var(--ease-ios), width var(--emph) var(--ease-ios), height var(--emph) var(--ease-ios);
+}
+/* `:root` so this beats the component's own `button.on`, whatever file that is in. */
+:root [data-ind] > button.on,
+:root [data-ind] > .set-nav-group > button.on,
+:root [data-ind] .pal-item.on {
+  background: transparent;
+  box-shadow: none;
+}
+
+/* ---------- the accent word in a heading ---------- */
+.shelf-title h2 em, .page-title em, .browse-title em, .tp-subhead h3 em, .auth-pitch h2 em {
+  font: inherit;
+  font-style: normal;
+  letter-spacing: inherit;
+  text-transform: none;
+  background: var(--grad-brand);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* ---------- framed artwork ---------- */
+.gate-frame { position: relative; }
+.gate-brackets { display: none; }

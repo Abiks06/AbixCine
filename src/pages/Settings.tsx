@@ -556,7 +556,7 @@ export function Settings() {
               <div className="field-row">
                 <input value={name} onChange={(e) => setName(e.target.value)} aria-label="Display name" />
                 <button
-                  className="btn btn-glass sm"
+                  className="btn glass sm"
                   disabled={!name.trim() || name.trim() === user.name}
                   onClick={() => updateProfile({ name: name.trim() }).then(() => mountedRef.current && setProfileMsg("Saved"), (e) => mountedRef.current && setProfileMsg(errorMessage(e)))}
                 >
@@ -566,7 +566,7 @@ export function Settings() {
               <span className="muted">{user.email} · {online ? "synced" : "offline, will sync when back"} · {getApiBase().replace(/^https?:\/\//, "")}</span>
               {profileMsg && <span className="muted">{profileMsg}</span>}
             </div>
-            <button className="btn btn-glass sm" onClick={() => void requestSignOut()}><Icon name="logout" size={15} /> Sign out</button>
+            <button className="btn glass sm" onClick={() => void requestSignOut()}><Icon name="logout" size={15} /> Sign out</button>
           </div>
         </section>
       )}
@@ -596,7 +596,7 @@ export function Settings() {
           ))}
           <div className="field-row">
             <button className="btn btn-ion sm" onClick={addFolder} disabled={!isTauri()}><Icon name="plus" size={15} /> Add folder</button>
-            {s.libraryPaths.length > 0 && <button className="btn btn-glass sm" onClick={() => rescan()}>Rescan</button>}
+            {s.libraryPaths.length > 0 && <button className="btn glass sm" onClick={() => rescan()}>Rescan</button>}
             {scan && <span className="muted">{scan}</span>}
             {!isTauri() && <span className="muted">Folder access works in the desktop app.</span>}
           </div>
@@ -610,12 +610,12 @@ export function Settings() {
             <div className="source-head"><Icon name="layers" /><strong>Jellyfin server</strong><span className={`badge ${s.jellyfin.enabled ? "on" : ""}`}>{s.jellyfin.enabled ? "On" : "Off"}</span></div>
             <p className="muted">Your own Jellyfin server. Create a key in Dashboard → API Keys. More server types can plug in here later.</p>
             <div className="field-grid">
-              <input value={jf.url} onChange={(e) => setJf({ ...jf, url: e.target.value })} placeholder="http://192.168.1.10:8096" />
-              <input type="password" value={jf.apiKey} onChange={(e) => setJf({ ...jf, apiKey: e.target.value })} placeholder="API key" />
+              <input value={jf.url} onChange={(e) => setJf({ ...jf, url: e.target.value })} aria-label="Jellyfin address" placeholder="http://192.168.1.10:8096" />
+              <input type="password" value={jf.apiKey} onChange={(e) => setJf({ ...jf, apiKey: e.target.value })} aria-label="Jellyfin API key" placeholder="API key" />
             </div>
             <div className="field-row">
-              <button className="btn btn-glass sm" onClick={testJellyfin} disabled={!jf.url || !jf.apiKey}>Connect</button>
-              {s.jellyfin.enabled && <button className="btn btn-glass sm" onClick={() => { updateSettings({ jellyfin: { ...jf, enabled: false } }); setJf({ ...jf, enabled: false }); }}>Disable</button>}
+              <button className="btn glass sm" onClick={testJellyfin} disabled={!jf.url || !jf.apiKey}>Connect</button>
+              {s.jellyfin.enabled && <button className="btn glass sm" onClick={() => { updateSettings({ jellyfin: { ...jf, enabled: false } }); setJf({ ...jf, enabled: false }); }}>Disable</button>}
               {jfTest && <span className="muted">{jfTest}</span>}
             </div>
           </div>
@@ -641,10 +641,10 @@ export function Settings() {
               type="url"
               value={stremioUrl}
               onChange={(e) => setStremioUrl(e.target.value)}
-              placeholder="https://addon.example/manifest.json"
+              aria-label="Addon address" placeholder="https://addon.example/manifest.json"
               disabled={stremioBusy}
             />
-            <button type="submit" className="btn btn-glass sm" disabled={stremioBusy || !stremioUrl.trim()}>
+            <button type="submit" className="btn glass sm" disabled={stremioBusy || !stremioUrl.trim()}>
               <Icon name="plus" size={14} /> {stremioBusy ? "Adding..." : "Add addon"}
             </button>
           </form>
@@ -654,7 +654,7 @@ export function Settings() {
               <span className="muted">Direct streams & multi-source subtitles, no Debrid key needed.</span>
             </div>
             {missingPresets.length > 1 && (
-              <button type="button" className="btn btn-glass sm" onClick={() => void handleInstallStremioPresets()} disabled={stremioBusy}>
+              <button type="button" className="btn glass sm" onClick={() => void handleInstallStremioPresets()} disabled={stremioBusy}>
                 <Icon name="plus" size={14} /> {stremioBusy && presetBusyId === "all" ? "Adding…" : "Add all"}
               </button>
             )}
@@ -681,7 +681,7 @@ export function Settings() {
                   ) : (
                     <button
                       type="button"
-                      className="btn btn-glass sm"
+                      className="btn glass sm"
                       onClick={() => void handleInstallStremioPresets([p])}
                       disabled={stremioBusy}
                       aria-label={`Add ${p.name}`}
@@ -785,8 +785,8 @@ export function Settings() {
               />
             </label>
             <div className="btn-row">
-              <button type="submit" className="btn btn-glass sm">Save Debrid</button>
-              <button type="button" className="btn btn-glass sm" onClick={handleClearDebrid}>Clear</button>
+              <button type="submit" className="btn glass sm">Save Debrid</button>
+              <button type="button" className="btn glass sm" onClick={handleClearDebrid}>Clear</button>
             </div>
             {debridMsg && <p className="muted" role="status">{debridMsg}</p>}
           </form>
@@ -806,10 +806,10 @@ export function Settings() {
               type="url"
               value={pluginUrl}
               onChange={(e) => setPluginUrl(e.target.value)}
-              placeholder="https://example.com/plugin.json or plugin.js"
+              aria-label="Plugin address" placeholder="https://example.com/plugin.json or plugin.js"
               disabled={pluginBusy}
             />
-            <button type="submit" className="btn btn-glass sm" disabled={pluginBusy || !pluginUrl.trim()}>
+            <button type="submit" className="btn glass sm" disabled={pluginBusy || !pluginUrl.trim()}>
               <Icon name="link" size={14} /> {pluginBusy ? "Installing..." : "Install URL"}
             </button>
           </form>
@@ -818,11 +818,11 @@ export function Settings() {
             <textarea
               value={pluginPaste}
               onChange={(e) => setPluginPaste(e.target.value)}
-              placeholder='Paste JSON manifest or JS script (optional headers: // @id my-plugin, // @name My Plugin)'
+              aria-label="Plugin code" placeholder='Paste JSON manifest or JS script (optional headers: // @id my-plugin, // @name My Plugin)'
               rows={4}
             />
             <div className="btn-row" style={{ marginTop: 8 }}>
-              <button type="submit" className="btn btn-glass sm" disabled={pluginBusy || !pluginPaste.trim()}>
+              <button type="submit" className="btn glass sm" disabled={pluginBusy || !pluginPaste.trim()}>
                 <Icon name="plus" size={14} /> Install pasted plugin
               </button>
             </div>
@@ -892,7 +892,7 @@ export function Settings() {
           <span>Personal TMDB key (optional)</span>
           <div className="field-row">
             <input type="password" value={tmdb} onChange={(e) => setTmdb(e.target.value)} placeholder="Paste key" />
-            <button className="btn btn-glass sm" onClick={() => updateSettings({ tmdbKey: tmdb.trim() })}>Save</button>
+            <button className="btn glass sm" onClick={() => updateSettings({ tmdbKey: tmdb.trim() })}>Save</button>
           </div>
         </label>
       </section>
@@ -918,7 +918,7 @@ export function Settings() {
               ? <button className="btn btn-ion sm" onClick={() => openExternal(RELEASES_URL)}>Download the new zip</button>
               : <button className="btn btn-ion sm" onClick={installUpdate}>Update and restart</button>
           ) : (
-            <button className="btn btn-glass sm" disabled={upd.status === "unsupported" || upd.status === "checking" || upd.status === "downloading" || upd.status === "ready"} onClick={() => checkForUpdates()}>
+            <button className="btn glass sm" disabled={upd.status === "unsupported" || upd.status === "checking" || upd.status === "downloading" || upd.status === "ready"} onClick={() => checkForUpdates()}>
               <Icon name="refresh" size={14} /> Check for updates
             </button>
           )}

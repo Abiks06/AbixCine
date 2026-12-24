@@ -1,0 +1,181 @@
+/* =========================================================
+   AbixCine — viewing modes: less transparency, more contrast, less motion, safe graphics.
+   The one stylesheet that is meant to come last: these switches change every surface at once.
+   Everything else belongs in the file that owns the component.
+   ========================================================= */
+
+@media (prefers-reduced-transparency: reduce) {
+  /* `:root:root` so this beats :root[data-theme="noir"], which sets the same tokens. The dark
+     sections of light themes redefine them too (base.css), so they are listed as well. */
+  :root:root,
+  :root[data-mode="light"],
+  :root[data-mode="light"] :is(.hero, .tp-top, .app.is-watching, .auth) {
+    --glass-bg: var(--s1);
+    --glass-bg-strong: var(--s0);
+    --glass-bg-subtle: var(--s1);
+    --glass-bg-pane: var(--s0);
+    --glass-media: rgb(10 10 14 / 0.92);
+  }
+  .topbar-search,
+  .topbar-theme,
+  .topbar-dl,
+  .topbar-offline,
+  .theme-popover,
+  .menu,
+  .dl-queue-pop,
+  .btn.glass,
+  .seg-pills,
+  .seg3,
+  .sub-seg,
+  .sd,
+  .toast,
+  .update-toast,
+  .palette-scrim::before,
+  .palette,
+  .qd-scrim::before,
+  .qd-drawer,
+  .psheet,
+  .auth-card,
+  .auth-pitch li,
+  .search-box,
+  .dl-pop,
+  .dl-modal,
+  .dl-modal-scrim::before,
+  .hero-plinth,
+  .back,
+  .act,
+  .nw-tag,
+  .fr-pill,
+  .fr-speed,
+  .smart,
+  .tp-telemetry-card,
+  .nw-spotlight,
+  .lp-card,
+  .spread-lead,
+  .reel-lead,
+  .filmreel,
+  .top-hit,
+  .dlv-setup,
+  .dlv-queue,
+  .ep-season-prog,
+  .hover-preview,
+  .more,
+  .nav-btn {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background-image: none;
+  }
+  .panel, .facts, .file, .notice, .source-block, .source-tile, .preset-card, .dlv-card, .theme-card, .race-grid-wrap {
+    background-image: none;
+  }
+  .navtabs, .topbar-search, .topbar-theme, .topbar-dl, .btn.glass, .chip, .hero-pause { backdrop-filter: none; -webkit-backdrop-filter: none; background-color: var(--s2); }
+  .app[data-scrolled] .topbar::before, :root[data-mode="light"] .topbar::before, .menu, .theme-popover, .dl-queue-pop, .col-pick-pop, .palette, .qd-drawer, .auth-card, .person-modal, .still-watching, .upnext { backdrop-filter: none; -webkit-backdrop-filter: none; background-color: var(--s1); }
+}
+
+@media (prefers-contrast: more) {
+  .topbar::before,
+  .palette-scrim::before,
+  .qd-scrim::before,
+  .dl-modal-scrim::before {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background-image: none !important;
+  }
+  :is(
+    .hero-plinth,
+    .palette,
+    .qd-drawer,
+    .dl-modal,
+    .theme-popover,
+    .dl-pop,
+    .auth-card,
+    .search-box,
+    .smart,
+    .tp-telemetry-card,
+    .nw-spotlight,
+    .lp-card,
+    .panel,
+    .filmreel,
+    .spread-lead,
+    .top-hit,
+    .pbot,
+    .psheet,
+    .hover-preview
+  )::after {
+    display: none !important;
+  }
+  .topbar,
+  .topbar-search,
+  .topbar-theme,
+  .topbar-dl,
+  .hero-plinth,
+  .panel,
+  .facts,
+  .file,
+  .notice,
+  .smart,
+  .race-grid-wrap,
+  .auth-card,
+  .palette,
+  .qd-drawer,
+  .psheet,
+  .menu,
+  .toast,
+  .update-toast,
+  .tp-telemetry-card,
+  .nw-spotlight,
+  .lp-card,
+  .spread-lead,
+  .reel-lead,
+  .filmreel,
+  .top-hit,
+  .dlv-setup,
+  .dlv-queue,
+  .ep-season-prog,
+  .dlv-card,
+  .theme-popover,
+  .dl-queue-pop,
+  .dl-pop,
+  .dl-modal,
+  .search-box,
+  .hover-preview {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background-color: var(--bg) !important;
+    background-image: none !important;
+    border: 1px solid var(--fg) !important;
+  }
+  .navtabs, .btn.glass, .chip, .topbar-search { box-shadow: inset 0 0 0 1px var(--line-3); }
+  .card .art-wrap { box-shadow: inset 0 0 0 1px var(--line-3); }
+  .shelf-title h2 em, .page-title em { background: none; color: var(--tone-ink); }
+}
+
+:root.reduce-motion .card .art-wrap, :root.reduce-motion .card:hover .art-wrap, :root.reduce-motion .card:focus-within .art-wrap { transform: none !important; }
+
+@media (prefers-reduced-motion: reduce) {
+  .card .art-wrap, .card:hover .art-wrap, .card:focus-within .art-wrap { transform: none !important; }
+}
+
+/* Same idea as prefers-reduced-transparency, but for CPU-composited WebView2 sessions, where
+   16-40px backdrop blurs are what makes scrolling stutter. */
+:root.safe-gpu *, :root.safe-gpu *::before, :root.safe-gpu *::after { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
+
+:root.safe-gpu :is(.navtabs, .topbar-search, .topbar-theme, .topbar-dl, .btn.glass, .chip, .hero-pause, .reel-item) { background-color: var(--s2); }
+
+:root.safe-gpu :is(.menu, .theme-popover, .dl-queue-pop, .col-pick-pop, .palette, .qd-drawer, .auth-card, .person-modal, .still-watching, .upnext, .dl-prefs-pop, .ep-dl-pop) { background-color: var(--s1); }
+
+/* Glass surfaces read through to the page once the blur is gone: make them solid, at the root and
+   in the dark sections light themes redefine them for. */
+:root.safe-gpu,
+:root.safe-gpu[data-mode="light"],
+:root.safe-gpu :is(.hero, .tp-top, .app.is-watching, .auth) {
+  --glass-bg: var(--s1);
+  --glass-bg-strong: var(--s0);
+  --glass-bg-subtle: var(--s1);
+  --glass-bg-pane: var(--s0);
+}
+
+:root.safe-gpu .app[data-scrolled] .topbar::before, :root.safe-gpu[data-mode="light"] .topbar::before { background-color: var(--s1); }
+/* The player's panels have a solid colour of their own. */
+:root.safe-gpu .player, :root.safe-gpu .player.is-paused { --hud: var(--hud-solid); }
+:root.safe-gpu :is(.psheet, .race-grid-wrap) { background-color: var(--hud-solid); }

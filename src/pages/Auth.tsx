@@ -150,16 +150,16 @@ export function Auth() {
               {mode === "up" && (
                 <label className="in-field">
                   <Icon name="user" size={16} />
-                  <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Display name" autoComplete="nickname" />
+                  <input value={name} onChange={(e) => setName(e.target.value)} aria-label="Display name" placeholder="Display name" autoComplete="nickname" />
                 </label>
               )}
               <label className="in-field">
                 <Icon name="mail" size={16} />
-                <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Email" autoComplete="email" />
+                <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} aria-label="Email" placeholder="Email" autoComplete="email" />
               </label>
               <label className="in-field">
                 <Icon name="lock" size={16} />
-                <input type="password" required minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password (8+ characters)" autoComplete={mode === "up" ? "new-password" : "current-password"} />
+                <input type="password" required minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} aria-label="Password" placeholder="Password (8+ characters)" autoComplete={mode === "up" ? "new-password" : "current-password"} />
               </label>
             </div>
 

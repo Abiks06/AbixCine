@@ -80,7 +80,7 @@ function Tracker({ service }: { service: Service }) {
       <p className="muted">{info.blurb}</p>
       {conn ? (
         <div className="field-row">
-          <button className="btn btn-glass sm" onClick={() => disconnect(service)}>Disconnect</button>
+          <button className="btn glass sm" onClick={() => disconnect(service)}>Disconnect</button>
           {last?.note && <span className={`muted ${last.ok ? "" : "warn"}`}>{last.note}</span>}
         </div>
       ) : device ? (
@@ -89,7 +89,7 @@ function Tracker({ service }: { service: Service }) {
           <code className="tracker-pin">{device.userCode}</code>
           <div className="field-row">
             <a className="btn btn-ion sm" href={device.url} target="_blank" rel="noreferrer">Open {info.name} <Icon name="arrowUR" size={13} /></a>
-            <button className="btn btn-glass sm" onClick={() => abort.current?.abort()}>Cancel</button>
+            <button className="btn glass sm" onClick={() => abort.current?.abort()}>Cancel</button>
             <span className="muted">Waiting for approval…</span>
           </div>
         </div>
@@ -100,14 +100,14 @@ function Tracker({ service }: { service: Service }) {
             <a href={info.appUrl} target="_blank" rel="noreferrer">Make one <Icon name="arrowUR" size={12} /></a>
           </p>
           <div className="field-grid">
-            <input value={clientId} onChange={(e) => setClientId(e.target.value)} placeholder="Client ID" autoComplete="off" spellCheck={false} />
-            {service === "trakt" && <input type="password" value={secret} onChange={(e) => setSecret(e.target.value)} placeholder="Client secret" autoComplete="off" />}
-            {service === "anilist" && <input type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder="Token from the PIN page" autoComplete="off" />}
+            <input value={clientId} onChange={(e) => setClientId(e.target.value)} aria-label="Client ID" placeholder="Client ID" autoComplete="off" spellCheck={false} />
+            {service === "trakt" && <input type="password" value={secret} onChange={(e) => setSecret(e.target.value)} aria-label="Client secret" placeholder="Client secret" autoComplete="off" />}
+            {service === "anilist" && <input type="password" value={token} onChange={(e) => setToken(e.target.value)} aria-label="Token from the PIN page" placeholder="Token from the PIN page" autoComplete="off" />}
           </div>
           <div className="field-row">
             {service === "anilist" && (
               <a
-                className={`btn btn-glass sm ${clientId.trim() ? "" : "disabled"}`}
+                className={`btn glass sm ${clientId.trim() ? "" : "disabled"}`}
                 aria-disabled={!clientId.trim()}
                 href={clientId.trim() ? anilistAuthorizeUrl(clientId) : undefined}
                 onClick={(e) => { if (!clientId.trim()) e.preventDefault(); }}

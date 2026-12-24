@@ -22,7 +22,16 @@
 .setting-found:focus, :is(.setting-line, .field, .source-block)[tabindex="-1"] { outline: 0; }
 /* Found by name: tinted for a moment (Settings.tsx takes the class off). */
 .setting-found { border-radius: 4px; background-color: color-mix(in oklab, var(--tone) 18%, transparent); box-shadow: 0 0 0 8px color-mix(in oklab, var(--tone) 18%, transparent); }
-.set-nav { position: relative; display: flex; flex-direction: column; gap: 2px; animation: rise 0.45s var(--ease-out) 60ms backwards; }
+.set-nav {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  animation: rise 0.45s var(--ease-out) 60ms backwards;
+  --ind-r: 12px;
+  --ind-bg: var(--mat-thin-hi);
+  --ind-shadow: var(--edge-hi);
+}
 .set-nav-group { display: contents; }
 .set-nav-lbl { padding: 0 12px; margin: 18px 0 6px; font: 600 12px var(--f-ui); color: var(--fg3); }
 .set-nav-group:first-child .set-nav-lbl { margin-top: 0; }
@@ -31,12 +40,35 @@
 .so-rules li > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .so-rules a { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .so-rules .muted { font-size: 12.5px; }
-.set-nav button { position: relative; display: flex; align-items: center; gap: 11px; height: 38px; padding: 0 12px; color: var(--fg2); font-size: 13px; text-align: left; transition: background var(--fast), color var(--fast); }
+.set-nav button {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  height: 38px;
+  padding: 0 12px;
+  color: var(--fg2);
+  font-size: 13px;
+  text-align: left;
+  transition: background var(--fast), color var(--fast);
+  border-radius: 12px;
+  font-weight: 600;
+}
 .set-nav button:hover { background: var(--ink-04); color: var(--fg); }
 .set-nav button.on { color: var(--fg); }
 .set-nav button.on svg { color: var(--tone-ink); }
 .set-body { min-width: 0; display: flex; flex-direction: column; gap: 14px; animation: rise 0.45s var(--ease-out) 90ms backwards; }
-.panel { padding: 24px; scroll-margin-top: 24px; }
+.panel {
+  padding: 24px;
+  scroll-margin-top: 24px;
+  --field-bg: color-mix(in oklab, var(--bg) 44%, transparent);
+  --field-rim: inset 0 1px 2px rgb(0 0 0 / 0.28), inset 0 0 0 1px rgb(255 255 255 / 0.14);
+}
+:root[data-mode="light"] .panel {
+  --field-bg: rgb(255 255 255 / 0.62);
+  --field-rim: inset 0 1px 2px rgb(24 22 20 / 0.08), inset 0 0 0 1px rgb(24 22 20 / 0.14);
+}
+.panel { border-radius: 18px; }
 .panel > h2 { font: 750 21px/1.08 var(--f-disp);letter-spacing: -0.02em; margin-bottom: 8px; }
 .panel h2 { font: 750 21px/1.08 var(--f-disp);letter-spacing: -0.02em; }
 .panel > .muted { margin: 0 0 18px; line-height: 1.6; max-width: 72ch; }
@@ -46,8 +78,20 @@
 .field-row, .btn-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .field-grid { display: grid; grid-template-columns: 1.4fr 1fr; gap: 10px; margin-bottom: 10px; }
 .panel input:not([type]), .panel input[type="text"], .panel input[type="password"], .panel input[type="url"], .panel textarea {
-  height: 38px; padding: 0 12px; border: 0; color: var(--fg); font: inherit; outline: 0; flex: 1 1 200px; min-width: 0; transition: box-shadow var(--base); }
-.panel textarea { height: auto; min-height: 92px; padding: 10px 12px; font: 12px/1.5 var(--f-mono); resize: vertical; width: 100%; flex: none; }
+  height: 38px;
+  padding: 0 12px;
+  border: 0;
+  color: var(--fg);
+  font: inherit;
+  outline: 0;
+  flex: 1 1 200px;
+  min-width: 0;
+  transition: box-shadow var(--base);
+  background-color: var(--field-bg);
+  box-shadow: var(--field-rim);
+  border-radius: 8px;
+}
+.panel textarea { height: auto; min-height: 92px; padding: 10px 12px; font: 12px/1.5 var(--f-code); resize: vertical; width: 100%; flex: none; }
 .field > input, .field > textarea { flex: 0 0 auto !important; width: 100%; }
 .panel input:focus, .panel textarea:focus { box-shadow: inset 0 0 0 1px var(--tone-ink), 0 0 0 3px color-mix(in oklab, var(--tone) 14%, transparent); }
 .account-row { display: flex; align-items: center; gap: 18px; margin-top: 14px; flex-wrap: wrap; }

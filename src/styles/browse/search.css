@@ -10,12 +10,31 @@
   color: var(--fg3);
   transition: box-shadow var(--base) var(--ease-ios), background-color var(--base) var(--ease), transform var(--base) var(--ease-ios), color var(--base);
   animation: rise 0.45s var(--ease-out) backwards;
+  border-radius: 999px;
+  padding: 10px 14px 10px 22px;
+  background-color: var(--mat-thin);
+  background-image: none;
+  backdrop-filter: var(--blur-regular);
+  -webkit-backdrop-filter: var(--blur-regular);
+  box-shadow: var(--edge-hi), 0 20px 50px -30px rgb(0 0 0 / 0.8);
 }
 .search-box:focus-within {
   color: var(--fg);
+  background-color: var(--mat-thin-hi);
+  transform: none;
+  box-shadow: var(--edge-hi-strong), 0 0 0 4px color-mix(in oklab, var(--tone) 18%, transparent), 0 20px 50px -30px rgb(0 0 0 / 0.8);
 }
 .search-box > svg { flex: none; }
-.search-box input { flex: 1; min-width: 0; background: none; border: 0; outline: 0; color: var(--fg); }
+.search-box input {
+  flex: 1;
+  min-width: 0;
+  background: none;
+  border: 0;
+  outline: 0;
+  color: var(--fg);
+  font: 600 clamp(20px, 2.2vw, 27px)/1.2 var(--f-ui);
+  letter-spacing: -0.02em;
+}
 .search-box input::placeholder { color: var(--fg3); opacity: 0.72; }
 .search-box + .tabs { margin-bottom: 28px; }
 .search-clear { width: 32px; height: 32px; border-radius: 999px; display: grid; place-items: center; color: var(--fg2); background: color-mix(in oklab, var(--fg) 8%, transparent); border: 1px solid var(--line); flex: none; transition: background var(--fast), color var(--fast), transform var(--fast); }
@@ -67,14 +86,36 @@
 
 /* ---------- command palette: macOS Spotlight glass indexer ---------- */
 /* In front of everything it can be opened over: profiles, quick views, trailers, dialogs. */
-.palette-scrim { position: fixed; inset: 0; z-index: 640; display: grid; place-items: start center; padding-top: 11vh; }
-.palette { width: min(940px, calc(100vw - 32px)); height: min(590px, 74vh); display: flex; flex-direction: column; overflow: hidden; }
+.palette-scrim { position: fixed; inset: 0; z-index: var(--z-palette); display: grid; place-items: start center; padding-top: 11vh; }
+.palette-scrim::before { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; background: rgb(5 5 10 / 0.62); }
+:root[data-mode="light"] .palette-scrim::before { background: rgb(24 22 20 / 0.34); }
+@property --pal-tone { syntax: "<color>"; inherits: false; initial-value: transparent; }
+.palette {
+  width: min(940px, calc(100vw - 32px));
+  height: min(590px, 74vh);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  --pal-tone: var(--tone);
+  transition: --pal-tone var(--slow) var(--ease), box-shadow var(--slow) var(--ease);
+}
 .pal-input { display: flex; align-items: center; gap: 14px; padding: 0 18px; height: 60px; flex: none; color: var(--fg3); border-bottom: 1px solid var(--line); }
 .pal-input input { flex: 1; min-width: 0; background: none; border: 0; outline: 0; color: var(--fg); font: 600 18px var(--f-ui); letter-spacing: -0.01em; }
 .pal-input input::placeholder { color: var(--fg3); font-weight: 450; }
 .pal-input .mini-spin { width: 18px; height: 18px; }
 .pal-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 340px; }
-.pal-list { overflow-y: auto; padding: 8px 10px 10px; display: flex; flex-direction: column; gap: 2px; scrollbar-width: thin; }
+.pal-list {
+  overflow-y: auto;
+  padding: 8px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  scrollbar-width: thin;
+  --ind-bg: color-mix(in oklab, var(--tone) 11%, var(--s1));
+  --ind-shadow: inset 0 0 0 1px color-mix(in oklab, var(--tone) 32%, var(--line-2));
+  --ind-r: 12px;
+}
+.pal-list[data-ind="live"]::before { transition-duration: var(--base); }
 .pal-sep { font: 500 11px var(--f-mono); letter-spacing: 0.01em; color: var(--fg3); padding: 10px 10px 4px; }
 .pal-item { width: 100%; display: flex; align-items: center; gap: 12px; padding: 7px 10px 7px 8px; border-radius: var(--r-sm); text-align: left; color: var(--fg2); flex: none; }
 .pal-item.on { color: var(--fg); }
@@ -90,7 +131,15 @@
 .pal-skel { pointer-events: none; }
 .pal-skel .pal-thumb { background: var(--s2); border: 0; }
 .pal-skel .sk-line { width: 42%; animation: shimmer 1.7s linear infinite; background: linear-gradient(90deg, var(--ink-04), var(--ink-08), var(--ink-04)); background-size: 200% 100%; }
-.pal-preview { position: relative; border-left: 1px solid var(--line); overflow: hidden; display: flex; flex-direction: column; }
+.pal-preview {
+  position: relative;
+  border-left: 1px solid var(--line);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  background: radial-gradient(120% 60% at 50% 0%, color-mix(in oklab, var(--pal-tone) 18%, transparent), transparent 70%),
+    color-mix(in oklab, var(--fg) 4%, transparent);
+}
 .pp-art { position: relative; height: 46%; flex: none; overflow: hidden; border-bottom: 1px solid var(--line); }
 .pp-art .art { position: absolute; inset: 0; aspect-ratio: auto; height: 100%; }
 .pp-body { position: relative; flex: 1; min-height: 0; padding: 14px 18px 16px; display: flex; flex-direction: column; gap: 9px; animation: fade var(--base) var(--ease) backwards; }
@@ -100,8 +149,29 @@
 .pp-keys { margin-top: auto; display: flex; flex-direction: column; gap: 6px; font-size: 11.5px; color: var(--fg3); }
 .pp-keys span { display: flex; align-items: center; gap: 6px; }
 .pp-idle { flex: 1; display: grid; place-items: center; align-content: center; gap: 14px; padding: 24px; text-align: center; color: var(--fg3); font-size: 12.5px; line-height: 1.55; }
-.pp-idle .pp-glyph { width: 64px; height: 64px; border-radius: var(--r-md); display: grid; place-items: center; color: var(--tone-ink); }
+.pp-idle .pp-glyph {
+  width: 64px;
+  height: 64px;
+  border-radius: var(--r-md);
+  display: grid;
+  place-items: center;
+  color: var(--tone-ink);
+  background-color: color-mix(in oklab, var(--tone) 16%, var(--glass-bg-subtle));
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.24), inset 0 0 0 1px color-mix(in oklab, var(--tone) 42%, transparent), 0 16px 36px -18px var(--glow);
+}
 .pp-idle strong { font: 750 18px/1.1 var(--f-disp);color: var(--fg); text-wrap: balance; }
-.pal-foot { display: flex; align-items: center; gap: 16px; padding: 9px 18px; flex: none; border-top: 1px solid var(--line); font-size: 11px; color: var(--fg3); white-space: nowrap; overflow: hidden; }
+.pal-foot {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 9px 18px;
+  flex: none;
+  border-top: 1px solid var(--line);
+  font-size: 11px;
+  color: var(--fg3);
+  white-space: nowrap;
+  overflow: hidden;
+  background: color-mix(in oklab, var(--fg) 3.5%, transparent);
+}
 .pal-foot span { display: inline-flex; align-items: center; gap: 5px; }
 @media (max-width: 860px) { .pal-body { grid-template-columns: 1fr; } .pal-preview { display: none; } }

@@ -140,7 +140,7 @@ export function SubtitleSettings() {
     <section className="panel" id="subtitles">
       <div className="sub-sheet-head-row" style={{ marginBottom: 6 }}>
         <h2>Subtitles</h2>
-        <button className="btn btn-glass sm" onClick={resetSubPref}>
+        <button className="btn glass sm" onClick={resetSubPref}>
           <Icon name="refresh" size={14} /> Reset to Defaults
         </button>
       </div>
@@ -326,12 +326,12 @@ export function SubtitleSettings() {
             type="password"
             value={subdlKey}
             onChange={(e) => setSubdlKey(e.target.value)}
-            placeholder="Paste your SubDL API key"
+            aria-label="SubDL API key" placeholder="Paste your SubDL API key"
           />
-          <button type="submit" className="btn btn-glass sm">Save</button>
+          <button type="submit" className="btn glass sm">Save</button>
           <button
             type="button"
-            className="btn btn-glass sm"
+            className="btn glass sm"
             onClick={() => {
               setSubdlKey("");
               updateSettings({ subdlApiKey: undefined });

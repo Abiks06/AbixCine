@@ -85,9 +85,9 @@ export function ServerTable() {
       <div className="srv-bar">
         <span className="srv-count"><b>{onCount}</b> of {ALL_IDS.length} on</span>
         <span className="srv-bar-acts">
-          <button type="button" className="btn btn-glass sm" onClick={() => updateSettings({ disabledSources: [] })}>All on</button>
-          <button type="button" className="btn btn-glass sm" onClick={() => updateSettings({ disabledSources: ALL_IDS })}>All off</button>
-          <button type="button" className="btn btn-glass sm" onClick={() => { resetHealth(); refresh(); }} title="Forget every server's reliability and speed history">Clear history</button>
+          <button type="button" className="btn glass sm" onClick={() => updateSettings({ disabledSources: [] })}>All on</button>
+          <button type="button" className="btn glass sm" onClick={() => updateSettings({ disabledSources: ALL_IDS })}>All off</button>
+          <button type="button" className="btn glass sm" onClick={() => { resetHealth(); refresh(); }} title="Forget every server's reliability and speed history">Clear history</button>
         </span>
       </div>
 

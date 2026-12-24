@@ -380,7 +380,7 @@ function CommandPaletteInner({ open, onClose }: { open: boolean; onClose: () => 
           <input
             ref={input}
             value={q}
-            placeholder="Search films, series and anime, or type a command"
+            aria-label="Search and commands" placeholder="Search films, series and anime, or type a command"
             spellCheck={false}
             role="combobox"
             aria-expanded

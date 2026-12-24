@@ -208,7 +208,7 @@ function TabBar({ vaultCount, vaultWarn, vaultLabel }: { vaultCount: number; vau
 }
 
 /**
- * Lumen shell: one floating glass bar across the top. Brand and status on the left, the section
+ * The shell: one floating glass bar across the top. Brand and status on the left, the section
  * tab bar in the middle, search, downloads, theme, settings, account and the window buttons on
  * the right. Content scrolls underneath; the bar turns to glass once the page has scrolled.
  */

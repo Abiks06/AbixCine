@@ -194,7 +194,7 @@ function Shell() {
   // Smart Offline: keep each opted-in show's next episodes downloaded as they're watched.
   useEffect(() => installSmartOffline(), []);
 
-  // Software rendering can't afford live blur: solid surfaces instead of glass (lumen.css).
+  // Software rendering can't afford live blur: solid surfaces instead of glass (styles/modes.css).
   const safeGpu = useSafeGraphicsMode().active;
   useEffect(() => {
     document.documentElement.classList.toggle("safe-gpu", safeGpu);

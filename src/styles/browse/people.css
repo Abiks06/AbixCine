@@ -24,8 +24,6 @@
 .pm-ctrls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .pm-upcoming { padding-top: 6px; border-top: 1px solid var(--line); }
 
-.btn.rate-love.on { color: var(--bad); }
-
 .kicker .genre-link { color: inherit; border-radius: 4px; transition: color var(--fast); }
 .kicker .genre-link:hover { color: var(--fg); text-decoration: underline; text-underline-offset: 3px; }
 

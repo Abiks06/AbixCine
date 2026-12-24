@@ -325,7 +325,7 @@ export function MyListPanel({ tab: mainTab }: { tab: ListTab }) {
                   autoFocus
                   value={newColName}
                   onChange={(e) => setNewColName(e.target.value)}
-                  placeholder="Collection name…"
+                  aria-label="Collection name" placeholder="Collection name…"
                   maxLength={48}
                   onKeyDown={(e) => {
                     if (e.key === "Escape") {

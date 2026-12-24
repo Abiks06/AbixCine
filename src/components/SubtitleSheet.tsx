@@ -470,7 +470,7 @@ export const SubtitleSheet = memo(function SubtitleSheet({
               <option key={l.code} value={l.code}>{l.label}</option>
             ))}
           </select>
-          <button type="submit" className="btn btn-glass sm" disabled={onlineLoading} aria-label="Search subtitles">
+          <button type="submit" className="btn glass sm" disabled={onlineLoading} aria-label="Search subtitles">
             {onlineLoading ? <span className="mini-spin" /> : <Icon name="search" size={14} />}
           </button>
         </form>

@@ -138,7 +138,7 @@ function RuleRow({ rule }: { rule: SmartOfflineRule }) {
         <Link to={`/title/${encodeKey(rule.mediaKey)}`} viewTransition>{rule.title}</Link>
         <span className="muted">Next {rule.keepNext} · {smartOfflineStatusLine(status, true, rule.cleanup)}</span>
       </div>
-      <button type="button" className="btn btn-glass sm" onClick={() => clearSmartOfflineRule(rule.canonicalKey)} aria-label={`Turn off Smart Offline for ${rule.title}`}>Turn off</button>
+      <button type="button" className="btn glass sm" onClick={() => clearSmartOfflineRule(rule.canonicalKey)} aria-label={`Turn off Smart Offline for ${rule.title}`}>Turn off</button>
     </li>
   );
 }
@@ -256,10 +256,10 @@ function DownloadsFolder() {
           <Icon name="folder" size={15} /> {s.downloadsPath ? "Change folder" : "Choose or create folder"}
         </button>
         {dl.defaultDir && normalizePathKey(dl.defaultDir) !== normalizePathKey(s.downloadsPath) && (
-          <button type="button" className="btn btn-glass sm" disabled={!isTauri() || moving} onClick={() => void select(dl.defaultDir!)}>Use default</button>
+          <button type="button" className="btn glass sm" disabled={!isTauri() || moving} onClick={() => void select(dl.defaultDir!)}>Use default</button>
         )}
         {s.downloadsPath && (
-          <button type="button" className="btn btn-glass sm" disabled={moving} onClick={() => void openDownloadsFolder(s.downloadsPath)}>Open folder</button>
+          <button type="button" className="btn glass sm" disabled={moving} onClick={() => void openDownloadsFolder(s.downloadsPath)}>Open folder</button>
         )}
         {note && <span className="muted">{note}</span>}
         {!isTauri() && <span className="muted">Offline downloads work in the desktop app.</span>}
@@ -275,8 +275,8 @@ function DownloadsFolder() {
             <button type="button" className="btn btn-ion sm" disabled={moving} onClick={() => void applyPending(true)}>
               <Icon name="download" size={14} /> {moving ? "Moving files…" : "Move files and switch"}
             </button>
-            <button type="button" className="btn btn-glass sm" disabled={moving} onClick={() => void applyPending(false)}>Switch without moving</button>
-            <button type="button" className="btn btn-glass sm" disabled={moving} onClick={() => setPending(null)}>Cancel</button>
+            <button type="button" className="btn glass sm" disabled={moving} onClick={() => void applyPending(false)}>Switch without moving</button>
+            <button type="button" className="btn glass sm" disabled={moving} onClick={() => setPending(null)}>Cancel</button>
           </div>
         </div>
       )}

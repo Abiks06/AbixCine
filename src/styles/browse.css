@@ -1,8 +1,7 @@
 /* =========================================================
    AbixCine — browsing & editorial surfaces.
-   Imported in this order on purpose: the slices were cut from one file and
-   later rules still override earlier ones, so keep new rules in the slice
-   for their screen and keep this order.
+   One file for each screen. No two of them set the same property of the same selector, and
+   structure.test.ts checks that: put a new rule in the file for its screen.
    ========================================================= */
 
 @import "./browse/home.css";

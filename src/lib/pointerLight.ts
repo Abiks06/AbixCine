@@ -8,7 +8,7 @@ import { getSettings } from "./settings";
  * on that one .art-wrap only, so no other element restyles).
  */
 const MAGNETS = ":is(.hero, .tp-top) .btn.play:not(:disabled), .cc-btn.play";
-const GLASS = ".topbar-search, .topbar-theme, .topbar-dl, .search-box, .btn.glass, .btn-glass, .top-hit";
+const GLASS = ".topbar-search, .topbar-theme, .topbar-dl, .search-box, .btn.glass, .top-hit";
 const MAGNET_PX = 4;
 const TILT = ".card:not(.skeleton)";
 const TILT_DEG = 6;

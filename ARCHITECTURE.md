@@ -60,6 +60,16 @@ Errors caught by error boundaries are written to `startup.log` (`logFrontendErro
 - **Cached date formatters.** `fmtLocal` (`src/lib/format.ts`) reuses one `Intl.DateTimeFormat` per option set; `toLocale*String` builds a new one per call and showed up in profiles across shelves, dossiers and air dates.
 - Release numbers: Home re-entry 380–560 ms → 170–200 ms (long tasks 270–460 → 60–120 ms), Settings 160–350 → 75–120 ms, cold launch to Home content 1.4 s, scroll 59–60 fps.
 
+## 6b. Styles (`src/styles`)
+One layer: a rule wins because of the file it belongs in, not because that file loads last. Until 2026-12-24 a final `lumen.css` overrode everything before it, so a change made in a component's own file often did nothing.
+- **`base.css`:** tokens and themes, reset, the shell (top bar, tabs, toasts), and shared components (buttons, chips, segments, menus).
+- **`surfaces.css`:** recipes several components wear: cards, sheets, popovers, the bevel and catch-light on glass, sliding indicators, accent words.
+- **`browse/*.css`, `player.css`, `trailer.css`, `sources.css`:** one file for each screen.
+- **`modes.css`, last on purpose:** what the viewer or the system asks for: reduced transparency, more contrast, reduced motion, safe graphics (`:root.safe-gpu`). Nothing else goes here.
+- **Stacking:** page-level `z-index` comes from the `--z-*` ladder in `base.css`. Small numbers inside one component stay plain.
+- **`structure.test.ts` holds this in place.** It fails when two files set the same property of the same selector, when a stacking number skips the ladder, or when something loads after `modes.css`.
+- Windows' "Transparency effects" switch reaches the app as `prefers-reduced-transparency`, so check glass changes with it both on and off.
+
 ## 7. Modified File Paths
 - `src/sources/types.ts` — `StreamKind` (`"dash"`), `ManifestValidation`, `HedgedProbeOptions`, candidate `headers`.
 - `src/sources/native.ts` — `normalizeHeaders`, `unwrapProxyUrl`, `isUrlTokenExpired`, `cancelId` & `cancel_sniff` in `sniff`.

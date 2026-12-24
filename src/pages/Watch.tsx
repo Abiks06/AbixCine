@@ -803,7 +803,7 @@ export function Watch() {
                 }}
               >
                 <Icon name="link" />
-                <input value={manual} onChange={(e) => setManual(e.target.value)} placeholder="Or paste a direct .mp4 / .m3u8 link" />
+                <input value={manual} onChange={(e) => setManual(e.target.value)} aria-label="Direct video link" placeholder="Or paste a direct .mp4 / .m3u8 link" />
                 <button className="chip" type="submit">Play</button>
               </form>
             </div>

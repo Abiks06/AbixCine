@@ -47,27 +47,30 @@ function setActiveAnchor(el: HTMLElement | null) {
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((fn) => fn());
 
+/** Height of the floating top bar (`--top` in base.css): a preview never opens under it. */
+const TOP_BAR = 56;
+/** Smallest gap to the window's edges. */
+const EDGE = 16;
+
 /** Compute viewport-safe Liquid Glass hover popover geometry anchored cleanly around a hovered card. */
 export function computePreviewPosition(
   anchor: PreviewAnchorRect,
   vw: number,
   vh: number,
-  opts?: { cardW?: number; cardH?: number; railW?: number; topH?: number },
+  opts?: { cardW?: number; cardH?: number },
 ): HoverPreviewPosition {
-  const railW = opts?.railW ?? (vw <= 760 ? 54 : 68);
-  const topH = opts?.topH ?? 40;
-  const minLeft = railW + 14;
-  const maxRight = Math.max(minLeft + 240, vw - 16);
+  const minLeft = EDGE;
+  const maxRight = Math.max(minLeft + 240, vw - EDGE);
   const availW = maxRight - minLeft;
   const width = Math.max(260, Math.min(opts?.cardW ?? 404, availW));
-  const estH = Math.min(opts?.cardH ?? 415, Math.max(250, vh - topH - 28));
+  const estH = Math.min(opts?.cardH ?? 415, Math.max(250, vh - TOP_BAR - 28));
 
   const rawLeft = anchor.left + anchor.width / 2 - width / 2;
   const maxLeft = Math.max(minLeft, maxRight - width);
   const left = Math.round(Math.max(minLeft, Math.min(maxLeft, rawLeft)));
 
-  const minTop = topH + 12;
-  const maxTop = Math.max(minTop, vh - 16 - estH);
+  const minTop = TOP_BAR + 12;
+  const maxTop = Math.max(minTop, vh - EDGE - estH);
   const rawTop = anchor.top - Math.max(26, (estH - anchor.height) * 0.34);
   const top = Math.round(Math.max(minTop, Math.min(maxTop, rawTop)));
 

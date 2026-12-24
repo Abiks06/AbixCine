@@ -114,7 +114,7 @@
 .person-scrim {
   position: fixed;
   inset: 0;
-  z-index: 540;
+  z-index: var(--z-person);
   display: grid;
   place-items: center;
   padding: clamp(16px, 3vw, 40px);
@@ -268,8 +268,8 @@
 }
 .col-pick-pop {
   top: calc(100% + 8px);
-  z-index: 70;
-  width: min(276px, calc(100vw - var(--rail-w) - 36px));
+  z-index: var(--z-popover);
+  width: min(276px, calc(100vw - 36px));
   padding: 12px;
   display: flex;
   flex-direction: column;
@@ -357,7 +357,6 @@
   min-width: 0;
   height: 32px;
   padding: 0 9px;
-  border-radius: var(--r-xs);
   background: var(--bg);
   border: 1px solid var(--line-2);
   color: var(--fg);
@@ -437,7 +436,6 @@
   width: 170px;
   height: 30px;
   padding: 0 10px;
-  border-radius: 999px;
   background: var(--s0);
   border: 1px solid var(--line-2);
   color: var(--fg);

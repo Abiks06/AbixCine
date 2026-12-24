@@ -81,7 +81,7 @@ export function DiagnosticsSettings() {
         </div>
         <div className="field-row">
           {note && <span className="muted" role="status">{note}</span>}
-          <button type="button" className="btn btn-glass sm" disabled={!usage || total === 0 || busy} onClick={() => void clear()}>{busy ? "Clearing…" : "Clear"}</button>
+          <button type="button" className="btn glass sm" disabled={!usage || total === 0 || busy} onClick={() => void clear()}>{busy ? "Clearing…" : "Clear"}</button>
         </div>
       </div>
       <div className="setting-line">
@@ -89,7 +89,7 @@ export function DiagnosticsSettings() {
           <strong>Startup log</strong>
           <span className="muted">What to send with a problem report. Passwords and keys are masked.</span>
         </div>
-        <button type="button" className="btn btn-glass sm" disabled={!isTauri()} onClick={() => void invoke("reveal_log").catch(() => setNote("Couldn't open the log folder"))}>Show file</button>
+        <button type="button" className="btn glass sm" disabled={!isTauri()} onClick={() => void invoke("reveal_log").catch(() => setNote("Couldn't open the log folder"))}>Show file</button>
       </div>
     </section>
   );

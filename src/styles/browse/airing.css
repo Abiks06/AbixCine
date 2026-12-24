@@ -1,12 +1,8 @@
 /* Home welcome & curator seeds, airing radar, caught-up reel, per-episode vault progress */
 
 /* ---------- personalized home welcome & curator seeds ---------- */
-.home-welcome {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding-bottom: 4px;
-}
+.home-welcome { display: flex; flex-direction: column; gap: 12px; padding-bottom: 4px; padding-top: 40px; }
+.home-welcome.home-lens { padding-top: 24px; padding-bottom: 0; }
 .hw-top {
   display: flex;
   align-items: flex-end;
@@ -14,6 +10,7 @@
   gap: 14px 20px;
   flex-wrap: wrap;
 }
+.home-lens .hw-top { justify-content: flex-start; }
 .hw-greeting {
   display: flex;
   flex-direction: column;
@@ -26,9 +23,7 @@
   gap: 10px 14px;
   flex-wrap: wrap;
 }
-.hw-hello h2 {
-  color: var(--fg);
-}
+.hw-hello h2 { color: var(--fg); font: var(--t-title); font-size: clamp(20px, 1.9vw, 25px); letter-spacing: -0.02em; }
 .hw-pulse {
   display: flex;
   align-items: center;
@@ -42,11 +37,15 @@
   border-radius: 999px;
   color: var(--fg2);
   transition: background var(--fast), color var(--fast), border-color var(--fast);
+  height: 30px;
+  padding: 0 12px;
+  font: 600 12px/1 var(--f-ui);
+  letter-spacing: 0;
+  background: var(--mat-thin);
+  border: 0;
+  box-shadow: var(--edge-hi);
 }
-.hw-pill:hover {
-  color: var(--fg);
-  border-color: var(--line-3);
-}
+.hw-pill:hover { color: var(--fg); background: var(--mat-thin-hi); }
 .hw-pill.new-ep {
   color: var(--tone-ink);
   border-color: color-mix(in oklab, var(--tone) 52%, var(--line));
@@ -61,6 +60,7 @@
   color: var(--ok);
   border-color: color-mix(in oklab, var(--ok) 36%, var(--line));
 }
+.hw-pill:active { transform: scale(0.97); }
 .hw-seeds {
   display: flex;
   align-items: center;
@@ -97,17 +97,10 @@
   gap: 8px;
   flex-wrap: wrap;
 }
-.caught-up-note {
-  color: var(--ok);
-}
 .reel-code.new-ep {
   background: var(--tone);
   color: var(--on-tone);
   border-color: transparent;
-}
-.reel-item.new-ep {
-  border-color: color-mix(in oklab, var(--tone) 48%, var(--line));
-  background: color-mix(in oklab, var(--tone) 8%, var(--s1));
 }
 .reel-caught-strip {
   display: flex;
@@ -329,3 +322,4 @@
 .chip.play:hover:not(:disabled) {
   background: color-mix(in oklab, var(--fg) 90%, var(--tone));
 }
+.taste-genres { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; }
