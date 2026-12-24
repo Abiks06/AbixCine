@@ -154,6 +154,8 @@ const FULLER_GRACE_MS = 6000;
 const PREVIEW_WANT = 2;
 /** The viewer prefers 4K and a 4K stream is still being checked: worth more than a blink. */
 const UHD_GRACE_MS = 2500;
+/** The same for a 4K server that needs several requests in a row to answer: 4 to 7 seconds, measured. */
+const UHD_SLOW_GRACE_MS = 6000;
 /** Extra head start given to the user's local library before committing to an online stream. */
 const LOCAL_GRACE_MS = 2500;
 /** ...unless it is the server the viewer chose by hand for this show, which gets a real chance. */
@@ -220,7 +222,8 @@ const ANIME_FIRST_IDS = new Set([...ANIME_ONLY_DIRECT_IDS, "vidnest", "vidlink"]
 /** The viewer's own files, server, addons and plugins are never held back. */
 const OWN_IDS = new Set(["jellyfin", "stremio", "plugins"]);
 /** Providers that routinely serve 4K and are worth waiting for when 4K was requested. */
-const UHD_CAPABLE_PROVIDERS = new Set(["jellyfin", "stremio", "flixnest"]);
+const UHD_CAPABLE_PROVIDERS = new Set(["jellyfin", "stremio", "flixnest", "cinejoy"]);
+const UHD_SLOW_PROVIDERS = new Set(["cinejoy"]);
 /** How long the anime servers get before the rest are asked as well. */
 const WAVE_MS = 4000;
 /** This many ready streams from the anime servers is enough: one to play, one to fall back on. */
@@ -820,8 +823,29 @@ export class SourceSession {
     const t0 = performance.now();
     let found: StreamCandidate[] = [];
     let failure: { status: "timeout" | "error"; error?: string } | undefined;
+    let added = 0;
+    let over = false;
+    const add = (streams: StreamCandidate[]) => {
+      const lookupMs = Math.round(performance.now() - t0);
+      const before = added;
+      for (const raw of streams) {
+        const key = candKey(raw);
+        if (this.cands.has(key)) continue;
+        added++;
+        const c = this.put({ ...raw, lookupMs });
+        if (isEmbed(c)) this.captureQueue.push(key);
+        else this.directQueue.push(key);
+      }
+      return added > before;
+    };
+    const early = (streams: StreamCandidate[]) => {
+      if (over || this.disposed || ctl.signal.aborted || !add(streams)) return;
+      this.pump();
+      this.evaluate();
+      this.changed();
+    };
     try {
-      found = await withTimeout(p.find(this.req, this.s, ctl.signal, { warm }), lookupTimeout(p.id, p.timeoutMs ?? PROVIDER_TIMEOUT), ctl);
+      found = await withTimeout(p.find(this.req, this.s, ctl.signal, { warm, found: early }), lookupTimeout(p.id, p.timeoutMs ?? PROVIDER_TIMEOUT), ctl);
       // Learn the time a real search takes. A quick "not here" says nothing about it, and learning
       // from those shrank the timeout until the searches that do find something were cut off.
       if (found.length) recordLookup(p.id, performance.now() - t0);
@@ -832,20 +856,14 @@ export class SourceSession {
       const ms = Math.round(performance.now() - t0);
       if (!this.root.signal.aborted && !isDependencyOutage(e)) this.blame(() => recordLookupFailure(p.id, ms));
     } finally {
+      over = true;
       cleanup();
     }
     if (this.disposed) return;
 
-    const lookupMs = Math.round(performance.now() - t0);
-    let added = 0;
-    for (const raw of found) {
-      const key = candKey(raw);
-      if (this.cands.has(key)) continue;
-      added++;
-      const c = this.put({ ...raw, lookupMs });
-      if (isEmbed(c)) this.captureQueue.push(key);
-      else this.directQueue.push(key);
-    }
+    add(found);
+    // It ran out of time, but not before some of its servers had answered.
+    if (added) failure = undefined;
     const lane = this.lanes.get(p.id)!;
     this.lanes.set(p.id, failure ? { ...lane, ...failure } : { ...lane, status: added ? "found" : "empty", count: added });
 
@@ -1288,16 +1306,17 @@ export class SourceSession {
   }
 
   /** 4K was asked for, `best` isn't, and a stream that says it is 4K (or a 4K-capable lane) is still coming. */
-  private uhdPending(best: StreamCandidate) {
+  private uhdPending(best: StreamCandidate, only?: ReadonlySet<string>) {
     if (this.s.preferredQuality < 2160 || isLocalProvider(best.providerId) || (best.probe?.quality ?? best.quality ?? 0) >= 2160) return false;
     const promising = (key: string) => {
       const c = this.cands.get(key);
-      return !!c && (c.quality ?? 0) >= 2160 && this.hopeOf(c) > (best.score ?? 0);
+      const quality = c?.quality ?? (c && UHD_CAPABLE_PROVIDERS.has(c.providerId) ? 2160 : 0);
+      return !!c && (!only || only.has(c.providerId)) && quality >= 2160 && this.hopeOf(c) > (best.score ?? 0);
     };
     for (const key of this.inflight.keys()) if (promising(key)) return true;
     if (this.autoDirect < AUTO_DIRECT_CHECKS && this.directQueue.some(promising)) return true;
     for (const lane of this.lanes.values()) {
-      if (lane.status !== "searching" || !UHD_CAPABLE_PROVIDERS.has(lane.providerId)) continue;
+      if (lane.status !== "searching" || !(only ?? UHD_CAPABLE_PROVIDERS).has(lane.providerId)) continue;
       const ghost: StreamCandidate = {
         providerId: lane.providerId,
         providerName: lane.name,
@@ -1379,6 +1398,8 @@ export class SourceSession {
       ? LOCAL_GRACE_MS
       : this.chosenPending(best)
         ? CHOICE_GRACE_MS
+        : this.uhdPending(best, UHD_SLOW_PROVIDERS)
+          ? UHD_SLOW_GRACE_MS
         : this.uhdPending(best)
           ? UHD_GRACE_MS
           : this.canBeBeaten(best)

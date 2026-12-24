@@ -739,4 +739,9 @@ export interface SourceProvider {
 export interface LookupContext {
   /** Preview only (a Title page warming its sources): do nothing with side effects. */
   warm?: boolean;
+  /**
+   * Streams that are ready before the lookup is over, for a provider that asks several servers: the
+   * quick one can be checked and played while the others answer. They may be returned again at the end.
+   */
+  found?: (streams: StreamCandidate[]) => void;
 }

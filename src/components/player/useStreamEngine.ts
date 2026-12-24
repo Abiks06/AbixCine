@@ -5,6 +5,7 @@
  * Player.tsx (PERF-06): same hooks in the same order, with the player's state passed in.
  */
 import type Hls from "hls.js";
+import type { Fragment } from "hls.js";
 import type shaka from "shaka-player";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -40,12 +41,17 @@ import {
 } from "../../lib/remoteMedia";
 import type * as React from "react";
 import { levelForHeight } from "../../lib/showQuality";
-import { decodesHere, pickHlsStart } from "../../sources/hd";
+import { decodesHere, MIN_HD_QUALITY, pickHlsStart } from "../../sources/hd";
+import { bufferGoal, createLadder, FULL_BUFFER_SEC, type Ladder } from "../../lib/qualityLadder";
+import { normalizeVideoResolution } from "../../lib/downloadRank";
 
 /** A stream that hasn't started in this long may drop below HD: the line can't carry it. */
 const HD_START_PATIENCE_MS = 6000;
 /** Just under 1280x536, the smallest frame that counts as 720p (a wide film). */
 const HD_MIN_PIXELS = 680_000;
+const PACE_MS = 500;
+/** With less than this left to play, a change of video format needs the decoder restarted. */
+const CODEC_CHANGE_MARGIN_SEC = 1;
 
 export interface StreamEngineContext {
   activeCurUrlRef: React.MutableRefObject<string>;
@@ -228,6 +234,8 @@ export function useStreamEngine(ctx: StreamEngineContext) {
   /** Audio tracks of this attach whose playlist won't load. */
   const deadAudioRef = useRef(new Set<number>());
   const seekAndPlayRef = useRef<() => void>(() => {});
+  /** Picks the version of the current HLS stream while the viewer leaves the quality on Auto. */
+  const ladderRef = useRef<{ make: () => Ladder | null; auto: Ladder | null } | null>(null);
 
   /** The online conversion running for this attach, 0 when there is none. */
   const remoteTokenRef = useRef(0);
@@ -337,6 +345,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
 
   const destroyAttachedPlayers = () => {
     plainMediaActiveRef.current = false;
+    ladderRef.current = null;
     hlsRef.current?.destroy();
     hlsRef.current = null;
     const sp = shakaRef.current;
@@ -538,6 +547,17 @@ export function useStreamEngine(ctx: StreamEngineContext) {
       audioList?.removeEventListener("change", refreshAudio);
     };
   }, [cur?.url, videoGen]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** The viewer picked a version of an HLS stream, or -1 for Auto. False when none is playing. */
+  const chooseHlsLevel = (index: number): boolean => {
+    const hls = hlsRef.current;
+    if (!hls) return false;
+    const ladder = ladderRef.current;
+    if (ladder) ladder.auto = index === -1 ? ladder.make() : null;
+    // From the next segment on. `currentLevel` empties the buffer first, which freezes 4K for seconds.
+    hls.nextLevel = index === -1 ? ladder?.auto?.current ?? -1 : index;
+    return true;
+  };
 
   /* --------------------------------------------------------------- watchdog */
 
@@ -804,9 +824,10 @@ export function useStreamEngine(ctx: StreamEngineContext) {
         startFragPrefetch: true,
         capLevelToPlayerSize: false,
         ...(opts?.startPosition != null ? { startPosition: opts.startPosition } : {}),
-        // Its first guess at the connection is far below what 4K needs, and it would step down at once.
-        ...(getSettings().preferredQuality >= 2160 ? { abrEwmaDefaultEstimate: 20_000_000, abrEwmaDefaultEstimateMax: 50_000_000 } : {}),
-        maxBufferLength: 60,
+        // Grows to a full minute while it plays (see bufferGoal). A file on this PC has nothing to wait for.
+        maxBufferLength: isLocal ? FULL_BUFFER_SEC : bufferGoal(0),
+        // Seconds alone decide: by size, hls.js would load two minutes of a small version.
+        ...(isLocal ? {} : { maxBufferSize: 0 }),
         maxMaxBufferLength: 120,
         backBufferLength: 30,
         fragLoadingTimeOut: 20_000,
@@ -831,6 +852,56 @@ export function useStreamEngine(ctx: StreamEngineContext) {
       let midStreamRefreshing = false;
       let lastNetErrCode: number | undefined;
       const isLiveHls = () => isCurrentAttach() && hlsRef.current === hls;
+      let ladder: typeof ladderRef.current = null;
+      /** Film left before the picture stops, in seconds the viewer waits. */
+      const ahead = () => (hls.mainForwardBufferInfo?.len ?? 0) / Math.max(v.playbackRate, 0.25);
+      let loading: Fragment | null = null;
+      let lastLevel = -1;
+      let playedSec = 0;
+      // Twice a second: let the buffer grow, and give up a segment that can't arrive in time.
+      const pace = window.setInterval(() => {
+        if (!isLiveHls()) return window.clearInterval(pace);
+        const auto = ladder?.auto;
+        if (!isLocal) {
+          if (!v.paused && !v.seeking && v.readyState >= 3) playedSec += PACE_MS / 1000;
+          const now = hls.levels[hls.loadLevel];
+          hls.config.maxBufferLength = bufferGoal(playedSec, now?.averageBitrate || now?.maxBitrate, auto?.climbing);
+        }
+        if (!auto || !loading) return;
+        const st = loading.stats;
+        if (!st.loading.start || st.loading.end || st.aborted || loading.level !== auto.current) return;
+        const to = auto.rescue(performance.now(), ahead(), { elapsedMs: performance.now() - st.loading.start, loadedBytes: st.loaded, totalBytes: st.total });
+        if (to === loading.level) return;
+        loading = null;
+        // Drops the segment on its way and asks for the smaller one; what is buffered stays.
+        hls.stopLoad();
+        hls.loadLevel = to;
+        hls.startLoad();
+      }, PACE_MS);
+      hls.on(H.Events.DESTROYING, () => window.clearInterval(pace));
+      let shownCodec = "";
+      let climbTo = -1;
+      hls.on(H.Events.FRAG_BUFFERED, (_, d) => {
+        if (!isLiveHls() || d.frag.type !== "main" || d.frag.sn === "initSegment") return;
+        const codec = (hls.levels[d.frag.level]?.videoCodec ?? "").split(".")[0];
+        const changed = !!shownCodec && !!codec && codec !== shownCodec;
+        shownCodec = codec || shownCodec;
+        // A bigger picture replaces the smaller one that is buffered, from the next segment on, instead
+        // of waiting behind it.
+        if (climbTo >= 0) {
+          const to = climbTo;
+          climbTo = -1;
+          if (ladder?.auto?.current === to && d.frag.level !== to) hls.nextLevel = to;
+        }
+        // Another video format that arrives when the last one has all but run out: Chromium plays on
+        // without a picture until the next segment. A seek to where it is restarts the decoder.
+        if (changed && started.current && !v.seeking && d.frag.start - v.currentTime < CODEC_CHANGE_MARGIN_SEC && v.currentTime < d.frag.end) {
+          v.currentTime = v.currentTime + 0.001;
+        }
+      });
+      hls.on(H.Events.FRAG_LOADING, (_, d) => {
+        if (d.frag.type === "main" && d.frag.sn !== "initSegment") loading = d.frag;
+      });
       initPtsRef.current = null;
       hls.on(H.Events.INIT_PTS_FOUND, (_, d) => {
         if (!isLiveHls()) return;
@@ -839,20 +910,29 @@ export function useStreamEngine(ctx: StreamEngineContext) {
       hls.on(H.Events.MANIFEST_PARSED, (_, d) => {
         if (!isLiveHls()) return;
         lastNetErrCode = undefined;
-        const { start, floorBitrate } = pickHlsStart(
+        const start = pickHlsStart(
           d.levels,
           // Not on a version the check found dead.
           Math.min(getSettings().preferredQuality, target.probe?.worksUpTo ?? Infinity),
           decodesHere,
         );
-        if (start >= 0) hls.startLevel = start;
-        // Stay in HD, unless the line can't carry it: a lower picture beats a frozen one.
-        hls.config.minAutoBitrate = floorBitrate;
-        if (floorBitrate) {
-          window.setTimeout(() => {
-            if (!started.current && hlsRef.current === hls) hls.config.minAutoBitrate = 0;
-          }, HD_START_PATIENCE_MS);
+        const rungs = d.levels
+          .map((l, index) => ({
+            index,
+            quality: decodesHere(l.videoCodec, l.height) ? normalizeVideoResolution(l.width, l.height) ?? l.height : 0,
+            rate: l.averageBitrate || l.maxBitrate,
+          }));
+        const make = () => (start >= 0 ? createLadder(rungs, start, MIN_HD_QUALITY) : null);
+        ladder = { make, auto: make() };
+        ladderRef.current = ladder;
+        if (ladder.auto) {
+          hls.startLevel = start;
+          hls.loadLevel = start;
         }
+        lastLevel = start;
+        window.setTimeout(() => {
+          if (!started.current && isLiveHls()) ladder?.auto?.allowSmall();
+        }, HD_START_PATIENCE_MS);
         // The server answered: a slow line gets the full time for its first segment too.
         if (!started.current && stallTimer.current && startGuardRef.current.loaded(performance.now())) armStallRef.current();
         setHlsReady(true);
@@ -865,12 +945,31 @@ export function useStreamEngine(ctx: StreamEngineContext) {
         if (pinned >= 0) {
           hls.startLevel = pinned;
           hls.loadLevel = pinned;
+          ladder.auto = null;
+          lastLevel = pinned;
           setLevel(pinned);
         }
         seekAndPlay();
       });
-      hls.on(H.Events.FRAG_LOADED, () => {
+      hls.on(H.Events.FRAG_LOADED, (_, d) => {
         if (!isLiveHls()) return;
+        if (d.frag.type === "main" && d.frag.sn !== "initSegment") loading = null;
+        // A version that wouldn't load made hls.js move to another by itself, and back to its own rules:
+        // carry on from there with ours, also when the viewer had picked the one that failed.
+        const given = hls.autoLevelEnabled;
+        if (given && ladder && !ladder.auto && (ladder.auto = ladder.make())) setLevel(-1);
+        const auto = ladder?.auto;
+        if (auto && d.frag.type === "main" && d.frag.sn !== "initSegment") {
+          const { stats, duration } = d.frag;
+          if (given) auto.failed(lastLevel, d.frag.level, performance.now());
+          lastLevel = d.frag.level;
+          if (d.frag.level === auto.current) {
+            auto.loaded({ bits: stats.total * 8, tookMs: stats.loading.end - stats.loading.start, durationSec: duration / Math.max(v.playbackRate, 0.25) });
+          }
+          const to = auto.next(performance.now(), ahead());
+          if ((hls.levels[to]?.height ?? 0) > (hls.levels[d.frag.level]?.height ?? 0)) climbTo = to;
+          if (hls.autoLevelEnabled || hls.loadLevel !== to) hls.loadLevel = to;
+        }
         lastNetErrCode = undefined;
         netRecoveries = 0;
         // Repairs are for a burst of trouble: after 15 s of healthy playback the budget is restored,
@@ -925,7 +1024,7 @@ export function useStreamEngine(ctx: StreamEngineContext) {
         if (d.type === H.ErrorTypes.NETWORK_ERROR && code) {
           lastNetErrCode = code;
         }
-        if (d.details === H.ErrorDetails.BUFFER_STALLED_ERROR) hls.config.minAutoBitrate = 0;
+        if (d.details === H.ErrorDetails.BUFFER_STALLED_ERROR) ladder?.auto?.allowSmall();
         if (!d.fatal) return;
 
         // No version of this stream is in a format this PC can decode: repairing can't change that.
@@ -1822,5 +1921,5 @@ export function useStreamEngine(ctx: StreamEngineContext) {
     if (held && !started.current) restartStartTimer();
   }, [restartStartTimer, started]);
 
-  return { armStall, chooseAudioTrack, handleLocalMediaError, onVideoError, clearIntentionalPause, holdStart, seekConverted, resumeCutConversion };
+  return { armStall, chooseAudioTrack, chooseHlsLevel, handleLocalMediaError, onVideoError, clearIntentionalPause, holdStart, seekConverted, resumeCutConversion };
 }

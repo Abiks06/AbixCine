@@ -1139,8 +1139,141 @@ pub(crate) enum Proxied {
         head: tauri::http::response::Builder,
         /// Bytes already read from upstream to classify the body (possibly de-disguised).
         prefix: Vec<u8>,
-        rest: reqwest::Response,
+        rest: MediaBody,
     },
+}
+
+/// Longest silence before a body that can be picked up where it stopped is asked for again.
+const RESUME_IDLE: Duration = Duration::from_secs(3);
+/// New requests in a row that brought nothing useful before the body is given up.
+const MAX_RESUMES: u32 = 3;
+/// This much since the last break, and the next one counts as a new problem.
+const RESUME_PROGRESS: u64 = 1024 * 1024;
+
+/// What it takes to ask for the rest of a body that broke off.
+struct Resume {
+    url: String,
+    headers: Hdrs,
+    /// Position in the whole file of the next byte to come.
+    at: u64,
+    /// Position just past the last byte this response holds.
+    end: u64,
+    /// Size of the whole file, when the server told.
+    total: Option<u64>,
+    /// The file's version, so two halves of different files are never joined.
+    etag: Option<String>,
+    tries: u32,
+    since: u64,
+}
+
+/// A media body on its way to the player. When a server goes quiet or hangs up in the middle, the
+/// rest is asked for from that byte: the player never notices, where it used to wait out the silence
+/// and then load the whole segment again. At 10 MB for four seconds of 4K, that emptied the buffer.
+pub(crate) struct MediaBody {
+    res: reqwest::Response,
+    resume: Option<Box<Resume>>,
+}
+
+impl MediaBody {
+    /// `read` bytes were taken from `res` already.
+    fn new(res: reqwest::Response, url: &str, headers: &Hdrs, read: u64) -> Self {
+        let resume = resume_span(&res).map(|(start, end, total)| Box::new(Resume {
+            url: url.to_string(),
+            headers: headers.clone(),
+            at: start + read,
+            end,
+            total,
+            etag: strong_etag(&res),
+            tries: 0,
+            since: 0,
+        }));
+        Self { res, resume }
+    }
+
+    /// The next piece, or `None` at the end.
+    pub(crate) async fn next(&mut self) -> Result<Option<bytes::Bytes>, String> {
+        loop {
+            let idle = if self.resume.is_some() { RESUME_IDLE } else { BODY_IDLE };
+            let got = next_chunk(&mut self.res, idle).await;
+            let Some(r) = self.resume.as_mut() else { return got };
+            match got {
+                Ok(Some(c)) => {
+                    r.at += c.len() as u64;
+                    r.since += c.len() as u64;
+                    if r.since >= RESUME_PROGRESS {
+                        r.tries = 0;
+                    }
+                    return Ok(Some(c));
+                }
+                Ok(None) if r.at >= r.end => return Ok(None),
+                Err(_) if r.at >= r.end => return Ok(None),
+                broke => {
+                    let why = broke.err().unwrap_or_else(|| "ended early".into());
+                    loop {
+                        if r.tries >= MAX_RESUMES {
+                            return Err(why);
+                        }
+                        r.tries += 1;
+                        r.since = 0;
+                        if let Some(res) = r.reopen().await? {
+                            self.res = res;
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(300 * u64::from(r.tries))).await;
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Resume {
+    /// The rest of the file from `at`. `None`: not now. An error: this server can't do it.
+    async fn reopen(&self) -> Result<Option<reqwest::Response>, String> {
+        let mut rb = apply(client().get(&self.url), &self.headers).header(header::RANGE, format!("bytes={}-{}", self.at, self.end - 1));
+        if let Some(tag) = &self.etag {
+            rb = rb.header(header::IF_RANGE, tag.as_str());
+        }
+        let res = match tokio::time::timeout(Duration::from_secs(6), rb.send()).await {
+            Ok(Ok(res)) => res,
+            _ => return Ok(None),
+        };
+        if is_retryable_status(res.status().as_u16()) {
+            return Ok(None);
+        }
+        match resume_span(&res) {
+            Some((start, _, total)) if res.status() == StatusCode::PARTIAL_CONTENT && start == self.at && (total.is_none() || self.total.is_none() || total == self.total) => Ok(Some(res)),
+            _ => Err("upstream broke off and can't continue".into()),
+        }
+    }
+}
+
+/// Which bytes of the file a response holds: start, end (past the last) and the file's size.
+/// `None` when it doesn't say, or says it can't be asked for a part.
+fn resume_span(res: &reqwest::Response) -> Option<(u64, u64, Option<u64>)> {
+    let text = |name: header::HeaderName| res.headers().get(name).and_then(|v| v.to_str().ok()).map(str::trim);
+    if text(header::CONTENT_ENCODING).is_some_and(|v| !v.eq_ignore_ascii_case("identity")) {
+        return None;
+    }
+    match res.status() {
+        StatusCode::PARTIAL_CONTENT => {
+            let (range, total) = text(header::CONTENT_RANGE)?.strip_prefix("bytes ")?.split_once('/')?;
+            let (start, last) = range.split_once('-')?;
+            let (start, end) = (start.trim().parse::<u64>().ok()?, last.trim().parse::<u64>().ok()?.checked_add(1)?);
+            (end > start).then(|| (start, end, total.trim().parse().ok()))
+        }
+        StatusCode::OK if !text(header::ACCEPT_RANGES).is_some_and(|v| v.eq_ignore_ascii_case("none")) => {
+            let len = text(header::CONTENT_LENGTH)?.parse::<u64>().ok().filter(|n| *n > 0)?;
+            Some((0, len, Some(len)))
+        }
+        _ => None,
+    }
+}
+
+/// Only a strong tag promises the same bytes.
+fn strong_etag(res: &reqwest::Response) -> Option<String> {
+    let tag = res.headers().get(header::ETAG)?.to_str().ok()?.trim();
+    (tag.starts_with('"') && tag.len() > 2).then(|| tag.to_string())
 }
 
 /// Whether a (start of a) response body is an HLS playlist or DASH manifest that must be rewritten.
@@ -1454,7 +1587,8 @@ pub(crate) async fn handle_with(req: Request<Vec<u8>>, base: &str, streaming: bo
                     None,
                     false,
                 );
-                return Proxied::Stream { head, prefix: buf, rest: res };
+                let rest = MediaBody::new(res, &target, &h, buf.len() as u64);
+                return Proxied::Stream { head, prefix: buf, rest };
             }
         }
         // The rest of the body, unless the sniff above already reached its end.

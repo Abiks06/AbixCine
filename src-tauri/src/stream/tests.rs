@@ -94,7 +94,7 @@ fn streaming_mode_passes_media_through_and_rewrites_playlists_to_gateway_base() 
                 assert_eq!(r.headers()[header::CONTENT_RANGE], format!("bytes {start}-{}/{total}", total - 1).as_str());
                 assert!(prefix.len() < 1024 * 1024, "only a sniff prefix may be buffered, got {}", prefix.len());
                 let mut got = prefix;
-                while let Some(c) = rest.chunk().await.unwrap() {
+                while let Some(c) = rest.next().await.unwrap() {
                     got.extend_from_slice(&c);
                 }
                 assert!(got == movie[start..], "streamed bytes differ");
@@ -110,7 +110,7 @@ fn streaming_mode_passes_media_through_and_rewrites_playlists_to_gateway_base() 
                 assert_eq!(r.status(), StatusCode::OK);
                 assert!(r.headers().get(header::CONTENT_LENGTH).is_none(), "unknown length must be left out: {:?}", r.headers());
                 let mut got = prefix;
-                while let Some(c) = rest.chunk().await.unwrap() {
+                while let Some(c) = rest.next().await.unwrap() {
                     got.extend_from_slice(&c);
                 }
                 assert!(got == movie[..200_000], "chunked body must pass through whole");
@@ -779,5 +779,87 @@ fn extensionless_bom_playlist_caches_and_query_m3u8_ts_is_uncorrupted() {
         assert_eq!(r3.body(), &raw_ts);
 
         srv.await.unwrap();
+    });
+}
+
+/// A CDN that sends part of a file and then goes quiet (`hang`) or hangs up, on every request but the
+/// last of `parts`. Each entry is how many bytes that request delivers.
+async fn flaky_cdn(file: Vec<u8>, parts: Vec<usize>, hang: bool, ranges: bool, asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>) -> std::net::SocketAddr {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        for part in parts {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let (file, asked) = (file.clone(), asked.clone());
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                let range = req.lines().find_map(|l| l.strip_prefix("range: ")).unwrap_or("").to_string();
+                asked.lock().unwrap().push(range.clone());
+                let start: usize = range.trim_start_matches("bytes=").split('-').next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                let (total, left) = (file.len(), file.len() - start);
+                let head = if range.is_empty() || !ranges {
+                    format!("HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: {total}\r\n\r\n")
+                } else {
+                    format!("HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nContent-Length: {left}\r\nContent-Range: bytes {start}-{}/{total}\r\n\r\n", total - 1)
+                };
+                let start = if ranges { start } else { 0 };
+                let _ = sock.write_all(head.as_bytes()).await;
+                let _ = sock.write_all(&file[start..(start + part).min(total)]).await;
+                if hang && start + part < total {
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                }
+            });
+        }
+    });
+    addr
+}
+
+async fn through_gateway(addr: std::net::SocketAddr) -> Result<Vec<u8>, String> {
+    let uri = format!("http://127.0.0.1:1/p?u={}&h={}&k=seg", B64.encode(format!("http://{addr}/seg-9.m4s")), B64.encode(b"{}"));
+    match handle_with(Request::builder().method("GET").uri(uri).body(Vec::new()).unwrap(), "http://gw/tok", true).await {
+        Proxied::Stream { prefix, mut rest, .. } => {
+            let mut got = prefix;
+            while let Some(c) = rest.next().await? {
+                got.extend_from_slice(&c);
+            }
+            Ok(got)
+        }
+        Proxied::Full(r) => panic!("expected a streamed body, got buffered {}", r.status()),
+    }
+}
+
+#[test]
+fn a_segment_that_breaks_off_is_picked_up_from_that_byte() {
+    tauri::async_runtime::block_on(async {
+        TEST_ALLOW_LOOPBACK.with(|c| c.set(true));
+        let file: Vec<u8> = (0..3_000_000usize).map(|i| (i % 251) as u8).collect();
+        for hang in [false, true] {
+            let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let addr = flaky_cdn(file.clone(), vec![700_000, 500_000, 3_000_000], hang, true, asked.clone()).await;
+            let got = through_gateway(addr).await.unwrap();
+            assert!(got == file, "the joined halves differ from the file (hang: {hang})");
+            assert_eq!(*asked.lock().unwrap(), ["", "bytes=700000-2999999", "bytes=1200000-2999999"]);
+        }
+        TEST_ALLOW_LOOPBACK.with(|c| c.set(false));
+    });
+}
+
+#[test]
+fn a_segment_that_can_not_be_continued_fails_instead_of_starting_over() {
+    tauri::async_runtime::block_on(async {
+        TEST_ALLOW_LOOPBACK.with(|c| c.set(true));
+        let file: Vec<u8> = (0..1_000_000usize).map(|i| (i % 251) as u8).collect();
+        // It answers a request for the rest with the whole file: joining that would corrupt the picture.
+        let addr = flaky_cdn(file.clone(), vec![400_000, 1_000_000], false, false, Default::default()).await;
+        assert!(through_gateway(addr).await.is_err());
+        // It never gets further, however often it is asked.
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let addr = flaky_cdn(file, vec![400_000, 0, 0, 0, 0, 0], false, true, asked.clone()).await;
+        assert!(through_gateway(addr).await.is_err());
+        assert_eq!(asked.lock().unwrap().len(), 1 + MAX_RESUMES as usize);
+        TEST_ALLOW_LOOPBACK.with(|c| c.set(false));
     });
 }

@@ -636,7 +636,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   };
 
   // Stream engine (player/useStreamEngine.ts): attach, audio tracks, watchdog. One block, same hook order.
-  const { armStall, chooseAudioTrack, onVideoError, clearIntentionalPause, holdStart, seekConverted, resumeCutConversion } = useStreamEngine({
+  const { armStall, chooseAudioTrack, chooseHlsLevel, onVideoError, clearIntentionalPause, holdStart, seekConverted, resumeCutConversion } = useStreamEngine({
     activeCurUrlRef,
     activeSessionRef,
     activeTorrentIdRef,
@@ -1301,6 +1301,17 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   );
   const isConnecting = Boolean(cur && !isActivelyStreaming && waiting);
   const working = candidates.filter((c) => c.probe?.ok);
+  // The 4K server answered after a smaller one had started. Changing by itself would interrupt the film.
+  const late4k =
+    playing && !isEmbed && !!cur && !cur.localPath && cur.providerId !== "jellyfin" && playerSettings.preferredQuality >= 2160 && Math.max(q ?? 0, shownQ ?? 0) < 2160
+      ? working.find((c) => c.kind !== "embed" && (c.probe?.quality ?? 0) >= 2160 && c.identity?.status !== "mismatch")?.providerName
+      : undefined;
+  const told4k = useRef(false);
+  useEffect(() => {
+    if (!late4k || told4k.current) return;
+    told4k.current = true;
+    flash(`${late4k} has this in 4K · pick it under Servers`);
+  }, [late4k]);
   const playableCount = working.filter((c) => !isBelowHd(c)).length || working.length;
   const playable = Math.max(playableCount, cur && isActivelyStreaming ? 1 : 0);
   const curLatency = cur?.probe?.ok && typeof cur.probe.latencyMs === "number" && cur.probe.latencyMs > 0 ? cur.probe.latencyMs : undefined;
@@ -1443,8 +1454,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   const chooseLevel = (i: number) => {
     pinnedHeightRef.current = i === -1 ? undefined : dashHeightsRef.current[i] ?? levels[i]?.height;
     saveShowQuality(showKey, pinnedHeightRef.current);
-    if (hlsRef.current) {
-      hlsRef.current.currentLevel = i;
+    if (chooseHlsLevel(i)) {
       setLevel(i);
     } else if (shakaRef.current) {
       if (i === -1) {

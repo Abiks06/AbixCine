@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Settings } from "../../lib/settings";
 import type { MediaDetail, PlaybackRequest } from "../../lib/types";
 
@@ -292,6 +292,64 @@ describe("cinejoyProvider with a server that hangs", () => {
     expect(asked).toHaveLength(3);
     ctl.abort();
     await Promise.all(calls);
+  });
+});
+
+describe("encDec when a request hangs", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("sends a second copy after a while and takes the first answer", async () => {
+    vi.useFakeTimers();
+    let sent = 0;
+    mockHttpFetch.mockImplementation((url: string) => (++sent === 1 ? new Promise(() => {}) : Promise.resolve(encOk(url, "answer"))));
+    const got = encDec<string>("enc-x", {}, signal());
+    await vi.advanceTimersByTimeAsync(2400);
+    expect(sent).toBe(1);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(await got).toBe("answer");
+    expect(sent).toBe(2);
+  });
+
+  it("sends only one when it answers or fails in time", async () => {
+    vi.useFakeTimers();
+    let sent = 0;
+    mockHttpFetch.mockImplementation(async (url: string) => (sent++, encOk(url, "answer")));
+    expect(await encDec<string>("enc-x", {}, signal())).toBe("answer");
+    mockHttpFetch.mockImplementation(async () => (sent++, Promise.reject(new Error("refused"))));
+    await expect(encDec("enc-x", {}, signal())).rejects.toThrow("refused");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(sent).toBe(2);
+    resetEncDecCooldown();
+  });
+});
+
+describe("cinejoyProvider and 4K", () => {
+  const answer = (after: Record<string, number>) => {
+    mockHttpFetch.mockImplementation(async (url: string, _h: unknown, init?: { body?: string }) => {
+      if (url === "https://api.wing.st/servers") return ok(url, { servers: ["Nebula", "Lisbon", "Light"].map((name) => ({ name, status: "ok" })) });
+      if (url.startsWith("https://enc-dec.app/api/enc-cinejoy?url=")) {
+        const server = new URL(decodeURIComponent(url.split("url=")[1])).searchParams.get("server")!;
+        await new Promise((r) => setTimeout(r, after[server] ?? 0));
+        return encOk(url, { data: btoa(`req-${server}`).replace(/=+$/, ""), state: { server } });
+      }
+      if (url === "https://enc-dec.app/api/dec-cinejoy") {
+        const { state } = JSON.parse(init!.body!);
+        return encOk(url, { status: 200, data: { stream: [{ type: "hls", playlist: `https://${state.server.toLowerCase()}.example/master.m3u8` }] } });
+      }
+      return notFound(url);
+    });
+    mockHttpFetchBytes.mockImplementation(async (url: string) => ({ status: 200, url, bytes: new Uint8Array([1, 2, 3]).buffer }));
+  };
+
+  it("waits for the 4K server when 4K is wanted, and hands over the others meanwhile", async () => {
+    answer({ Light: 2200 });
+    const early: string[] = [];
+    const found = (list: { label: string }[]) => early.push(...list.map((c) => c.label));
+    const uhd = await cinejoyProvider.find(movieReq(), { ...makeSettings(), preferredQuality: 2160 }, signal(), { found });
+    expect(uhd[0].label).toBe("Cinejoy · Light · HLS");
+    expect(early).toEqual(["Cinejoy · Nebula · HLS", "Cinejoy · Lisbon · HLS", "Cinejoy · Light · HLS"]);
+    const hd = await cinejoyProvider.find(movieReq(), { ...makeSettings(), preferredQuality: 1080 }, signal());
+    expect(hd.map((c) => c.label)).toEqual(["Cinejoy · Nebula · HLS", "Cinejoy · Lisbon · HLS"]);
   });
 });
 

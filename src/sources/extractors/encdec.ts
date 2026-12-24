@@ -19,6 +19,8 @@ const ENC_DEC_TIMEOUT_MS = 7_000;
 const FAILURES_TO_COOL_DOWN = 3;
 const MAX_CONCURRENT = 3;
 const RETRY_BASE_MS = 400;
+/** It answers within 2 seconds, or hangs: past this a second copy is sent, and the first answer counts. */
+const SECOND_COPY_MS = 2_500;
 
 let downUntil = 0;
 let consecutiveFailures = 0;
@@ -92,6 +94,32 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+/** Asks once more when the first request goes quiet. Fails when every copy sent has failed. */
+function firstAnswer<T>(ask: (signal: AbortSignal) => Promise<T>, signal: AbortSignal): Promise<T> {
+  const ctl = new AbortController();
+  const stop = () => ctl.abort();
+  if (signal.aborted) stop();
+  signal.addEventListener("abort", stop, { once: true });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return new Promise<T>((resolve, reject) => {
+    let open = 1;
+    const send = () =>
+      ask(ctl.signal).then(resolve, (err) => {
+        if (--open === 0) reject(err);
+      });
+    timer = setTimeout(() => {
+      open++;
+      void send();
+    }, SECOND_COPY_MS);
+    void send();
+  }).finally(() => {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", stop);
+    // The copy that lost has nothing left to do.
+    stop();
+  });
+}
+
 /**
  * Call an `enc-dec.app` endpoint. Returns its `result` when the service answers successfully,
  * `null` when it answers but cannot handle the input, and throws when the service is unreachable
@@ -119,7 +147,7 @@ export async function encDec<T>(
     for (let attempt = 0; ; attempt++) {
       let res: Awaited<ReturnType<typeof fetchWithAbort>>;
       try {
-        res = await fetchWithAbort(url, headers, init, signal, timeoutMs);
+        res = await firstAnswer((s) => fetchWithAbort(url, headers, init, s, timeoutMs), signal);
       } catch (err) {
         if (isAbortError(err) || signal.aborted) throw err;
         noteFailure();

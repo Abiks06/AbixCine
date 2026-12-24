@@ -2,7 +2,7 @@ import type { Settings } from "../../lib/settings";
 import type { PlaybackRequest } from "../../lib/types";
 import { DEFAULT_UA, proxyUrl } from "../native";
 import { tmdbRequest } from "../tmdbTarget";
-import type { SourceProvider, StreamCandidate } from "../types";
+import type { LookupContext, SourceProvider, StreamCandidate } from "../types";
 import {
   base64ToBytes,
   buildStreamHeaders,
@@ -29,6 +29,13 @@ const FALLBACK_SERVERS = ["Orion"];
 const MAX_PARALLEL = 3;
 /** Once one server has the title, how long the others get: one that hangs must not hold back the stream that's there. */
 const STRAGGLER_MS = 1500;
+/**
+ * The server that has films in real 4K. Someone who asks for 4K has it asked first and waited for:
+ * it often answers last, and cutting it off meant 1080p for the whole film. Waiting costs nothing: the
+ * others are handed over as they answer (`found`), and the session decides when to start.
+ */
+const UHD_SERVER = "Light";
+const UHD_STRAGGLER_MS = 14_000;
 
 interface CinejoyServer {
   name?: string;
@@ -149,9 +156,9 @@ export const cinejoyProvider: SourceProvider = {
   name: "Cinejoy",
   category: "external",
   priority: 22.5,
-  timeoutMs: 15_000,
+  timeoutMs: 20_000,
   isEnabled: (s: Settings) => isDirectExtractorEnabled("cinejoy", s),
-  async find(req: PlaybackRequest, _s: Settings, signal: AbortSignal): Promise<StreamCandidate[]> {
+  async find(req: PlaybackRequest, s: Settings, signal: AbortSignal, ctx?: LookupContext): Promise<StreamCandidate[]> {
     if (signal.aborted) return [];
     const anime = isAnimeRequest(req);
     if (anime && (req.audio ?? "sub") === "dub") return [];
@@ -163,10 +170,42 @@ export const cinejoyProvider: SourceProvider = {
 
       const ordered = await liveServers(signal);
       if (signal.aborted) return [];
-      const primary = ordered.filter((n) => !FALLBACK_SERVERS.includes(n)).slice(0, MAX_PARALLEL);
+      const wantsUhd = s.preferredQuality >= 2160;
+      const main = ordered.filter((n) => !FALLBACK_SERVERS.includes(n));
+      const primary = (wantsUhd && main.includes(UHD_SERVER) ? [UHD_SERVER, ...main.filter((n) => n !== UHD_SERVER)] : main).slice(0, MAX_PARALLEL);
       const fallback = ordered.filter((n) => FALLBACK_SERVERS.includes(n));
 
       type ServerResult = { name: string; streams: CinejoyStream[]; err?: unknown };
+      const toCandidates = (from: ServerResult[]): StreamCandidate[] => {
+        const headers = buildStreamHeaders(`${CINEJOY_SITE}/`, CINEJOY_SITE);
+        const seen = new Set<string>();
+        const out: StreamCandidate[] = [];
+        for (const { name, streams } of from) {
+          for (const st of streams) {
+            const raw = typeof st?.playlist === "string" ? st.playlist.trim() : "";
+            if (!/^https?:\/\//i.test(raw) || seen.has(raw)) continue;
+            seen.add(raw);
+            const kind = inferStreamKind(raw, st.type);
+            const subtitles = buildSubtitleTracks(
+              (st.captions ?? []).map((c) => ({ url: c.url, lang: c.language ?? c.id, label: c.language ?? c.id })),
+              headers,
+              CINEJOY_SITE,
+            );
+            out.push({
+              providerId: "cinejoy",
+              providerName: "Cinejoy",
+              label: `Cinejoy · ${name} · ${kind === "file" ? (st.type ?? "file").toUpperCase() : kind.toUpperCase()}`,
+              url: proxyUrl(raw, headers, CINEJOY_SITE),
+              kind,
+              via: "direct",
+              headers,
+              subtitles,
+              ...(anime ? { audio: "sub" as const } : {}),
+            });
+          }
+        }
+        return out;
+      };
       const run = async (names: string[]): Promise<ServerResult[]> => {
         const done: (ServerResult | undefined)[] = names.map(() => undefined);
         let timer: ReturnType<typeof setTimeout> | undefined;
@@ -179,12 +218,27 @@ export const cinejoyProvider: SourceProvider = {
         const all = Promise.all(
           names.map(async (name, i) => {
             try {
-              done[i] = { name, streams: await resolveServer(meta, req, name, ctl.signal) };
+              const ask = () => resolveServer(meta, req, name, ctl.signal);
+              const again = wantsUhd && name === UHD_SERVER;
+              done[i] = {
+                name,
+                streams: await ask().catch((err) => {
+                  // The service that prepares its requests is overloaded at times: worth a second try.
+                  if (!again || isAbortError(err) || ctl.signal.aborted) throw err;
+                  return ask();
+                }),
+              };
             } catch (err) {
               if (isAbortError(err) || signal.aborted) throw err;
               done[i] = { name, streams: [], err };
             }
-            if (done[i]?.streams.length) timer ??= setTimeout(enough, STRAGGLER_MS);
+            const now = done[i];
+            if (!now?.streams.length || signal.aborted) return;
+            ctx?.found?.(toCandidates([now]));
+            const uhdOut = wantsUhd && names.includes(UHD_SERVER) && !done[names.indexOf(UHD_SERVER)];
+            if (timer && name !== UHD_SERVER) return;
+            clearTimeout(timer);
+            timer = setTimeout(enough, uhdOut ? UHD_STRAGGLER_MS : STRAGGLER_MS);
           }),
         );
         try {
@@ -204,33 +258,7 @@ export const cinejoyProvider: SourceProvider = {
       }
       if (signal.aborted) return [];
 
-      const headers = buildStreamHeaders(`${CINEJOY_SITE}/`, CINEJOY_SITE);
-      const seen = new Set<string>();
-      const out: StreamCandidate[] = [];
-      for (const { name, streams } of results) {
-        for (const st of streams) {
-          const raw = typeof st?.playlist === "string" ? st.playlist.trim() : "";
-          if (!/^https?:\/\//i.test(raw) || seen.has(raw)) continue;
-          seen.add(raw);
-          const kind = inferStreamKind(raw, st.type);
-          const subtitles = buildSubtitleTracks(
-            (st.captions ?? []).map((c) => ({ url: c.url, lang: c.language ?? c.id, label: c.language ?? c.id })),
-            headers,
-            CINEJOY_SITE,
-          );
-          out.push({
-            providerId: "cinejoy",
-            providerName: "Cinejoy",
-            label: `Cinejoy · ${name} · ${kind === "file" ? (st.type ?? "file").toUpperCase() : kind.toUpperCase()}`,
-            url: proxyUrl(raw, headers, CINEJOY_SITE),
-            kind,
-            via: "direct",
-            headers,
-            subtitles,
-            ...(anime ? { audio: "sub" as const } : {}),
-          });
-        }
-      }
+      const out = toCandidates(results);
 
       // Every server failing with a transport error is an outage health should see; plain
       // "no stream for this title" stays an empty result.

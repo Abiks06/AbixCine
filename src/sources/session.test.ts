@@ -6,7 +6,7 @@ import { CIRCUIT_STREAK_THRESHOLD, getHealth, isCircuitOpen, lastPick, recordLoo
 import { isBelowHd } from "./hd";
 import { candKey, score } from "./registry";
 import { acquireSession, invalidateSessions, SourceSession, type SessionDeps } from "./session";
-import type { SourceProvider, StreamCandidate } from "./types";
+import type { LookupContext, SourceProvider, StreamCandidate } from "./types";
 
 vi.mock("./native", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./native")>()),
@@ -175,6 +175,41 @@ describe("source session: picking", () => {
     };
     expect(await pickWith(1080)).toEqual(["a", "a"]);
     expect(await pickWith(2160)).toEqual([undefined, "b"]);
+  });
+
+  it("plays a server's early answer while the rest of its lookup goes on", async () => {
+    const slow = { ...provider("cinejoy", "external", []), find: async (_r: unknown, _s: unknown, signal: AbortSignal, ctx?: LookupContext) => {
+      ctx?.found?.([direct("cinejoy")]);
+      await new Promise((r) => setTimeout(r, 5000));
+      expect(signal.aborted).toBe(false);
+      return [direct("cinejoy"), direct("cinejoy", 2)];
+    } } as SourceProvider;
+    const { session } = make([slow], { cinejoy: { ms: 100, quality: 1080 } });
+    session.start(1);
+    await tick(800);
+    expect(session.getSnapshot().pick?.providerId).toBe("cinejoy");
+    await tick(5000);
+    expect(session.getSnapshot().candidates.filter((c) => c.providerId === "cinejoy")).toHaveLength(2);
+  });
+
+  it("waits for the slow 4K server when 4K is wanted, but not without end", async () => {
+    const pickWith = async (preferredQuality: number, answersAfter: number) => {
+      const late = { ...provider("cinejoy", "external", []), find: async () => {
+        await new Promise((r) => setTimeout(r, answersAfter));
+        return [direct("cinejoy")];
+      } } as SourceProvider;
+      const { session } = make(
+        [provider("a", "external", [{ ...direct("a"), quality: 1080 }]), late],
+        { a: { ms: 100 }, cinejoy: { ms: 300, quality: 2160 } },
+        { settings: { ...getSettings(), preferredQuality } },
+      );
+      session.start(1);
+      await tick(7000);
+      return session.getSnapshot().pick?.providerId;
+    };
+    expect(await pickWith(2160, 4500)).toBe("cinejoy");
+    expect(await pickWith(1080, 4500)).toBe("a");
+    expect(await pickWith(2160, 20_000)).toBe("a");
   });
 
   it("doesn't wait long for a 4K stream that never answers", async () => {
@@ -976,7 +1011,7 @@ describe("source session: audit fixes", () => {
     await tick(100);
     expect(seen).toEqual([true]);
     expect(plainSpy).toHaveBeenCalledTimes(1);
-    expect(plainSpy.mock.calls[0][3]).toEqual({ warm: false });
+    expect(plainSpy.mock.calls[0][3]).toMatchObject({ warm: false });
 
     session.start(3); // Watch takes over the shared session
     await tick(100);

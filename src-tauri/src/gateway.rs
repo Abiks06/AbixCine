@@ -221,14 +221,14 @@ async fn route(req: Request<Incoming>) -> Result<Response<Body>, Infallible> {
         Proxied::Stream { head, prefix, rest } => {
             let first = (!prefix.is_empty()).then(|| Ok::<_, std::io::Error>(Frame::data(Bytes::from(prefix))));
             let tail = futures_util::stream::unfold(Some(rest), move |state| async move {
-                let mut res = state?;
+                let mut body = state?;
                 if let Some(token) = feeds {
                     if !crate::remote_media::wait_for_room(token).await {
                         return None;
                     }
                 }
-                match stream::next_chunk(&mut res, stream::BODY_IDLE).await {
-                    Ok(Some(c)) => Some((Ok(Frame::data(c)), Some(res))),
+                match body.next().await {
+                    Ok(Some(c)) => Some((Ok(Frame::data(c)), Some(body))),
                     Ok(None) => None,
                     Err(msg) => {
                         crate::diagnostics::log(format!("gateway upstream body error: {msg}"));

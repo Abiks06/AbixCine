@@ -44,17 +44,17 @@ export interface Rung {
 }
 
 /**
- * Where an adaptive stream starts and how far down it may go by itself: the best rung within the
- * preferred quality, but never below HD while the stream has HD.
+ * Where an adaptive stream starts: the best rung within the preferred quality, but never below HD
+ * while the stream has HD. lib/qualityLadder.ts takes it from there.
  */
-export function pickHlsStart(levels: readonly Rung[], preferred: number, decodes: Decodes = () => true): { start: number; floorBitrate: number } {
-  const sized = levels.map((l, i) => ({ i, q: normalizeVideoResolution(l.width, l.height) ?? l.height ?? 0, rate: l.maxBitrate || l.bitrate || 0 })).filter((l) => l.q > 0 && decodes(levels[l.i].videoCodec, l.q));
+export function pickHlsStart(levels: readonly Rung[], preferred: number, decodes: Decodes = () => true): number {
+  const sized = levels.map((l, i) => ({ i, q: normalizeVideoResolution(l.width, l.height) ?? l.height ?? 0 })).filter((l) => l.q > 0 && decodes(levels[l.i].videoCodec, l.q));
   const hd = sized.filter((l) => l.q >= MIN_HD_QUALITY);
   const pool = hd.length ? hd : sized;
-  if (levels.length < 2 || !pool.length) return { start: -1, floorBitrate: 0 };
+  if (levels.length < 2 || !pool.length) return -1;
   const within = pool.filter((l) => l.q <= preferred);
   const best = within.length ? within.reduce((a, b) => (b.q > a.q ? b : a)) : pool.reduce((a, b) => (b.q < a.q ? b : a));
-  return { start: best.i, floorBitrate: hd.length && hd.length < sized.length ? Math.min(...hd.map((l) => l.rate)) : 0 };
+  return best.i;
 }
 
 /** One version of an adaptive stream, as its master playlist lists it. */
@@ -103,7 +103,7 @@ const MAX_VERSIONS = 3;
 export function versionsToPlay(variants: readonly HlsVariant[], preferred = getSettings().preferredQuality, decodes: Decodes = decodesHere): HlsVariant[] {
   // The order hls.js puts them in, so the choice comes out the same.
   const sorted = [...variants].sort((a, b) => a.quality - b.quality || (a.bitrate ?? 0) - (b.bitrate ?? 0));
-  const { start } = pickHlsStart(sorted, preferred, decodes);
+  const start = pickHlsStart(sorted, preferred, decodes);
   // One version, or none that names its size: the player takes the first as well.
   if (start < 0) return variants.slice(0, 1);
   const first = sorted[start];
