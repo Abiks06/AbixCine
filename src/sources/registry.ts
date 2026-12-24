@@ -172,7 +172,7 @@ export function hlsMaxHeight(manifest: string) {
 
 const HTML_OR_CAPTCHA_RX =
   /(?:<!doctype\s+html|<html[\s>]|<head[\s>]|<body[\s>]|<script[\s>]|cf-browser-verification|challenge-platform|cf-chl-opt|turnstile|g-recaptcha|hcaptcha|attention required!\s*\|\s*cloudflare|access denied|403 forbidden|token expired|stream expired)/i;
-const BAD_SEGMENT_RX = /(?:^|[\/_.-])(?:404|error|expired|denied|captcha|blank)\.(?:ts|m4s|mp4)(?:\?|$)/i;
+const BAD_SEGMENT_RX = /(?:^|[/_.-])(?:404|error|expired|denied|captcha|blank)\.(?:ts|m4s|mp4)(?:\?|$)/i;
 
 /**
  * Validate that an HTTP response body is a genuine, playable HLS (.m3u8) or DASH (.mpd)
@@ -516,7 +516,10 @@ async function readHead(url: string, signal: AbortSignal): Promise<{ status: num
   reader.cancel().catch(() => {});
   const out = new Uint8Array(n);
   let o = 0;
-  for (const p of parts) (out.set(p, o), (o += p.length));
+  for (const p of parts) {
+    out.set(p, o);
+    o += p.length;
+  }
   return { status: res.status, bytes: out, ttfbMs };
 }
 

@@ -17,6 +17,8 @@ vi.mock("./native", async (importOriginal) => {
 
 import { unwrapProxyUrl } from "./native";
 import {
+  getPluginErrors,
+  subscribePluginErrors,
   buildSandboxWorkerScript,
   clearPlugins,
   clearPluginScriptCache,
@@ -566,6 +568,18 @@ describe("WebWorker sandbox execution & RPC bridge", () => {
     expect(mockHttpFetch).toHaveBeenCalledTimes(MAX_PLUGIN_HTTP_CALLS);
   });
 
+  it("takes plugin code over https only", async () => {
+    installVmWorkerEnv();
+    const plain = makeManifest({ id: "plain", script: undefined, scriptUrl: "http://plugins.cdn.test/ext.js" });
+    expect(() => installPlugin(plain)).toThrow(/https/);
+    await runPlugin(plain, tvReq).catch(() => []);
+    expect(mockHttpFetch).not.toHaveBeenCalled();
+    // An https address that ends up on http is refused too.
+    mockHttpFetch.mockResolvedValue({ status: 200, url: "http://plugins.cdn.test/ext.js", body: "module.exports = async () => [];" });
+    const moved = makeManifest({ id: "moved", script: undefined, scriptUrl: "https://plugins.cdn.test/ext.js" });
+    await expect(runPlugin(moved, tvReq)).rejects.toThrow(/https/);
+  });
+
   it("fetches and caches remote scriptUrl plugins safely", async () => {
     installVmWorkerEnv();
 
@@ -701,6 +715,29 @@ describe("SourceProvider adapters & candidate normalization", () => {
     expect(cands[1].quality).toBe(720);
   });
 
+  it("says why a plugin stopped, until it works or is replaced", async () => {
+    installVmWorkerEnv();
+    const told = vi.fn();
+    const off = subscribePluginErrors(told);
+    const ask = () => pluginProvidersSource.find(movieReq, makeSettings(), new AbortController().signal);
+    // Installed before plugin code had to come over https.
+    const old = makeManifest({ id: "old", mediaTypes: ["movie"], script: undefined, scriptUrl: "http://plugins.cdn.test/ext.js" });
+    localStorage.setItem(PLUGINS_STORAGE_KEY, JSON.stringify([old]));
+    expect(await ask()).toEqual([]);
+    expect(getPluginErrors()).toEqual({ old: "Plugin code must come from an https address" });
+    expect(told).toHaveBeenCalledTimes(1);
+
+    // Programmers' errors are put in plain words.
+    installPlugin(makeManifest({ id: "old", mediaTypes: ["movie"], script: `module.exports = { async find() { return missing.x; } };` }));
+    expect(getPluginErrors()).toEqual({});
+    await ask();
+    expect(getPluginErrors().old).toBeTruthy();
+    installPlugin(makeManifest({ id: "old", mediaTypes: ["movie"], script: `module.exports = { async find() { return []; } };` }));
+    await ask();
+    expect(getPluginErrors()).toEqual({});
+    off();
+  });
+
   it("exposes pluginProvidersSource and createPluginProviders() respecting mediaTypes and settings", async () => {
     installVmWorkerEnv();
 
@@ -739,6 +776,9 @@ describe("SourceProvider adapters & candidate normalization", () => {
     const aggregated = await pluginProvidersSource.find(movieReq, settings, new AbortController().signal);
     expect(aggregated).toHaveLength(1);
     expect(aggregated[0].providerId).toBe("plugin:working-p");
+
+    // The one that failed says so, and only that one.
+    expect(getPluginErrors()).toEqual({ "broken-p": "plugin failed" });
 
     // Disabled individual plugin is skipped
     const disabledIndividual = await pluginProvidersSource.find(

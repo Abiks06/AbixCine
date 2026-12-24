@@ -1,8 +1,11 @@
-# Type check and tests for the app, the Rust side and the server.
+# Type check, lint and tests for the app, the Rust side and the server.
 # Runs on every push to main and every pull request, and release.yml calls it before it builds:
 # a failing test here means nothing gets signed or uploaded.
 #
 # Read-only, and no signing secrets: callers must not pass `secrets: inherit`.
+#
+# Actions are pinned to a commit, here and in release.yml: a tag can be moved to other code later, and
+# the release build holds the signing keys. To update one, look up the commit behind its new version.
 name: Checks
 
 on:
@@ -26,11 +29,11 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -40,6 +43,11 @@ jobs:
 
       - name: Type check
         run: npx tsc --noEmit
+
+      # Findings from before lint was added are listed in eslint-suppressions.json: only new ones fail.
+      # After fixing some of them: npx eslint . --prune-suppressions
+      - name: Lint
+        run: npm run lint
 
       # Vitest's 5 s default is tight on a busy runner: some tests load modules as they run.
       - name: Test
@@ -55,13 +63,15 @@ jobs:
       run:
         working-directory: src-tauri
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
 
-      - uses: swatinem/rust-cache@v2
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri -> target
 
@@ -73,7 +83,7 @@ jobs:
         run: cargo test --lib --locked --features torrent
 
       # The #[ignore]d ones run the real tools. One of them needs a film on the internet: not here.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
 
@@ -85,6 +95,31 @@ jobs:
           ABX_FFMPEG: ${{ github.workspace }}\src-tauri\resources\ffmpeg\ffmpeg.exe
         run: cargo test --lib --locked --features torrent -- --ignored --skip real_online_file
 
+  # A fixed Rust version: each new one brings new lints, and those must not hold up a release.
+  rust-lint:
+    name: Rust lint
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: src-tauri
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.99.1
+          components: clippy
+
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Clippy
+        run: cargo clippy --lib --tests --locked --features torrent -- -D warnings
+
   # Linux, like the Render service it is deployed to.
   server:
     name: Server tests
@@ -94,11 +129,11 @@ jobs:
       run:
         working-directory: server
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm

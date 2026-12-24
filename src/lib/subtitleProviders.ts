@@ -766,7 +766,7 @@ async function enrichSubtitleQueryIds(
   signal?: AbortSignal,
 ): Promise<OnlineSubtitleQuery> {
   if (signal?.aborted) return query;
-  let next: OnlineSubtitleQuery = { ...query };
+  const next: OnlineSubtitleQuery = { ...query };
   let imdb = normalizeImdbId(next.imdbId);
 
   const isAnime =
@@ -1070,6 +1070,32 @@ export function zipEntryEpisodeScore(name: string, ep?: { season?: number; episo
   return 0;
 }
 
+/** The most one subtitle may unpack to: a small archive can be made to fill the memory. */
+export const MAX_UNPACKED_SUBTITLE_BYTES = 20 * 1024 * 1024;
+
+async function inflateRaw(compressed: Uint8Array<ArrayBuffer>, max: number): Promise<ArrayBuffer> {
+  const reader = new Blob([compressed]).stream().pipeThrough(new DecompressionStream("deflate-raw")).getReader();
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      void reader.cancel().catch(() => {});
+      throw new Error("The subtitle in this archive is too large");
+    }
+    parts.push(value);
+  }
+  const out = new Uint8Array(size);
+  let at = 0;
+  for (const part of parts) {
+    out.set(part, at);
+    at += part.byteLength;
+  }
+  return out.buffer;
+}
+
 async function extractFirstSubtitleFromZip(
   buf: ArrayBuffer,
   ep?: { season?: number; episode?: number },
@@ -1145,9 +1171,7 @@ async function extractFirstSubtitleFromZip(
     return { bytes: compressed.buffer, formatHint: best.ext };
   }
   if (typeof DecompressionStream === "undefined") return null;
-  const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
-  const decompressed = await new Response(stream).arrayBuffer();
-  return { bytes: decompressed, formatHint: best.ext };
+  return { bytes: await inflateRaw(compressed, MAX_UNPACKED_SUBTITLE_BYTES), formatHint: best.ext };
 }
 
 export interface FetchedSubtitle extends ParsedSubtitles {

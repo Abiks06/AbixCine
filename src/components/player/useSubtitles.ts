@@ -28,6 +28,9 @@ import type { PlayerMedia } from "./shared";
 
 /** What the ids of subtitles found online start with. */
 const ONLINE_ID = "online-";
+// One empty value for good: a new one on every render would run every effect that lists it again.
+const NO_TRACKS: UnifiedSubTrack[] = [];
+const NO_TRACK_DATA: Record<string, TrackCueCache> = {};
 
 export interface SubtitlesContext {
   media: PlayerMedia | undefined;
@@ -157,11 +160,11 @@ export function useSubtitles(ctx: SubtitlesContext) {
   const [addedSubs, setAddedSubs] = useState<UnifiedSubTrack[]>([]);
   const [trackDataState, setTrackDataState] = useState<{ url: string; data: Record<string, TrackCueCache> }>({ url: "", data: {} });
 
-  const hlsSubs = hlsSubsState.url === activeCurUrl ? hlsSubsState.tracks : [];
-  const nativeSubs = nativeSubsState.url === activeCurUrl ? nativeSubsState.tracks : [];
-  const embeddedSubs = embeddedSubsState.url === activeCurUrl ? embeddedSubsState.tracks : [];
-  const onlineSubs = onlineSubsState.url === activeCurUrl ? onlineSubsState.tracks : [];
-  const trackData = trackDataState.url === activeCurUrl ? trackDataState.data : {};
+  const hlsSubs = hlsSubsState.url === activeCurUrl ? hlsSubsState.tracks : NO_TRACKS;
+  const nativeSubs = nativeSubsState.url === activeCurUrl ? nativeSubsState.tracks : NO_TRACKS;
+  const embeddedSubs = embeddedSubsState.url === activeCurUrl ? embeddedSubsState.tracks : NO_TRACKS;
+  const onlineSubs = onlineSubsState.url === activeCurUrl ? onlineSubsState.tracks : NO_TRACKS;
+  const trackData = trackDataState.url === activeCurUrl ? trackDataState.data : NO_TRACK_DATA;
 
   const setHlsSubs = useCallback((tracks: UnifiedSubTrack[]) => {
     setHlsSubsState({ url: activeCurUrlRef.current, tracks });
@@ -912,7 +915,8 @@ export function useSubtitles(ctx: SubtitlesContext) {
       const stem =
         baseName
           .replace(/\.[^.]+$/, "")
-          .replace(/[\/\\:*?"<>|\x00]/g, "_")
+          // eslint-disable-next-line no-control-regex
+          .replace(/[/\\:*?"<>|\x00]/g, "_")
           .replace(/\.{2,}/g, ".") || "subtitle";
       const lang = langBase(track.lang);
       const filename = lang && lang !== "und" ? `${stem}.${lang}.${safeExt}` : `${stem}.${safeExt}`;

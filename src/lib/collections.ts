@@ -98,6 +98,14 @@ export function deleteCollection(id: string): boolean {
   return true;
 }
 
+/** Undo a delete: the collection returns to where it was, with everything in it. */
+export function restoreCollection(entry: MediaCollection, index: number): boolean {
+  if (collections.some((c) => c.id === entry.id) || collections.length >= MAX_COLLECTIONS) return false;
+  collections = [...collections.slice(0, index), entry, ...collections.slice(index)];
+  save();
+  return true;
+}
+
 export function toggleInCollection(id: string, mediaKey: string): boolean {
   const cleanKey = mediaKey.trim();
   if (!cleanKey) return false;

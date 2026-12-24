@@ -576,8 +576,8 @@
 .sub-overlay.is-preview.sub-size-xl { --sub-fs: 24px; }
 .sub-font-sans { --sub-font: var(--f-ui); }
 .sub-font-serif { --sub-font: Georgia, "Times New Roman", "Noto Serif", serif; }
-.sub-font-mono { --sub-font: var(--f-mono); }
-.sub-font-rounded { --sub-font: "SF Pro Rounded", "Quicksand", "Nunito", "Segoe UI Variable", ui-rounded, var(--f-ui); }
+.sub-font-mono { --sub-font: var(--f-code); }
+.sub-font-rounded { --sub-font: "Nunito Variable", ui-rounded, var(--f-ui); }
 .sub-bg-glass .sub-cue { padding: 0.2em 0.56em; border-radius: 0.25em; background: rgb(8 10 16 / calc(var(--sub-bg-opacity, 0.72) * 1.08)); box-shadow: inset 0 0 0 1px rgb(255 255 255 / calc(var(--sub-bg-opacity, 0.72) * 0.16)); }
 .sub-bg-box .sub-cue { padding: 0.16em 0.5em; border-radius: 0.16em; background: rgb(0 0 0 / var(--sub-bg-opacity, 0.72)); }
 .sub-bg-none .sub-cue { padding: 0.08em 0.24em; background: transparent; }

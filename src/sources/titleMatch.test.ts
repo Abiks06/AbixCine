@@ -30,6 +30,15 @@ const media = (over: Partial<MediaDetail> = {}): MediaDetail => ({
 
 const film2026: PlaybackRequest = { media: media() };
 
+it("doesn't take a series for a film because their TMDB numbers are equal", () => {
+  const film = { titles: ["Mirror"], kind: "movie" as const, year: 1975, tmdbId: 1396 };
+  const show = { titles: ["Breaking Bad"], year: 2008, tmdbId: "1396" };
+  expect(assessTitleMatch(film, { ...show, kind: "tv" })).toMatchObject({ ok: false, reason: "different kind" });
+  expect(assessTitleMatch(film, { titles: ["Zerkalo"], tmdbId: "1396", kind: "movie" })).toMatchObject({ ok: true, byId: true });
+  // A listing that doesn't say which it is still counts by its id.
+  expect(assessTitleMatch(film, { titles: ["Zerkalo"], tmdbId: "1396" })).toMatchObject({ ok: true, byId: true });
+});
+
 /** What a catalog search for "The Odyssey" turns up. */
 const ODYSSEYS = [
   { id: "mini-1997", title: "The Odyssey", year: 1997, kind: "tv" as const },

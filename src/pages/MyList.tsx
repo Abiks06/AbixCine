@@ -5,7 +5,7 @@ import { Icon } from "../components/Icon";
 import { useAuth } from "../lib/account";
 import { computeActivityStats } from "../lib/activityStats";
 import { getTrackingState, useAiringRadar, type TrackingKind } from "../lib/airing";
-import { createCollection, deleteCollection, toggleInCollection, useCollections } from "../lib/collections";
+import { createCollection, deleteCollection, restoreCollection, toggleInCollection, useCollections } from "../lib/collections";
 import { fmtAgo, fmtEpCode, toAiringMs } from "../lib/format";
 import { getDetail } from "../lib/catalog";
 import { useProgressStore, type ProgressEntry } from "../lib/progress";
@@ -307,9 +307,10 @@ export function MyListPanel({ tab: mainTab }: { tab: ListTab }) {
                     aria-label={`Delete collection ${c.name}`}
                     title={`Delete ${c.name}`}
                     onClick={() => {
-                      deleteCollection(c.id);
+                      const index = collections.indexOf(c);
+                      if (!deleteCollection(c.id)) return;
                       if (effectiveCollectionId === c.id) setActiveCollectionId("all");
-                      toast(`Deleted collection “${c.name}”`, { icon: "trash" });
+                      toast(`Deleted collection “${c.name}”`, { icon: "trash", action: { label: "Undo", run: () => void restoreCollection(c, index) } });
                     }}
                   >
                     <Icon name="x" size={11} />

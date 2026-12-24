@@ -336,7 +336,7 @@ describe("input modality (Space after clicking a player button)", () => {
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab" }));
     btn.focus();
     // happy-dom may not implement :focus-visible; what matters is that it isn't vetoed as pointer focus.
-    let fv = false;
+    let fv: boolean;
     try {
       fv = btn.matches(":focus-visible");
     } catch {

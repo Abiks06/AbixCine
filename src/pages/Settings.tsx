@@ -15,8 +15,11 @@ import { scanLibrary } from "../sources/local";
 import { httpFetch } from "../sources/native";
 import {
   installPlugin,
+  requireHttps,
   listPlugins,
+  getPluginErrors,
   removePlugin,
+  subscribePluginErrors,
   togglePlugin,
   validatePluginFetchUrl,
   validatePluginManifest,
@@ -154,6 +157,7 @@ export function Settings() {
   const debridAsked = useRef("");
 
   const [plugins, setPlugins] = useState<ProviderPluginManifest[]>(() => listPlugins());
+  const pluginErrors = useSyncExternalStore(subscribePluginErrors, getPluginErrors);
   const [pluginUrl, setPluginUrl] = useState("");
   const [pluginPaste, setPluginPaste] = useState("");
   const [pluginBusy, setPluginBusy] = useState(false);
@@ -369,7 +373,7 @@ export function Settings() {
     if (!raw || pluginBusy) return;
     let safeUrl: string;
     try {
-      safeUrl = validatePluginFetchUrl(raw);
+      safeUrl = requireHttps(validatePluginFetchUrl(raw));
     } catch (err) {
       setPluginMsg(couldNot("use that address", err));
       return;
@@ -383,6 +387,7 @@ export function Settings() {
       const res = await httpFetch(safeUrl);
       if (!mountedRef.current || ctl.signal.aborted) return;
       if (res.status < 200 || res.status >= 300) throw new Error(`HTTP ${res.status} loading plugin`);
+      if (res.url) requireHttps(validatePluginFetchUrl(res.url));
       const manifest = buildManifestFromInput(res.body, safeUrl);
       const installed = installPlugin(manifest);
       invalidateSessions();
@@ -845,6 +850,12 @@ export function Settings() {
                           </span>
                         )}
                       </span>
+                      {pluginErrors[plugin.id] && (
+                        <span className="addon-health bad">
+                          <i aria-hidden />
+                          Last lookup failed ({pluginErrors[plugin.id]})
+                        </span>
+                      )}
                     </div>
                     <input
                       type="checkbox"

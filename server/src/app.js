@@ -40,6 +40,12 @@ const MAX_SKEW_MS = 5 * 60_000;
 const MAX_MEDIA_BYTES = 8 * 1024;
 const MAX_SUBTITLE_PREF_BYTES = 2048;
 const MAX_WATCHLIST = 2000;
+/**
+ * Every sync sends both lists whole, and one busy account must not make the server build a reply of
+ * hundreds of megabytes. Far above what real lists take: about a kilobyte or two per title.
+ */
+const MAX_SYNC_PROGRESS_BYTES = 8 * 1024 * 1024;
+const MAX_WATCHLIST_BYTES = 4 * 1024 * 1024;
 
 const isPlainObject = (v) =>
   !!v && typeof v === "object" && !Array.isArray(v) && (Object.getPrototypeOf(v) === Object.prototype || Object.getPrototypeOf(v) === null);
@@ -312,7 +318,18 @@ export async function buildApp({ logger = true } = {}) {
   // ---------- sync ----------
   app.get("/sync", { preHandler: requireUser }, async (req) => {
     const [p, w, s, pd, wd] = await Promise.all([
-      q(`SELECT media_key, data, updated_at FROM progress WHERE user_id = $1 AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 500`, [req.userId]),
+      // The newest titles, up to 500 and the size limit. Apps don't send a missing old one back up
+      // (see pushLocalOnly in src/lib/progress.ts).
+      q(
+        `SELECT media_key, data, updated_at FROM (
+           SELECT media_key, data, updated_at,
+                  sum(octet_length(data::text)) OVER (ORDER BY updated_at DESC, media_key) AS bytes
+           FROM (SELECT media_key, data, updated_at FROM progress WHERE user_id = $1 AND deleted_at IS NULL
+                 ORDER BY updated_at DESC, media_key LIMIT 500) newest
+         ) sized
+         WHERE bytes <= $2 ORDER BY updated_at DESC, media_key`,
+        [req.userId, MAX_SYNC_PROGRESS_BYTES],
+      ),
       q(`SELECT media_key, media, added_at FROM watchlist WHERE user_id = $1 AND deleted_at IS NULL ORDER BY added_at DESC LIMIT ${MAX_WATCHLIST}`, [req.userId]),
       q(`SELECT data FROM user_settings WHERE user_id = $1`, [req.userId]),
       q(`SELECT media_key, deleted_at FROM progress WHERE user_id = $1 AND deleted_at IS NOT NULL ORDER BY deleted_at DESC LIMIT 500`, [req.userId]),
@@ -333,7 +350,20 @@ export async function buildApp({ logger = true } = {}) {
   const bad = { status: 400, body: { error: "bad_request" } };
   const ok = { status: 200, body: { ok: true } };
 
-  async function putProgress(userId, key, e = {}) {
+  /**
+   * Two devices can save the same show at the same moment. Each write merges into the row it read, so
+   * it only lands if that row is still the same one; otherwise it starts over from the newer row.
+   */
+  async function putProgress(userId, key, e) {
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const done = await tryPutProgress(userId, key, e);
+      if (done) return done;
+    }
+    throw new Error("progress row kept changing"); // the device keeps the write and sends it again
+  }
+
+  /** Undefined when another write got in between. */
+  async function tryPutProgress(userId, key, e = {}) {
     const num = (v) => typeof v === "number" && Number.isFinite(v) && v >= 0 && v < 1e7;
     if (!KEY_RX.test(key) || !isPlainObject(e) || !num(e.position) || !num(e.duration)) return bad;
     const updatedAt = clientTime(e.updatedAt);
@@ -342,7 +372,7 @@ export async function buildApp({ logger = true } = {}) {
     if (e.audio !== undefined && e.audio !== null && !AUDIO.has(e.audio)) return bad;
 
     // Union-merge per-episode timestamps across devices rather than letting one episode overwrite all prior ones.
-    const existingRes = await q(`SELECT data, updated_at, deleted_at FROM progress WHERE user_id = $1 AND media_key = $2`, [userId, key]);
+    const existingRes = await q(`SELECT data, updated_at, deleted_at, xmin::text AS version FROM progress WHERE user_id = $1 AND media_key = $2`, [userId, key]);
     const existing = existingRes.rows[0];
     const existingDeleted = existing?.deleted_at ? new Date(existing.deleted_at) : null;
     const isRevive = Boolean(existingDeleted && existingDeleted < updatedAt);
@@ -392,15 +422,18 @@ export async function buildApp({ logger = true } = {}) {
     const finalUpdatedAt = isCursorNewer ? updatedAt : existingUpdatedAt;
 
     if (!existing) {
-      await q(
-        `INSERT INTO progress (user_id, media_key, data, updated_at, deleted_at) VALUES ($1, $2, $3, $4, NULL)`,
+      const { rowCount } = await q(
+        `INSERT INTO progress (user_id, media_key, data, updated_at, deleted_at) VALUES ($1, $2, $3, $4, NULL)
+         ON CONFLICT (user_id, media_key) DO NOTHING`,
         [userId, key, JSON.stringify(nextPayload), finalUpdatedAt],
       );
+      if (!rowCount) return undefined;
     } else if (!existingDeleted || isRevive) {
-      await q(
-        `UPDATE progress SET data = $3, updated_at = $4, deleted_at = NULL WHERE user_id = $1 AND media_key = $2`,
-        [userId, key, JSON.stringify(nextPayload), finalUpdatedAt],
+      const { rowCount } = await q(
+        `UPDATE progress SET data = $3, updated_at = $4, deleted_at = NULL WHERE user_id = $1 AND media_key = $2 AND xmin::text = $5`,
+        [userId, key, JSON.stringify(nextPayload), finalUpdatedAt, existing.version],
       );
+      if (!rowCount) return undefined;
     }
     return ok;
   }
@@ -428,18 +461,19 @@ export async function buildApp({ logger = true } = {}) {
 
   async function putWatchlist(userId, key, body) {
     if (!KEY_RX.test(key) || !mediaOk(body?.media)) return bad;
-    // One statement: the cap is checked and the row written together, so two devices adding at
+    // One statement: the caps are checked and the row written together, so two devices adding at
     // once can't both slip past it; an existing row refreshes its artwork instead of going stale.
     const { rowCount } = await q(
       `INSERT INTO watchlist (user_id, media_key, media)
        SELECT $1, $2, $3::jsonb
-       WHERE (SELECT count(*) FROM watchlist WHERE user_id = $1 AND deleted_at IS NULL) < $4
-          OR EXISTS (SELECT 1 FROM watchlist WHERE user_id = $1 AND media_key = $2 AND deleted_at IS NULL)
+       FROM (SELECT count(*) AS titles, coalesce(sum(octet_length(media::text)), 0) AS bytes
+             FROM watchlist WHERE user_id = $1 AND media_key <> $2 AND deleted_at IS NULL) others
+       WHERE others.titles < $4 AND others.bytes + octet_length($3::jsonb::text) <= $5
        ON CONFLICT (user_id, media_key) DO UPDATE SET
          media = EXCLUDED.media,
          added_at = CASE WHEN watchlist.deleted_at IS NULL THEN watchlist.added_at ELSE now() END,
          deleted_at = NULL`,
-      [userId, key, JSON.stringify(body.media), MAX_WATCHLIST],
+      [userId, key, JSON.stringify(body.media), MAX_WATCHLIST, MAX_WATCHLIST_BYTES],
     );
     if (!rowCount) return { status: 413, body: { error: "watchlist_full" } };
     return ok;

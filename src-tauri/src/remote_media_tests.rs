@@ -175,6 +175,8 @@ fn real_online_file_plays_from_the_middle_within_the_window() {
 #[cfg(windows)]
 #[test]
 #[ignore = "helper: started by a_conversion_ends_when_the_app_is_killed"]
+// Never waited for: this process is killed with the child still running.
+#[allow(clippy::zombie_processes)]
 fn helper_starts_a_child_and_waits() {
     let Ok(out) = std::env::var("ABX_CHILD_PID_FILE") else { return };
     let child = std::process::Command::new("ping").args(["-n", "60", "127.0.0.1"]).stdout(Stdio::null()).spawn().unwrap();
@@ -208,4 +210,21 @@ fn a_conversion_ends_when_the_app_is_killed() {
     let _ = std::fs::remove_file(&file);
     assert!(ran, "the child never started");
     assert!(wait(&|| !running()), "the child outlived the app");
+}
+
+/// FFmpeg names the address it couldn't open, and that one holds the gateway's token.
+/// Needs the bundled tools: `ABX_FFMPEG=<ffmpeg.exe> cargo test -- --ignored`.
+#[test]
+#[ignore]
+fn a_failed_look_inside_keeps_the_gateway_address_to_itself() {
+    use base64::Engine as _;
+    let ffmpeg = PathBuf::from(std::env::var_os("ABX_FFMPEG").expect("ABX_FFMPEG"));
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::gateway::start();
+    // The gateway refuses this PC as a target.
+    let query = format!("u={}&h=e30", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode("http://127.0.0.1:1/film.mkv?key=abc"));
+    let input = crate::gateway::remote_input_url(&query, 1).unwrap();
+    let why = ffprobe_json(&ffmpeg.with_file_name("ffprobe.exe"), Path::new(&input), true, &["-show_format"]).unwrap_err();
+    assert!(why.contains("403") && why.contains("the stream"), "{why}");
+    assert!(!why.contains("127.0.0.1") && !why.contains("u="), "{why}");
 }

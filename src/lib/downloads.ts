@@ -1088,7 +1088,7 @@ async function enrichDownloadSubtitles(
   ];
 
   const needOnline = missingLangs.length > 0 && (typeof navigator === "undefined" || navigator.onLine !== false);
-  let hasEncrypted = false;
+  let hasEncrypted: boolean;
   try {
     const { isEncryptedSubCandidateUrl } = await import("./kisskhSubs");
     hasEncrypted = primary.subtitles.some((s) => !s.content && isEncryptedSubCandidateUrl(s.url));
@@ -1246,7 +1246,8 @@ export async function fetchMissingDownloadSubtitles(entry: DownloadedEntry): Pro
     const stem =
       baseName
         .replace(/\.[^.]+$/, "")
-        .replace(/[\/\\:*?"<>|\x00]/g, "_")
+        // eslint-disable-next-line no-control-regex
+        .replace(/[/\\:*?"<>|\x00]/g, "_")
         .replace(/\.{2,}/g, ".") || "subtitle";
 
     let saved = 0;

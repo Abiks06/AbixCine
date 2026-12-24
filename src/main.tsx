@@ -1,6 +1,7 @@
 import "@fontsource-variable/geist";
 import "@fontsource/instrument-serif/400-italic.css";
 import "@fontsource-variable/jetbrains-mono";
+import "@fontsource-variable/nunito"; // the "Rounded" subtitle font: Windows has none of its own
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";

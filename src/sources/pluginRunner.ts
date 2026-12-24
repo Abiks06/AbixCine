@@ -1,3 +1,4 @@
+import { plainReason } from "../lib/errorText";
 import type { Settings } from "../lib/settings";
 import type { MediaDetail, MediaKind, PlaybackRequest } from "../lib/types";
 import { buildSubtitleTracks, fetchWithAbort, inferStreamKind, isAbortError, normalizeQuality, type RawSubtitleInput } from "./extractors/common";
@@ -466,11 +467,31 @@ export function getPlugin(id: string): ProviderPluginManifest | undefined {
   return readPluginsRaw().find((p) => p.id === id);
 }
 
+/** Why each plugin's last lookup failed, by id. For this session only: the next lookup says it again. */
+let pluginErrors: Record<string, string> = {};
+const errorListeners = new Set<() => void>();
+
+export const getPluginErrors = (): Record<string, string> => pluginErrors;
+
+export function subscribePluginErrors(cb: () => void): () => void {
+  errorListeners.add(cb);
+  return () => errorListeners.delete(cb);
+}
+
+function setPluginError(id: string, why: string | null): void {
+  if ((pluginErrors[id] ?? null) === why) return;
+  const { [id]: _old, ...rest } = pluginErrors;
+  pluginErrors = why == null ? rest : { ...rest, [id]: why };
+  errorListeners.forEach((f) => f());
+}
+
 export function installPlugin(manifest: ProviderPluginManifest): ProviderPluginManifest {
   const valid = validatePluginManifest(manifest);
+  if (!valid.script && valid.scriptUrl) requireHttps(valid.scriptUrl);
   const existing = readPluginsRaw().filter((p) => p.id !== valid.id);
   existing.push(valid);
   writePluginsRaw(existing);
+  setPluginError(valid.id, null);
   for (const key of scriptCache.keys()) {
     if (key.startsWith(`${valid.id}:`)) scriptCache.delete(key);
   }
@@ -482,6 +503,7 @@ export function removePlugin(id: string): boolean {
   const next = existing.filter((p) => p.id !== id);
   if (next.length === existing.length) return false;
   writePluginsRaw(next);
+  setPluginError(id, null);
   for (const key of scriptCache.keys()) {
     if (key.startsWith(`${id}:`)) scriptCache.delete(key);
   }
@@ -504,6 +526,7 @@ export function togglePlugin(id: string, enabled?: boolean): ProviderPluginManif
 
 export function clearPlugins(): void {
   scriptCache.clear();
+  pluginErrors = {};
   if (typeof localStorage === "undefined") return;
   try {
     localStorage.removeItem(PLUGINS_STORAGE_KEY);
@@ -884,11 +907,21 @@ export function normalizePluginCandidates(manifest: ProviderPluginManifest, rawS
   return out;
 }
 
+/**
+ * A plugin's code must come over https: over plain http, anyone on the network could swap it. Checked
+ * on install and on every load; a plugin added before this rule stays listed, and Settings says why it
+ * stopped.
+ */
+export function requireHttps(url: string): string {
+  if (new URL(url).protocol !== "https:") throw new Error("Plugin code must come from an https address");
+  return url;
+}
+
 async function resolvePluginScript(manifest: ProviderPluginManifest, signal?: AbortSignal): Promise<string> {
   if (manifest.script && manifest.script.trim()) return manifest.script;
   if (!manifest.scriptUrl) throw new Error(`Plugin "${manifest.id}" has no script or scriptUrl`);
 
-  const safeUrl = validatePluginFetchUrl(manifest.scriptUrl);
+  const safeUrl = requireHttps(validatePluginFetchUrl(manifest.scriptUrl));
   const cacheKey = `${manifest.id}:${manifest.version}:${safeUrl}`;
   const cached = scriptCache.get(cacheKey);
   if (cached !== undefined) return cached;
@@ -898,7 +931,7 @@ async function resolvePluginScript(manifest: ProviderPluginManifest, signal?: Ab
   if (res.status < 200 || res.status >= 300) {
     throw new Error(`Failed to fetch plugin script (${res.status})`);
   }
-  if (res.url) validatePluginFetchUrl(res.url);
+  if (res.url) requireHttps(validatePluginFetchUrl(res.url));
 
   if (!res.body.trim()) throw new Error(`Plugin "${manifest.id}" scriptUrl returned empty body`);
   if (new TextEncoder().encode(res.body).byteLength > MAX_PLUGIN_SCRIPT_BYTES) {
@@ -1158,6 +1191,18 @@ export function createPluginProviders(): SourceProvider[] {
   }));
 }
 
+/** One plugin's streams, with a failure noted for Settings: here it only costs that plugin its streams. */
+async function askPlugin(p: ProviderPluginManifest, req: PlaybackRequest, signal: AbortSignal): Promise<StreamCandidate[]> {
+  try {
+    const found = await runPlugin(p, req, signal);
+    setPluginError(p.id, null);
+    return found;
+  } catch (err) {
+    if (!signal.aborted && !isAbortError(err)) setPluginError(p.id, plainReason(err) || "its code failed");
+    return [];
+  }
+}
+
 /** How long the plugins get when they are asked as one server. */
 const TOGETHER_MS = 14_000;
 
@@ -1186,15 +1231,14 @@ export const pluginProvidersSource: SourceProvider = {
     const late = new Promise<StreamCandidate[]>((resolve) => {
       timer = setTimeout(() => resolve([]), TOGETHER_MS);
     });
-    const settled = await Promise.allSettled(active.map((p) => Promise.race([runPlugin(p, req, signal), late])));
+    const found = await Promise.all(active.map((p) => Promise.race([askPlugin(p, req, signal), late])));
     clearTimeout(timer);
     if (signal.aborted) return [];
 
     const seen = new Set<string>();
     const out: StreamCandidate[] = [];
-    for (const res of settled) {
-      if (res.status !== "fulfilled") continue;
-      for (const c of res.value) {
+    for (const streams of found) {
+      for (const c of streams) {
         const key = c.kind === "embed" ? (c.pageUrl ?? c.url) : c.url;
         if (seen.has(key)) continue;
         seen.add(key);

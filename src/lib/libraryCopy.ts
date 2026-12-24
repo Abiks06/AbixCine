@@ -34,7 +34,8 @@ function sync() {
   const owner = getAuth().owner ?? "";
   for (const store of [...ACCOUNT, ...DEVICE]) {
     const json = localStorage.getItem(store);
-    if (json == null) continue;
+    // A damaged value must not replace the good copy.
+    if (json == null || (sent.get(store) !== `${owner}\n${json}` && !isValidJson(json))) continue;
     const version = `${owner}\n${json}`;
     if (sent.get(store) === version) continue;
     sent.set(store, version);

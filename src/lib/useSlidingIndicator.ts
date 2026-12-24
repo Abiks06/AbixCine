@@ -38,7 +38,11 @@ export function useSlidingIndicators<T extends HTMLElement = HTMLDivElement>(gro
       let frame = 0;
       const scan = () => {
         frame = 0;
-        for (const [el, off] of live) if (!el.isConnected || !root.contains(el)) (off(), live.delete(el));
+        for (const [el, off] of live) {
+          if (el.isConnected && root.contains(el)) continue;
+          off();
+          live.delete(el);
+        }
         root.querySelectorAll<HTMLElement>(groups).forEach((el) => {
           if (!live.has(el)) live.set(el, attachIndicator(el, selector));
         });

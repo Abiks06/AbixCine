@@ -198,7 +198,7 @@ pub async fn trickplay_start(app: tauri::AppHandle, path: String) -> Result<Shee
         let mut child = sheet_command(&ffmpeg, &work, &canonical).spawn().map_err(|e| e.to_string())?;
         let pid = child.id();
         // Registered so closing the app stops it too.
-        let guard = crate::ActivePidGuard::new(pid);
+        let guard = crate::ActivePidGuard::new(&child);
         *slot = Some(Job { id, key, work: work.clone(), pid });
         drop(slot);
         let root_bg = root.clone();

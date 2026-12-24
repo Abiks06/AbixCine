@@ -31,6 +31,8 @@ interface IndexCacheEntry {
   errors: ScanError[];
 }
 
+/** Files added to a library folder outside the app show up after this long, without a Rescan. */
+const SCAN_FRESH_MS = 5 * 60_000;
 const indexCache = new Map<string, IndexCacheEntry>();
 const scanningCache = new Map<string, Promise<LibFile[]>>();
 /** In-flight scans that were forced (a Rescan): another forced ask joins rather than re-walking. */
@@ -66,7 +68,7 @@ export async function scanLibrary(
   // already under way is fresher than the cache (a Rescan elsewhere on the screen started it).
   if (inflight && (!force || forcedScans.has(inflight))) return inflight;
   const cached = indexCache.get(key);
-  if (!force && cached && cached.at > 0) {
+  if (!force && cached && Date.now() - cached.at < SCAN_FRESH_MS) {
     lastScanErrors = cached.errors;
     return cached.files;
   }
@@ -154,7 +156,7 @@ export function parseName(file: string) {
   let base = stripExt(file).replace(/\[[^\]]*\]/g, " ").replace(/_/g, " ");
   let year: number | undefined;
   // The release year is the LAST plausible year: "Blade Runner 2049 (2017)" is from 2017.
-  const ys = [...base.matchAll(/[ ._(\[-]((?:19|20)\d{2})(?=[ ._)\]-]|$)/g)].filter((m) => Number(m[1]) <= new Date().getFullYear() + 1);
+  const ys = [...base.matchAll(/[ ._([-]((?:19|20)\d{2})(?=[ ._)\]-]|$)/g)].filter((m) => Number(m[1]) <= new Date().getFullYear() + 1);
   const y = ys.at(-1);
   if (y && y.index != null && y.index > 0) {
     year = Number(y[1]);
@@ -260,7 +262,7 @@ export function episodeMatches(ep: EpisodeInfo, req: Pick<PlaybackRequest, "seas
   return inFile(req.episode) || (req.absolute != null && inFile(req.absolute));
 }
 
-const YEAR_RX = /[ ._(\[-]((?:19|20)\d{2})(?=[ ._)\]-]|$)/g;
+const YEAR_RX = /[ ._([-]((?:19|20)\d{2})(?=[ ._)\]-]|$)/g;
 const fileYear = (name: string) => {
   const ys = [...name.matchAll(YEAR_RX)].map((m) => Number(m[1])).filter((y) => y <= new Date().getFullYear() + 1);
   return ys.at(-1);

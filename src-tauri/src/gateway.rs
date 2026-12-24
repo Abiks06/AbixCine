@@ -281,6 +281,35 @@ pub(crate) fn remote_input_url(query: &str, token: u64) -> Option<String> {
     GATEWAY.get().map(|g| format!("{}/p?{query}&s={token}", g.base))
 }
 
+/// The address FFmpeg reads an online stream from when it downloads it: the proxy sends the headers
+/// and checks every address, also the ones a manifest names, and FFmpeg itself goes nowhere else.
+pub(crate) fn proxied_input_url(url: &str, headers: &stream::Hdrs) -> Option<String> {
+    GATEWAY.get().map(|g| format!("{}{}", g.base, stream::proxy_path(url, headers)))
+}
+
+/// FFmpeg's messages quote the address they are about: unreadable here, and it holds this launch's token.
+pub(crate) fn without_proxy_urls(text: &str) -> String {
+    match GATEWAY.get() {
+        Some(g) => replace_urls(text, &g.base),
+        None => text.to_string(),
+    }
+}
+
+fn replace_urls(text: &str, base: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(base) {
+        out.push_str(&rest[..at]);
+        out.push_str("the stream");
+        let tail = &rest[at + base.len()..];
+        // The query is base64 and our own escapes, so the address ends at the first of these.
+        let end = tail.find(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | ':')).unwrap_or(tail.len());
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 fn parse_local_hls_parts(rest: &str) -> Option<(&str, &str)> {
     let path_only = rest.split('?').next().unwrap_or(rest);
     let tail = path_only.strip_prefix("/local-hls/")?;

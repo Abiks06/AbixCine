@@ -6,7 +6,7 @@ export async function fetchTimed(url: string | URL, init: RequestInit, who: stri
   try {
     return await fetch(url, { ...init, signal: AbortSignal.timeout(ms) });
   } catch (e) {
-    if ((e as { name?: string } | null)?.name === "TimeoutError") throw new Error(`${who} didn't answer in time.`);
+    if ((e as { name?: string } | null)?.name === "TimeoutError") throw new Error(`${who} didn't answer in time.`, { cause: e });
     throw e;
   }
 }

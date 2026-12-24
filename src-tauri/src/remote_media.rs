@@ -176,7 +176,7 @@ fn tidy(s: &Session, fmp4: bool) {
 
 /// Containers read from the network. No playlists: one could point FFmpeg at other addresses.
 const FORMATS: &str = "matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,mpegts,mpeg,avi,flv,asf,ogg";
-const INPUT_ARGS: [&str; 12] = [
+pub(crate) const INPUT_ARGS: [&str; 12] = [
     "-protocol_whitelist",
     "http,tcp",
     "-format_whitelist",
@@ -202,7 +202,8 @@ fn ffprobe_json(ffprobe: &Path, input: &Path, online: bool, extra: &[&str]) -> R
     cmd.args(extra).args(["-of", "json"]).arg(input);
     let out = crate::run_background_output(&mut cmd).map_err(|e| format!("Could not inspect the stream: {e}"))?;
     if !out.status.success() {
-        return Err(format!("Could not inspect the stream: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        let why = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("Could not inspect the stream: {}", crate::gateway::without_proxy_urls(why.trim())));
     }
     serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())
 }
@@ -380,7 +381,7 @@ fn start(job: Job) -> Result<(String, f64), String> {
         }
     }
 
-    let guard = crate::ActivePidGuard::new(child.id());
+    let guard = crate::ActivePidGuard::new(&child);
     let bg = Arc::clone(&s);
     std::thread::spawn(move || {
         let _guard = guard;
@@ -417,7 +418,8 @@ fn start(job: Job) -> Result<(String, f64), String> {
         let _ = child.wait();
         let detail = stderr.and_then(|h| h.join().ok()).unwrap_or_default();
         if !detail.trim().is_empty() {
-            crate::diagnostics::log(format!("stream conversion: {}", detail.lines().last().unwrap_or("").trim()));
+            let last = detail.lines().last().unwrap_or("").trim();
+            crate::diagnostics::log(format!("stream conversion: {}", crate::gateway::without_proxy_urls(last)));
         }
         bg.done.store(true, Ordering::Release);
         // The gateway may still be sending a segment.

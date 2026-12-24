@@ -126,6 +126,8 @@ export function assessTitleMatch(target: MatchTarget, cand: MatchCandidate): Ass
   ] as const) {
     if (a == null || b == null || String(a).trim() === "" || String(b).trim() === "") continue;
     if (!sameId(a, b)) return { ok: false, reason: "different id" };
+    // TMDB numbers films and series separately, so film 1396 and series 1396 are different titles.
+    if (a === target.tmdbId && target.kind && cand.kind && target.kind !== cand.kind) return { ok: false, reason: "different kind" };
     return { ok: true, score: 1000, title: firstTitle, year: candYear, byId: true, verified: true, norm: normalizeMatchTitle(firstTitle) };
   }
 

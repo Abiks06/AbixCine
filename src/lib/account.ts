@@ -659,6 +659,9 @@ async function resync() {
 }
 
 export async function bootAccount() {
+  // Counted from the attempt: started with the server out of reach, the app asks again when it is
+  // next looked at, rather than never.
+  lastResync = Date.now();
   if (await checkServer()) return resync();
   // A sleeping free-tier server takes up to a minute to boot: keep knocking in the background and
   // sync once it answers, instead of skipping this session's sync after one 10 s timeout.

@@ -222,8 +222,8 @@ export function resolveTmdbId(req: PlaybackRequest, signal?: AbortSignal): Promi
       // If still not matched, strip secondary titles/brackets. Only anime entries ("Frieren: Beyond
       // Journey's End") may then match on the shortened name; for anything else the shorter search
       // just widens the net and the full title must still match exactly.
-      if (!match && /[:\-(\[]/.test(q)) {
-        const cleaned = q.split(/[:\-(\[]/)[0].trim();
+      if (!match && /[:\-([]/.test(q)) {
+        const cleaned = q.split(/[:\-([]/)[0].trim();
         if (cleaned.length > 2) {
           results = await searchTmdb(cleaned);
           match = pickBestTmdbMatch(results, req, isMovie, isAnimeReq(req) ? [cleaned] : []);

@@ -5,6 +5,7 @@ import {
   fetchAndParseSubtitle,
   normalizeLangCode,
   searchOnlineSubtitles,
+  MAX_UNPACKED_SUBTITLE_BYTES,
   zipEntryEpisodeScore,
 } from "./subtitleProviders";
 
@@ -589,6 +590,18 @@ describe("fetchAndParseSubtitle", () => {
     const parsedDeflate = await fetchAndParseSubtitle("https://dl.subdl.com/subtitle/456.zip");
     expect(parsedDeflate.format).toBe("ass");
     expect(parsedDeflate.cues[0].text).toBe("Zip Deflate ASS");
+  });
+
+  it("stops unpacking an archive that grows too large", async () => {
+    const huge = new Uint8Array(MAX_UNPACKED_SUBTITLE_BYTES + 1).fill(32);
+    const packed = new Uint8Array(
+      await new Response(new Blob([huge]).stream().pipeThrough(new CompressionStream("deflate-raw"))).arrayBuffer(),
+    );
+    expect(packed.length).toBeLessThan(100_000);
+    // The size the archive states for itself is not to be believed either.
+    const zip = makeZipBuffer([{ name: "movie.srt", content: new Uint8Array(10), deflate: true }], [packed]);
+    mockHttpFetchBytes.mockResolvedValueOnce({ status: 200, url: "https://dl.subdl.com/subtitle/9.zip", bytes: zip });
+    await expect(fetchAndParseSubtitle("https://dl.subdl.com/subtitle/9.zip")).rejects.toThrow(/too large/);
   });
 
   it("preserves raw Windows-1252 and UTF-16LE bytes through httpFetchBytes", async () => {

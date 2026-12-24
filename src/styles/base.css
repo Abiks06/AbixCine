@@ -762,7 +762,8 @@ button.chip:active:not(:disabled) { transform: scale(0.97); }
 .empty-acts { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
 
 /* ---------- toasts ---------- */
-.toasts { position: fixed; left: calc(50% + var(--rail-w) / 2); transform: translateX(-50%); bottom: 24px; z-index: 450; display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
+/* Above every dialog (the highest is the search palette, 640): they confirm what was done in one, and hold its Undo. */
+.toasts { position: fixed; left: calc(50% + var(--rail-w) / 2); transform: translateX(-50%); bottom: 24px; z-index: 700; display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
 .is-watching .toasts { left: 50%; }
 .toast { pointer-events: auto; display: flex; align-items: center; gap: 10px; max-width: min(520px, calc(100vw - 32px)); padding: 9px 12px 9px 16px; border-radius: 999px; font-size: 13px; color: var(--fg);
   background-color: var(--glass-bg-strong); background-image: var(--glass-sheen);

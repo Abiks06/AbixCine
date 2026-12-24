@@ -147,7 +147,7 @@ function cleanSubtitleRecord(raw: unknown): SyncedSubtitlePref | undefined {
 function mirrorSubtitlePref(incoming: unknown, preferExisting = false): SyncedSubtitlePref | undefined {
   const clean = cleanSubtitleRecord(incoming);
   if (!clean) return undefined;
-  let existingRaw: string | null = null;
+  let existingRaw: string | null;
   let existing: Record<string, unknown> = {};
   try {
     existingRaw = localStorage.getItem(SUBS_KEY);

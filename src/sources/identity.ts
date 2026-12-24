@@ -68,7 +68,7 @@ export async function expectedRuntime(req: PlaybackRequest): Promise<RuntimeExpe
 
 /** Sum of an HLS media playlist's segments, seconds. Null for a live or unfinished playlist. */
 export function hlsPlaylistDuration(text: string): number | null {
-  if (!text.replace(/^﻿/, "").trimStart().startsWith("#EXTM3U")) return null;
+  if (!text.replace(/^\uFEFF/, "").trimStart().startsWith("#EXTM3U")) return null;
   if (!/#EXT-X-ENDLIST\b/.test(text) && !/#EXT-X-PLAYLIST-TYPE:\s*VOD\b/i.test(text)) return null;
   let total = 0;
   let n = 0;

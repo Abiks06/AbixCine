@@ -163,7 +163,7 @@ export async function fetchBytesWithAbort(
     return { status: res.status, url: res.url, bytes: new Uint8Array(res.bytes) };
   } catch (err) {
     if (signal.aborted) throw abortError(signal);
-    if (timedOut) throw new Error(`Request timed out after ${timeoutMs}ms: ${url}`);
+    if (timedOut) throw new Error(`Request timed out after ${timeoutMs}ms: ${url}`, { cause: err });
     throw err;
   } finally {
     clearTimeout(timer);
@@ -194,7 +194,7 @@ export function isMovieRequest(req: PlaybackRequest): boolean {
  */
 export async function resolveMediaIds(req: PlaybackRequest, signal?: AbortSignal): Promise<ResolvedMediaIds> {
   const detail = req.media as MediaDetail;
-  let tmdbId = await resolveTmdbId(req, signal);
+  const tmdbId = await resolveTmdbId(req, signal);
   let imdbId = detail.imdbId?.trim() || null;
   let title = detail.title || detail.originalTitle || "";
   let originalTitle = detail.originalTitle;

@@ -74,7 +74,6 @@ export const Row = memo(function Row({
     const ro = new ResizeObserver(() => measure());
     ro.observe(el);
     return () => ro.disconnect();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items, loading]);
 
   const page = (dir: 1 | -1) => {

@@ -588,7 +588,7 @@ async function startWebGL2Enhancer(
   const uSharpness = gl.getUniformLocation(prog, "uSharpness");
   const maxDim = (gl.getParameter(gl.MAX_TEXTURE_SIZE) as number) || 4096;
 
-  let mode = startMode;
+  const mode = startMode;
   let w = 0;
   let h = 0;
   let running = true;
@@ -643,6 +643,7 @@ async function startWebGL2Enhancer(
       isSecurityOrCorsError(err)
         ? "Cross-origin stream doesn't allow GPU frame access (CORS)"
         : "This stream doesn't allow picture processing",
+      { cause: err },
     );
   }
 
@@ -967,6 +968,7 @@ export async function startEnhancer(
       isSecurityOrCorsError(err)
         ? "Cross-origin stream doesn't allow GPU frame access (CORS)"
         : "This stream doesn't allow picture processing",
+      { cause: err },
     );
   }
 
@@ -976,8 +978,7 @@ export async function startEnhancer(
    *  waiting for each to be confirmed before starting the next wastes a whole IPC round trip. */
   const MAX_INFLIGHT = 2;
   let skipped = 0;
-  let processed = 0;
-  /** Skips/processed over the current governor window. */
+  /** Frames skipped and processed over the current governor window. */
   let winSkips = 0;
   let winFrames = 0;
   let gpuEma = 0;
@@ -1052,7 +1053,6 @@ export async function startEnhancer(
       const t0 = performance.now();
       if (stamp) reading = true;
       inflight++;
-      processed++;
       device.queue.submit([enc.finish()]);
       device.queue
         .onSubmittedWorkDone()
@@ -1155,7 +1155,10 @@ export async function startEnhancer(
     // saturated GPU also slows the video's own frame delivery.
     const span = mt - winStartMedia;
     if (span < 3 || span > 30) {
-      if (span > 30 || span < 0) (winStartMedia = mt), (winFrames = winSkips = 0);
+      if (span > 30 || span < 0) {
+        winStartMedia = mt;
+        winFrames = winSkips = 0;
+      }
       return;
     }
     // `span` is media time, so it must be divided by the media frame interval. Dividing by the

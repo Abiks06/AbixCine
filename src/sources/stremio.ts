@@ -883,11 +883,10 @@ export async function resolveStremioStreams(
   const debrid = options?.debrid !== undefined ? options.debrid : cfg.debrid;
   const torrentMode = options?.torrentMode !== undefined ? options.torrentMode : Boolean(cfg.torrentMode);
 
-  let imdbId: string | null = null;
+  let imdbId: string | null;
   try {
     imdbId = await resolveImdbIdForRequest(req, signal);
-  } catch (err) {
-    if (signal?.aborted || isAbortErr(err)) return [];
+  } catch {
     return [];
   }
   if (!imdbId || signal?.aborted) return [];

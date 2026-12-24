@@ -995,8 +995,6 @@ function decodeHtmlEntities(s: string): string {
 function parseVttInlineText(rawText: string): { spans: CueSpan[]; alignOverride?: CueAlign; posOverride?: { xPct: number; yPct: number } } {
   // Handle optional ASS-style overrides sometimes embedded inside SRT cues (e.g. {\an8}, {\b1}).
   let cleaned = rawText;
-  let alignOverride: CueAlign | undefined;
-  let posOverride: { xPct: number; yPct: number } | undefined;
   const assMeta = { drawing: false } as { align?: CueAlign; pos?: { xPct: number; yPct: number }; drawing: boolean };
   const dummyState: InlineStyleState = { bold: false, italic: false, underline: false, strike: false };
   const dummyStyles = new Map<string, AssStyle>();
@@ -1024,8 +1022,8 @@ function parseVttInlineText(rawText: string): { spans: CueSpan[]; alignOverride?
     }
     return out;
   });
-  alignOverride = assMeta.align;
-  posOverride = assMeta.pos;
+  const alignOverride = assMeta.align;
+  const posOverride = assMeta.pos;
 
   // Strip dangerous script/style elements outright and normalize <br>.
   cleaned = cleaned

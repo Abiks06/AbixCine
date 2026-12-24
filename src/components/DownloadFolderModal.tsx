@@ -8,7 +8,7 @@ import { Icon } from "./Icon";
  * Lets the user pick or create their own folder first while offering a ready default path.
  */
 export function DownloadFolderModal() {
-  const { open, defaultDir, busy, chooseFolder, useDefault, cancel } = useDownloadSetupPrompt();
+  const { open, defaultDir, busy, chooseFolder, useDefault: acceptDefault, cancel } = useDownloadSetupPrompt();
   const modalRef = useRef<HTMLDivElement>(null);
   useModalFocusTrap(open, modalRef);
 
@@ -90,7 +90,7 @@ export function DownloadFolderModal() {
             type="button"
             className="btn play sm"
             disabled={busy || !defaultDir}
-            onClick={() => void useDefault()}
+            onClick={() => void acceptDefault()}
           >
             <Icon name="download" size={15} /> {busy ? "Setting up…" : "Use default folder"}
           </button>

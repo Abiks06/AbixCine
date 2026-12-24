@@ -6,6 +6,7 @@ import {
   getCollections,
   renameCollection,
   resetCollectionsForTest,
+  restoreCollection,
   toggleInCollection,
 } from "./collections";
 
@@ -41,6 +42,18 @@ describe("collections store", () => {
     expect(deleteCollection(first!.id)).toBe(true);
     expect(deleteCollection(first!.id)).toBe(false);
     expect(getCollections().some((c) => c.id === first!.id)).toBe(false);
+  });
+
+  it("puts a deleted collection back where it was", () => {
+    const [a, b, c] = ["A", "B", "C"].map((n) => createCollection(n)!);
+    toggleInCollection(b.id, "tmdb:tv:95396");
+    const before = getCollections();
+    const index = before.findIndex((x) => x.id === b.id);
+    deleteCollection(b.id);
+    expect(getCollections().map((x) => x.id)).toEqual([c.id, a.id]);
+    expect(restoreCollection(before[index], index)).toBe(true);
+    expect(getCollections()).toEqual(before);
+    expect(restoreCollection(before[index], index)).toBe(false);
   });
 
   it("toggles media keys cleanly and reports membership", () => {

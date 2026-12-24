@@ -74,6 +74,22 @@ describe("sync outbox", () => {
     expect(outbox()).toEqual({});
   });
 
+  it("catches up later when the server was out of reach at the start", async () => {
+    let up = false;
+    answer = (c) => (up ? json(c.url.endsWith("/sync") ? { progress: [], watchlist: [], settings: {} } : { ok: true }) : json({}, 503));
+    const a = await loadSignedIn();
+    const pull = vi.fn();
+    a.registerSync({ pull });
+    void a.bootAccount();
+    await tick();
+    expect(pull).not.toHaveBeenCalled();
+    up = true;
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 3600_000);
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.waitFor(() => expect(pull).toHaveBeenCalled());
+    now.mockRestore();
+  });
+
   it("catches up with other devices when the window is looked at again after a while", async () => {
     answer = (c) => json(c.url.endsWith("/sync") ? { progress: [], watchlist: [], settings: {} } : { ok: true });
     const a = await loadSignedIn();

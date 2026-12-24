@@ -11,7 +11,9 @@ import { ENHANCE_MODES } from "../lib/enhance";
 import { useEnhance } from "./player/useEnhance";
 import { usePlayerShortcuts } from "./player/shortcuts";
 import { useMediaSession } from "./player/useMediaSession";
-import { useTrickplay } from "./player/useTrickplay";
+import { CompareDivider, LoadingCard } from "./player/overlays";
+import { ScrubBar } from "./player/ScrubBar";
+import { useScrub } from "./player/useScrub";
 import { useSubtitles } from "./player/useSubtitles";
 import { useStreamEngine } from "./player/useStreamEngine";
 import { useFullscreen, useIdleChrome, usePip } from "./player/useChrome";
@@ -21,7 +23,7 @@ import { TranscriptSheet } from "./TranscriptSheet";
 import { WindowButtons } from "./TitleBar";
 import { keepSleepTimer, keptSleepTimer } from "../lib/sleepTimer";
 import { hasAudioFx, loadAudioFx, releaseAudioFx, resumeAudioFx, saveAudioFx, setAudioFx, type AudioFx } from "../lib/audioFx";
-import { createHoverStore, createPlayhead, Scrubber, TimeReadout, usePlayhead } from "./Playhead";
+import { createHoverStore, createPlayhead, TimeReadout, usePlayhead } from "./Playhead";
 import {
   UP_NEXT_AT,
   inUpNextWindow,
@@ -30,7 +32,6 @@ import {
   nextSpeed,
   pickNextServer,
   saveSessionMute,
-  scrubPoint,
   showsSpinner,
   upNextVisible,
   wheelVolumeSteps,
@@ -367,7 +368,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     setWaiting(true);
     setRetrySeq((n) => n + 1);
     flash(`Back online · resuming${resumeAt.current > 5 ? ` at ${fmtTime(resumeAt.current)}` : ""}`);
-  }, [clearStall]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [clearStall]);
 
   /**
    * Wait for the connection without touching the server list, then pick up at the same spot.
@@ -517,7 +518,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
     const starved = !!v && started.current && !v.paused && v.readyState < 3;
     if (starved) failover("connection lost", activeSessionRef.current);
     else if (started.current) flash("You're offline · playing what's already buffered");
-  }, [online, failover]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [online, failover]);
 
   // First frame from a source is the proof it plays: the session marks it ready and learns from it.
   const onPlaying = useCallback(() => {
@@ -605,8 +606,6 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   } = useSubtitles({ media, flash, cur, mountedRef, isEmbed, title, originalLanguage, video, hlsRef, curRef, playing, episodes, dashSubIdRef, audio, shakaRef, season, initPtsRef, episode, dashCollectorRef, activeKey, mediaOffsetRef, videoGen });
 
   useDownloadPace({ video, embed: isEmbed, local: !!cur?.localPath, bufferEnd: bufferedAhead });
-  // Scrub previews (player/useTrickplay.ts).
-  const thumb = useTrickplay({ video, curRef, hoverStore, sourceUrl: cur?.url, retrySeq, isEmbed, localPath: cur?.localPath });
 
   // Sound effects and >100% pre-amp boost belong to the <video> element. It is kept from one server to
   // the next, and must stay connected then: cut off, it shows a still picture (lib/audioFx).
@@ -830,7 +829,8 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
   const toggle = () => {
     const v = video.current;
     if (!v || curRef.current?.kind === "embed") return;
-    v.paused ? v.play().catch(() => {}) : pause();
+    if (v.paused) v.play().catch(() => {});
+    else pause();
   };
   const seekTo = (t: number) => {
     const v = video.current;
@@ -1035,7 +1035,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
       const ctl = new AbortController();
       verifyCtlRef.current = ctl;
       setChecking(id);
-      let r: StreamCandidate | null = null;
+      let r: StreamCandidate | null;
       if (c.probe?.ok && expired && c.pageUrl) {
         r = await session.refresh(id, ctl.signal);
         if (!r && !ctl.signal.aborted && gen === verifyGenRef.current && mountedRef.current) {
@@ -1252,52 +1252,15 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
 
   /* ---------------------------------------------------------------- scrubber */
 
-  const scrubRef = useRef<HTMLDivElement>(null);
-  const [dragging, setDragging] = useState(false);
-  // Read by the pointer and timeupdate handlers, which must not see a render-old value.
-  const draggingRef = useRef(false);
-  const atX = (clientX: number) => scrubPoint(clientX, scrubRef.current?.getBoundingClientRect(), dur);
-  const onScrubDown = (e: React.PointerEvent) => {
-    if (!dur || e.button !== 0 || draggingRef.current) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
-    draggingRef.current = true;
-    setDragging(true);
-    const p = atX(e.clientX);
-    setTime(p.t);
-    hoverStore.set(p);
-  };
-  const onScrubMove = (e: React.PointerEvent) => {
-    if (!dur) return;
-    const p = atX(e.clientX);
-    hoverStore.set(p);
-    if (draggingRef.current) setTime(p.t);
-  };
-  const onScrubUp = (e: React.PointerEvent) => {
-    if (!draggingRef.current) return;
-    draggingRef.current = false;
-    setDragging(false);
-    seekTo(atX(e.clientX).t);
-    // Released outside the bar: the preview goes too (pointerleave already fired during capture).
-    const r = scrubRef.current?.getBoundingClientRect();
-    if (r && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top - 8 || e.clientY > r.bottom + 8)) hoverStore.set(null);
-  };
-  /**
-   * The drag ended without a release: capture lost to Alt+Tab, a system dialog or a cancelled touch.
-   * It used to leave `dragging` stuck on, freezing the playhead on screen (timeupdate skips while
-   * dragging) and keeping the controls up for good. Nothing is committed: the bar goes back to
-   * where the video really is.
-   */
-  const onScrubCancel = () => {
-    if (!draggingRef.current) return;
-    draggingRef.current = false;
-    setDragging(false);
-    hoverStore.set(null);
-    const v = video.current;
-    if (v) setTime(mediaOffsetRef.current + v.currentTime);
-  };
-  const onScrubLeave = () => {
-    if (!draggingRef.current) hoverStore.set(null);
-  };
+  // Pointer handling for the seek bar (player/useScrub.ts).
+  const { scrubRef, dragging, draggingRef, onScrubDown, onScrubMove, onScrubUp, onScrubCancel, onScrubLeave } = useScrub({
+    video,
+    dur,
+    hoverStore,
+    mediaOffsetRef,
+    setTime,
+    seekTo,
+  });
   const toggleTimeLeft = useCallback(
     () =>
       setTimeLeft((x) => {
@@ -1711,33 +1674,7 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
               aria-hidden
             />
             {comparing && (
-              <div className="compare" style={{ ["--at" as string]: `${compareAt}%` }} onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
-                <span className="compare-tag left">Original</span>
-                <span className="compare-tag right">Anime4K</span>
-                <div
-                  className="compare-handle"
-                  role="slider"
-                  aria-label="Before and after divider"
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                  aria-valuenow={Math.round(compareAt ?? 50)}
-                  tabIndex={0}
-                  onPointerDown={onCompareDrag}
-                  onPointerMove={onCompareDrag}
-                  // Double-click puts the divider back in the middle. It snaps rather than glides: the
-                  // split itself is the canvas clip-path above, set from the same number, and must match.
-                  onDoubleClick={() => setCompareAt(50)}
-                  onKeyDown={(e) => {
-                    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      setCompareAt((x) => Math.max(2, Math.min(98, (x ?? 50) + (e.key === "ArrowLeft" ? -2 : 2))));
-                    }
-                  }}
-                >
-                  <span />
-                </div>
-              </div>
+              <CompareDivider at={compareAt ?? 50} onDrag={onCompareDrag} setAt={setCompareAt} />
             )}
             <SubtitleOverlay
               key={`subs-${videoGen}`}
@@ -1756,41 +1693,13 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
         {spinner && (
           // Before the first frame: a card that says what is loading and from where. A rebuffer
           // mid-film: only the ring and a word, shown after a beat so short stalls don't flash.
-          <div className={`pload ${hasStarted && !recovering && !preparing ? "rebuffer" : ""}`} role="status" aria-live="polite">
-            <div className="pload-card">
-              <span className="pload-ring" aria-hidden />
-              <span className="pload-tx">
-                <strong>{stage}</strong>
-                {preparingLocal && localPreparePct != null && localPreparePct > 0 && (
-                  <div
-                    className="pload-bar"
-                    role="progressbar"
-                    aria-label="Audio optimization progress"
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-valuenow={Math.round(localPreparePct)}
-                  >
-                    <span style={{ width: `${Math.min(100, Math.max(0, localPreparePct))}%` }} />
-                  </div>
-                )}
-                {!hasStarted && <span className="pload-sub">{[title, subtitle].filter(Boolean).join(" · ")}</span>}
-              </span>
-              {slow && hasOtherServer && !recovering && !(preparingLocal && cur?.localPath) && (
-                <button
-                  type="button"
-                  className="pload-next"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    nextServer();
-                  }}
-                  onDoubleClick={(e) => e.stopPropagation()}
-                >
-                  <Icon name="refresh" size={14} />
-                  Try next server
-                </button>
-              )}
-            </div>
-          </div>
+          <LoadingCard
+            rebuffer={hasStarted && !recovering && !preparing}
+            stage={stage}
+            percent={preparingLocal ? localPreparePct : null}
+            sub={hasStarted ? null : [title, subtitle].filter(Boolean).join(" · ")}
+            onNextServer={slow && hasOtherServer && !recovering && !(preparingLocal && cur?.localPath) ? () => void nextServer() : undefined}
+          />
         )}
       </div>
 
@@ -1886,10 +1795,10 @@ export function Player({ session, initialSource, title, subtitle, startAt, onPro
 
         {!isEmbed && (
           <footer className="pbot" onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
-            <Scrubber
+            <ScrubBar
+              preview={{ video, curRef, sourceUrl: cur?.url, retrySeq, isEmbed, localPath: cur?.localPath }}
               ph={playhead}
               dur={dur}
-              thumb={thumb}
               dragging={dragging}
               hoverStore={hoverStore}
               intro={sk?.intro}

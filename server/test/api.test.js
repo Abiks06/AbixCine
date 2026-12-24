@@ -45,6 +45,34 @@ test("auth required", async () => {
   assert.equal((await call("GET", "/me", null, tokens.accessToken)).json().user.email, email);
 });
 
+test("devices saving the same show at the same moment all count", async () => {
+  const t = tokens.accessToken;
+  const key = "tmdb:tv:1396";
+  const media = { key, kind: "tv", title: "Y", genres: [], overview: "" };
+  const watched = [1, 2, 3, 4, 5, 6];
+  // The embedded database answers so fast that the requests would take turns: hold each read back a
+  // moment, as a real one across the network does, so that they all start from the same row.
+  const query = pool.query;
+  pool.query = async (text, params) => {
+    const r = await query.call(pool, text, params);
+    if (/^SELECT data, updated_at, deleted_at/.test(text)) await new Promise((done) => setTimeout(done, 30));
+    return r;
+  };
+  const answers = await Promise.all(
+    watched.map((episode) =>
+      call("PUT", `/progress/${key}`, {
+        media, season: 1, episode, position: 10, duration: 1400, updatedAt: 5000 + episode,
+        episodes: { [`s1:e${episode}`]: { season: 1, episode, position: 10, duration: 1400, updatedAt: 5000 + episode } },
+      }, t),
+    ),
+  ).finally(() => (pool.query = query));
+  assert.deepEqual(answers.map((r) => r.statusCode), watched.map(() => 200));
+  const row = (await call("GET", "/sync", null, t)).json().progress.find((p) => p.media.key === key);
+  assert.deepEqual(Object.keys(row.episodes).sort(), watched.map((e) => `s1:e${e}`));
+  assert.equal(row.episode, 6);
+  await call("DELETE", `/progress/${key}`, null, t);
+});
+
 test("progress sync keeps the newest write", async () => {
   const t = tokens.accessToken;
   const media = { key: "anilist:21", kind: "anime", title: "X", genres: [], overview: "" };
@@ -111,6 +139,41 @@ test("a removal made offline doesn't take what was watched since with it", async
   await call("DELETE", "/progress/tmdb:tv:72", { agoMs: 900 }, t);
   s = (await call("GET", "/sync", null, t)).json();
   assert.equal(has(72), false);
+});
+
+test("one account's lists can't make a sync reply huge", async () => {
+  const r = (await call("POST", "/auth/signup", { email: `big${Date.now()}@example.com`, password: "correct horse" })).json();
+  const t = r.accessToken;
+  try {
+    // 40 titles of about 300 KB each, title 40 the newest.
+    await q(
+      `INSERT INTO progress (user_id, media_key, data, updated_at)
+       SELECT $1, 'tmdb:tv:' || n, jsonb_build_object('media', jsonb_build_object('key', 'tmdb:tv:' || n), 'pad', repeat('x', 300000)),
+              now() - make_interval(mins => 100 - n)
+       FROM generate_series(1, 40) n`,
+      [r.user.id],
+    );
+    const res = await call("GET", "/sync", null, t);
+    assert.ok(res.body.length < 9 * 1024 * 1024, `reply of ${res.body.length} bytes`);
+    const got = res.json().progress.map((p) => p.media.key);
+    assert.ok(got.length > 20 && got.length < 40);
+    assert.deepEqual(got, got.map((_, i) => `tmdb:tv:${40 - i}`)); // the newest, none skipped
+
+    // My List: full by size, though far from 2000 titles.
+    const media = (id, size) => ({ key: `tmdb:movie:${id}`, kind: "movie", title: "X", genres: [], overview: "x".repeat(size) });
+    await q(
+      `INSERT INTO watchlist (user_id, media_key, media)
+       SELECT $1, 'tmdb:movie:' || n, jsonb_build_object('key', 'tmdb:movie:' || n, 'overview', repeat('x', 7900)) FROM generate_series(1, 530) n`,
+      [r.user.id],
+    );
+    const add = (id, size) => call("PUT", `/watchlist/tmdb:movie:${id}`, { media: media(id, size) }, t);
+    assert.equal((await add(9001, 7000)).json().error, "watchlist_full");
+    for (let n = 1; n <= 5; n++) await call("DELETE", `/watchlist/tmdb:movie:${n}`, null, t);
+    assert.equal((await add(9001, 7000)).statusCode, 200);
+    assert.equal((await add(9001, 100)).statusCode, 200); // refreshing a saved title still works
+  } finally {
+    await q(`DELETE FROM users WHERE id = $1`, [r.user.id]);
+  }
 });
 
 test("refresh rotation, retry grace and reuse detection", async () => {
@@ -229,7 +292,7 @@ test("sync timestamps are validated and clamped", async () => {
   // A device clock in the year 3000 must not lock the row forever.
   await call("PUT", "/progress/anilist:22", { media, episode: 1, position: 1, duration: 10, updatedAt: 32503680000000 }, t);
   await new Promise((res) => setTimeout(res, 5));
-  r = await call("PUT", "/progress/anilist:22", { media, episode: 2, position: 1, duration: 10, updatedAt: Date.now() + 6 * 60_000 }, t);
+  await call("PUT", "/progress/anilist:22", { media, episode: 2, position: 1, duration: 10, updatedAt: Date.now() + 6 * 60_000 }, t);
   const s = (await call("GET", "/sync", null, t)).json();
   assert.equal(s.progress.find((p) => p.media.key === "anilist:22").episode, 2);
   r = await call("PUT", "/watchlist/tmdb:movie:1", { media: { blob: "x".repeat(9000) } }, t);
