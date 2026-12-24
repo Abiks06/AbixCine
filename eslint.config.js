@@ -15,7 +15,7 @@ export default ts.config(
     plugins: { "react-hooks": hooks },
     rules: { "react-hooks/rules-of-hooks": "error", "react-hooks/exhaustive-deps": "error" },
   },
-  { files: ["server/**/*.js", "scripts/**/*.mjs", "*.config.*"], languageOptions: { globals: globals.node } },
+  { files: ["server/**/*.js", "scripts/**/*.mjs", "e2e/**/*.ts", "*.config.*"], languageOptions: { globals: globals.node } },
   {
     rules: {
       // A timer that `finish()` clears has to be declared before it is set.

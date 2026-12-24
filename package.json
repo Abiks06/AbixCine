@@ -12,6 +12,7 @@
     "prepare:ffmpeg": "node scripts/prepare-ffmpeg.mjs",
     "package": "tauri build",
     "test": "vitest run",
+    "test:e2e": "tsc -p e2e && playwright test -c e2e",
     "lint": "eslint ."
   },
   "dependencies": {
@@ -34,7 +35,9 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.66.1",
     "@tauri-apps/cli": "^2.1.0",
+    "@types/node": "^22.20.8",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^4.3.3",

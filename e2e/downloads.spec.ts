@@ -1,0 +1,27 @@
+import { test, expect, FILM, RETURNING_GUEST, keyOf } from "./world";
+import { desktopShell } from "./shell";
+
+test.use({ saved: { ...RETURNING_GUEST, "abx.settings.v1": { ...RETURNING_GUEST["abx.settings.v1"], downloadsPath: "C:\\Films" } } });
+
+test("a download starts, pauses, goes on and is cancelled", async ({ page, world }) => {
+  const shell = await desktopShell(page);
+  await page.goto(`/#/title/${encodeURIComponent(keyOf(FILM))}`);
+  await page.getByRole("button", { name: /^Download/ }).first().click();
+  await expect.poll(shell.calls).toContain("download_start");
+
+  await page.goto("/#/library?tab=offline");
+  const queue = page.getByLabel("Active and failed transfers");
+  await expect(queue).toContainText(FILM.title);
+  await shell.progress(40);
+  await expect(queue).toContainText("40%");
+
+  await queue.getByRole("button", { name: "Pause", exact: true }).click();
+  await queue.getByRole("button", { name: "Resume", exact: true }).click();
+  await shell.progress(70);
+  await expect(queue).toContainText("70%");
+
+  await queue.getByRole("button", { name: `Cancel ${FILM.title}` }).click();
+  await expect(queue).toHaveCount(0);
+  expect((await shell.calls()).filter((c) => /^download_(start|pause|resume|cancel)$/.test(c))).toEqual(["download_start", "download_pause", "download_resume", "download_cancel"]);
+  expect(world.errors).toEqual([]);
+});
