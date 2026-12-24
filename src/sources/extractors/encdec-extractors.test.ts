@@ -351,6 +351,20 @@ describe("cinejoyProvider and 4K", () => {
     const hd = await cinejoyProvider.find(movieReq(), { ...makeSettings(), preferredQuality: 1080 }, signal());
     expect(hd.map((c) => c.label)).toEqual(["Cinejoy · Nebula · HLS", "Cinejoy · Lisbon · HLS"]);
   });
+
+  it.each([
+    ["a moment behind", 600, 1],
+    ["late", 2200, 2],
+  ])("still finds the 4K server for someone set to 1080p when it is %s", async (_name, ms, handOvers) => {
+    answer({ Light: ms });
+    const early: string[][] = [];
+    const found = (list: { label: string }[]) => void early.push(list.map((c) => c.label));
+    const hd = await cinejoyProvider.find(movieReq(), { ...makeSettings(), preferredQuality: 1080 }, signal(), { found });
+    expect(hd.map((c) => c.label)).toContain("Cinejoy · Light · HLS");
+    // The first ones don't wait for a late one, and don't start without one that is nearly there.
+    if (handOvers === 2) expect(early).toEqual([["Cinejoy · Nebula · HLS", "Cinejoy · Lisbon · HLS"], ["Cinejoy · Light · HLS"]]);
+    else expect(early).toEqual([]);
+  });
 });
 
 describe("meowtvProvider", () => {

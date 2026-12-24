@@ -30,9 +30,9 @@ const MAX_PARALLEL = 3;
 /** Once one server has the title, how long the others get: one that hangs must not hold back the stream that's there. */
 const STRAGGLER_MS = 1500;
 /**
- * The server that has films in real 4K. Someone who asks for 4K has it asked first and waited for:
- * it often answers last, and cutting it off meant 1080p for the whole film. Waiting costs nothing: the
- * others are handed over as they answer (`found`), and the session decides when to start.
+ * The server that has films in real 4K. It often answers last, and cutting it off left no 4K to choose
+ * at all, so everyone waits for it. Waiting costs nothing: the others are handed over meanwhile (`found`),
+ * and the session decides when to start. Someone whose setting is 4K also has it asked first.
  */
 const UHD_SERVER = "Light";
 const UHD_STRAGGLER_MS = 14_000;
@@ -210,6 +210,18 @@ export const cinejoyProvider: SourceProvider = {
         const done: (ServerResult | undefined)[] = names.map(() => undefined);
         let timer: ReturnType<typeof setTimeout> | undefined;
         let enough = () => {};
+        const uhdOut = () => names.includes(UHD_SERVER) && !done[names.indexOf(UHD_SERVER)];
+        let handedOver = false;
+        /**
+         * Below 4K the first ones are handed over together: when the 4K server is only a moment behind, its
+         * stream, which has every size to choose from, is still the one that starts.
+         */
+        const handOver = () => {
+          handedOver = true;
+          ctx?.found?.(toCandidates(done.filter((r): r is ServerResult => !!r?.streams.length)));
+          if (ctx?.found && uhdOut()) timer = setTimeout(enough, UHD_STRAGGLER_MS);
+          else enough();
+        };
         // Ends the ones left behind: they would go on holding places in the queue other servers share (encdec.ts).
         const ctl = new AbortController();
         const stop = () => ctl.abort();
@@ -219,7 +231,7 @@ export const cinejoyProvider: SourceProvider = {
           names.map(async (name, i) => {
             try {
               const ask = () => resolveServer(meta, req, name, ctl.signal);
-              const again = wantsUhd && name === UHD_SERVER;
+              const again = name === UHD_SERVER;
               done[i] = {
                 name,
                 streams: await ask().catch((err) => {
@@ -234,11 +246,14 @@ export const cinejoyProvider: SourceProvider = {
             }
             const now = done[i];
             if (!now?.streams.length || signal.aborted) return;
+            if (!wantsUhd && !handedOver) {
+              timer ??= setTimeout(handOver, STRAGGLER_MS);
+              return;
+            }
             ctx?.found?.(toCandidates([now]));
-            const uhdOut = wantsUhd && names.includes(UHD_SERVER) && !done[names.indexOf(UHD_SERVER)];
             if (timer && name !== UHD_SERVER) return;
             clearTimeout(timer);
-            timer = setTimeout(enough, uhdOut ? UHD_STRAGGLER_MS : STRAGGLER_MS);
+            timer = setTimeout(enough, uhdOut() ? UHD_STRAGGLER_MS : STRAGGLER_MS);
           }),
         );
         try {
