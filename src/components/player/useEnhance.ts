@@ -185,6 +185,8 @@ export function useEnhance(opts: {
     setProfile,
     strain,
     retryEnhance,
+    /** Part of the canvas's key: a canvas that had WebGPU can never be given WebGL2, so each try gets a new one. */
+    attempt,
     enhancing,
     enhError,
     enhStats,

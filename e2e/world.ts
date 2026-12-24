@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { test as base, expect, type Page, type Route } from "@playwright/test";
 
@@ -73,6 +73,30 @@ function tmdb(url: URL): unknown {
 }
 
 const media = (name: string) => fileURLToPath(new URL(`./media/${name}`, import.meta.url));
+const TYPES: Record<string, string> = { m3u8: "application/vnd.apple.mpegurl", mpd: "application/dash+xml", vtt: "text/vtt" };
+
+/** The whole clip as one plain file, put together from its pieces. */
+function wholeFile(route: Route) {
+  const file = Buffer.concat(["init.mp4", ...Array.from({ length: 8 }, (_, i) => `${i}.m4s`)].map((n) => readFileSync(media(`large-${n}`))));
+  // Its header says 1080p, like the playlists: the app passes over anything below HD.
+  const entry = file.lastIndexOf("avc1", file.indexOf("moof"));
+  file.writeUInt16BE(1920, entry + 28);
+  file.writeUInt16BE(1080, entry + 30);
+  const range = route.request().headers().range?.match(/bytes=(\d+)-(\d*)/);
+  const from = range ? Number(range[1]) : 0;
+  const to = range?.[2] ? Math.min(Number(range[2]), file.length - 1) : file.length - 1;
+  return route.fulfill({
+    status: range ? 206 : 200,
+    headers: {
+      "access-control-allow-origin": "*",
+      "accept-ranges": "bytes",
+      "content-type": "video/mp4",
+      ...(range ? { "content-range": `bytes ${from}-${to}/${file.length}` } : {}),
+    },
+    body: file.subarray(from, to + 1),
+  });
+}
+
 const json = (route: Route, body: unknown, status = 200) =>
   route.fulfill({ status, headers: { "access-control-allow-origin": "*", "access-control-allow-headers": "*" }, json: body });
 
@@ -111,11 +135,12 @@ async function build(page: Page, world: World) {
       case "media.test": {
         const wrapped = url.searchParams.get("u");
         const path = wrapped ? new URL(Buffer.from(wrapped, "base64").toString()).pathname : url.pathname;
+        if (path === "/film.mp4") return wholeFile(route);
         const file = media(path.slice(1));
         if (!existsSync(file)) return json(route, {}, 404);
         return route.fulfill({
           path: file,
-          headers: { "access-control-allow-origin": "*", "content-type": file.endsWith(".m3u8") ? "application/vnd.apple.mpegurl" : file.endsWith(".vtt") ? "text/vtt" : "video/mp4" },
+          headers: { "access-control-allow-origin": "*", "content-type": TYPES[file.split(".").pop()!] ?? "video/mp4" },
         });
       }
       // Asked on every visit, and the app does without either.
@@ -129,10 +154,22 @@ async function build(page: Page, world: World) {
   });
 }
 
+/** Make the addon offer these streams instead of its usual one. */
+export const offer = (page: Page, streams: { name: string; file: string }[]) =>
+  page.route("https://addon.test/stream/**", (route) =>
+    json(route, { streams: streams.map(({ name, file }) => ({ name, title: name, url: `https://media.test/${file}` })) }),
+  );
+
+/**
+ * Off in the tests. A plain browser can't check them, so they count as ready at once, and on a busy PC
+ * one could start before the film's own server had answered. The desktop app checks them and waits.
+ */
+const WEB_PLAYERS = ["vidfast", "vidnest", "vidlink", "vidmario", "vidsrcsu", "vidcore"];
+
 /** Someone who has used the app before, as a guest, with the test addon as their only server. */
 export const RETURNING_GUEST = {
   "abx.auth.v1": { user: null, guest: true, tmdbProxy: false },
-  "abx.settings.v1": { tmdbKey: "test", autoplayNext: false },
+  "abx.settings.v1": { tmdbKey: "test", autoplayNext: false, disabledSources: WEB_PLAYERS },
   "abx.stremio.v1": { addons: [{ id: "test.addon", name: "Test Addon", manifestUrl: "https://addon.test/manifest.json", resources: ["stream"], types: ["movie"], idPrefixes: ["tt"] }] },
 };
 

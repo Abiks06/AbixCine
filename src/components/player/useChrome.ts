@@ -6,7 +6,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useEffect, useMemo, useRef, useState, type MouseEvent, type MutableRefObject, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent, type RefObject } from "react";
 import { isKeyboardFocused } from "../../lib/playerControls";
 import { HOLD_CHROME, IDLE_MS } from "./shared";
 
@@ -88,7 +88,14 @@ let lastKnownFull = false;
  * Fullscreen: in the desktop app the window itself goes fullscreen (WebView2's element
  * fullscreen only fills the webview); in a browser, the player element does.
  */
-export function useFullscreen(wrap: RefObject<HTMLElement>, mountedRef: MutableRefObject<boolean>) {
+export function useFullscreen(wrap: RefObject<HTMLElement>) {
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const [isFull, setIsFull] = useState(lastKnownFull);
   const isFullRef = useRef(lastKnownFull);
   const inFlightRef = useRef(false);

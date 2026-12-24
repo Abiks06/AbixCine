@@ -1,4 +1,5 @@
-import type { Dispatch, MutableRefObject, RefObject, SetStateAction } from "react";
+import { useEffect, useState, type RefObject } from "react";
+import { getDetail, peekDetail } from "../../lib/catalog";
 import { checkReachable } from "../../lib/connectivity";
 import { ENHANCE_MODES, upscalerAvailable } from "../../lib/enhance";
 import { fmtTime } from "../../lib/format";
@@ -6,10 +7,12 @@ import { friendlyFailure } from "../../lib/playerControls";
 import { type Audio, updateSettings } from "../../lib/settings";
 import { langBase } from "../../lib/subtitles";
 import type { AudioFx } from "../../lib/audioFx";
+import type { SoundEffect } from "../../player/controller";
 import type { MediaDetail } from "../../lib/types";
 import type { StreamCandidate } from "../../sources/types";
 import { Icon } from "../Icon";
-import { SHORTCUTS, SLEEP_PRESETS, SPEEDS, VIDEO_FITS, levelLabel, volMeter, type EpisodeNav, type PlayerMedia, type Sheet, type SleepTimer, type VideoFit } from "./shared";
+import { SHORTCUTS, SPEEDS, VIDEO_FITS, levelLabel, volMeter, type EpisodeNav, type PlayerMedia, type Sheet, type SleepTimer, type VideoFit } from "./shared";
+import { SleepMinutes, SleepPresets } from "./sleep";
 import type { useEnhance } from "./useEnhance";
 
 /**
@@ -84,7 +87,7 @@ export function OfflineCard({
   setSheet,
 }: {
   cur?: StreamCandidate;
-  resumeAt: MutableRefObject<number>;
+  resumeAt: number;
   resumeAfterReconnect: () => void;
   flash: Flash;
   setSheet: (s: Sheet | null) => void;
@@ -97,7 +100,7 @@ export function OfflineCard({
         <strong className="perr-t">You're offline</strong>
         <p className="perr-d">
           {cur?.providerName ? `${cur.providerName} wasn't the problem, so it's still your server. ` : ""}
-          Playback picks up{resumeAt.current > 5 ? ` at ${fmtTime(resumeAt.current)}` : ""} as soon as the connection is back.
+          Playback picks up{resumeAt > 5 ? ` at ${fmtTime(resumeAt)}` : ""} as soon as the connection is back.
         </p>
         <span className="perr-wait"><span className="perr-pulse" aria-hidden />Waiting for the network…</span>
         <div className="perr-acts">
@@ -126,7 +129,6 @@ export function OfflineCard({
 export function AudioPanel({
   audio,
   onAudio,
-  changeAudio,
   audioTracks,
   selectedAudioTrack,
   chooseAudioTrack,
@@ -141,7 +143,6 @@ export function AudioPanel({
 }: {
   audio?: Audio;
   onAudio?: (a: Audio) => void;
-  changeAudio: (a: Audio) => void;
   audioTracks: { id: number; label: string; lang: string }[];
   selectedAudioTrack: number;
   chooseAudioTrack: (id: number) => void;
@@ -151,7 +152,7 @@ export function AudioPanel({
   setVolumeLevel: (target: number) => number;
   flash: Flash;
   audioFx: AudioFx;
-  toggleAudioFx: (k: keyof AudioFx) => void;
+  toggleAudioFx: (k: SoundEffect) => void;
   cur?: StreamCandidate;
 }) {
   return (
@@ -161,7 +162,7 @@ export function AudioPanel({
           <div className="ps-label">Audio</div>
           <div className="audio-cards">
             {(["sub", "dub"] as const).map((a) => (
-              <button key={a} className={`audio-card ${audio === a ? "on" : ""}`} onClick={() => audio !== a && changeAudio(a)}>
+              <button key={a} className={`audio-card ${audio === a ? "on" : ""}`} onClick={() => audio !== a && onAudio(a)}>
                 <strong>{a === "sub" ? "Japanese" : "English dub"}</strong>
                 <small>{a === "sub" ? "Original voices, English subtitles" : "English voice cast"}</small>
               </button>
@@ -275,7 +276,7 @@ export function PicturePanel({
   isEmbed: boolean;
   cinemaGlow: boolean;
   videoFit: VideoFit;
-  setVideoFit: Dispatch<SetStateAction<VideoFit>>;
+  setVideoFit: (f: VideoFit) => void;
   flash: Flash;
   sleepTimer: SleepTimer;
   pickSleepTimer: (next: SleepTimer) => void;
@@ -391,38 +392,10 @@ export function PicturePanel({
           <div className="ps-label">
             Sleep timer
             {sleepTimer && (
-              <span className="ps-sub">
-                {sleepTimer.kind === "episode"
-                  ? "End of ep"
-                  : `${Math.max(1, Math.ceil((sleepTimer.endsAt - Date.now()) / 60_000))}m left`}
-              </span>
+              <span className="ps-sub">{sleepTimer.kind === "episode" ? "End of ep" : <><SleepMinutes endsAt={sleepTimer.endsAt} /> left</>}</span>
             )}
           </div>
-          <div className="seg3 wrap">
-            <button className={!sleepTimer ? "on" : ""} onClick={() => pickSleepTimer(null)}>Off</button>
-            {SLEEP_PRESETS.map((mins) => {
-              const activePreset =
-                sleepTimer?.kind === "at" &&
-                Math.abs(Math.ceil((sleepTimer.endsAt - Date.now()) / 60_000) - mins) <= 2;
-              return (
-                <button
-                  key={mins}
-                  className={activePreset ? "on" : ""}
-                  onClick={() => pickSleepTimer({ kind: "at", endsAt: Date.now() + mins * 60_000 })}
-                >
-                  {mins}m
-                </button>
-              );
-            })}
-            {episodes && (
-              <button
-                className={sleepTimer?.kind === "episode" ? "on" : ""}
-                onClick={() => pickSleepTimer({ kind: "episode" })}
-              >
-                End of ep
-              </button>
-            )}
-          </div>
+          <SleepPresets timer={sleepTimer} onPick={pickSleepTimer} episodes={!!episodes} />
         </div>
       )}
       {!isEmbed && (
@@ -450,17 +423,27 @@ export function PicturePanel({
 
 export function CastPanel({
   media,
-  castDetail,
-  castLoading,
   onInfo,
-  goInfo,
 }: {
   media?: PlayerMedia;
-  castDetail: MediaDetail | null;
-  castLoading: boolean;
   onInfo?: () => void;
-  goInfo: () => void;
 }) {
+  const key = media?.key;
+  const [castDetail, setCastDetail] = useState<MediaDetail | null>(() => (key && peekDetail(key)) || null);
+  const [castLoading, setCastLoading] = useState(false);
+  const known = !!castDetail;
+  useEffect(() => {
+    if (!key || known) return;
+    let live = true;
+    setCastLoading(true);
+    getDetail(key)
+      .then((d) => live && setCastDetail(d))
+      .catch(() => {})
+      .finally(() => live && setCastLoading(false));
+    return () => {
+      live = false;
+    };
+  }, [key, known]);
   return (
     <div className="ps-section">
       {media?.overview && <p className="ps-note ps-cast-overview">{media.overview}</p>}
@@ -513,7 +496,7 @@ export function CastPanel({
         </>
       )}
       {onInfo && (
-        <button type="button" className="btn glass sm" onClick={goInfo}>
+        <button type="button" className="btn glass sm" onClick={onInfo}>
           <Icon name="info" size={14} /> Open full title page
         </button>
       )}

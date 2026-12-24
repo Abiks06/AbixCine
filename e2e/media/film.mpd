@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The same pieces as master.m3u8, listed the DASH way, and with the same declared sizes (the app passes over anything below HD). -->
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" profiles="urn:mpeg:dash:profile:isoff-live:2011" mediaPresentationDuration="PT32S" minBufferTime="PT4S">
+  <Period>
+    <AdaptationSet contentType="video" mimeType="video/mp4" segmentAlignment="true">
+      <SegmentTemplate initialization="$RepresentationID$-init.mp4" media="$RepresentationID$-$Number$.m4s" startNumber="0" duration="4" timescale="1"/>
+      <Representation id="small" bandwidth="60000" width="1280" height="720" codecs="avc1.42C016,mp4a.40.2"/>
+      <Representation id="large" bandwidth="120000" width="1920" height="1080" codecs="avc1.42C016,mp4a.40.2"/>
+    </AdaptationSet>
+  </Period>
+</MPD>

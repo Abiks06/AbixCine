@@ -1,5 +1,5 @@
 import type JASSUB from "jassub";
-import { memo, useEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import type { CueAlign, CueSpan, SubPref, SubtitleCue } from "../lib/subtitles";
 import { layoutActiveCues } from "../lib/subtitles";
 import type { SubtitleFormat } from "../sources/types";
@@ -93,6 +93,9 @@ function CueSpans({ cue }: { cue: SubtitleCue }) {
     </>
   );
 }
+
+/** The script puts something at the top of the picture. Reads the whole file, up to a few MB. */
+const ASS_TOP_RX = /\\an[789]|Dialogue:[^,\n]*,[^,\n]*,[^,\n]*,[^,\n]*(?:title|sign|op|ed|song|top)/i;
 
 const ALL_ZONES: readonly CueAlign[] = [7, 8, 9, 4, 5, 6, 1, 2, 3];
 
@@ -261,6 +264,8 @@ export const SubtitleOverlay = memo(function SubtitleOverlay({
     };
   }, [usingJassub, videoRef]);
 
+  const hasAssTopBand = useMemo(() => usingJassub && !!assRaw && ASS_TOP_RX.test(assRaw), [usingJassub, assRaw]);
+
   const primaryCues = usingJassub ? [] : cues;
   const secList = secondaryCues ?? [];
   if (!primaryCues.length && !secList.length) return null;
@@ -276,7 +281,6 @@ export const SubtitleOverlay = memo(function SubtitleOverlay({
   // Secondary subtitles render in a distinct top-center band by default so they never collide
   // with standard bottom-center dialogue. If primary already occupies top-center/signs/songs
   // without bottom-center, park secondary at bottom-center; if both bands are occupied, offset below.
-  const hasAssTopBand = Boolean(usingJassub && assRaw && /\\an[789]|Dialogue:[^,\n]*,[^,\n]*,[^,\n]*,[^,\n]*(?:title|sign|op|ed|song|top)/i.test(assRaw));
   const hasTopBand = zoneMap.has(8) || signs.length > 0 || songs.length > 0 || hasAssTopBand;
   const hasBottomCenter = zoneMap.has(2);
   const secondaryPosClass = hasTopBand && !hasBottomCenter

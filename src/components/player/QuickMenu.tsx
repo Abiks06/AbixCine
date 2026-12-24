@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import type { AudioFx } from "../../lib/audioFx";
+import type { SoundEffect } from "../../player/controller";
 import { ENHANCE_MODES, upscalerAvailable, type EnhanceMode } from "../../lib/enhance";
 import type { Audio } from "../../lib/settings";
 import type { UnifiedSubTrack } from "../SubtitleSheet";
@@ -103,7 +104,7 @@ export function QuickMenu({
   selectedAudioTrack: number;
   onAudioTrack: (id: number) => void;
   audioFx: AudioFx;
-  onAudioFx: (k: keyof AudioFx) => void;
+  onAudioFx: (k: SoundEffect) => void;
   enhance: EnhanceMode;
   onEnhance: (m: EnhanceMode) => void;
   speed: number;

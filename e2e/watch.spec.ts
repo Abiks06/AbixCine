@@ -1,4 +1,4 @@
-import { test, expect, FILM, keyOf } from "./world";
+import { test, expect, offer, FILM, keyOf } from "./world";
 import type { Page } from "@playwright/test";
 
 const video = (page: Page) => page.locator("video").first();
@@ -119,4 +119,38 @@ test("the film goes on in a smaller version when the big one breaks off", async 
   await expect.poll(() => at(page), { timeout: 25_000 }).toBeGreaterThan(17);
   expect(failed).toBeGreaterThan(0);
   expect(await video(page).evaluate((v: HTMLVideoElement) => v.videoHeight)).toBe(180);
+});
+
+for (const [kind, file] of [["a DASH stream", "film.mpd"], ["a plain file", "film.mp4"]]) {
+  test(`${kind} plays, seeks and pauses`, async ({ page, world }) => {
+    await offer(page, [{ name: "Test 1080p", file }]);
+    await play(page);
+    await wake(page);
+    await page.getByRole("button", { name: "Forward 10 seconds" }).click();
+    await expect.poll(() => at(page)).toBeGreaterThan(10.5);
+    await page.keyboard.press("Space");
+    await expect.poll(() => paused(page)).toBe(true);
+    expect(world.errors).toEqual([]);
+  });
+}
+
+test("the film goes on from another server at the same spot, at the chosen speed", async ({ page }) => {
+  // A server that stops answering gets its tries first, and the buffer plays out meanwhile.
+  test.setTimeout(75_000);
+  await offer(page, [
+    { name: "First 1080p", file: "large.m3u8" },
+    { name: "Second 720p", file: "small.m3u8" },
+  ]);
+  let failed = 0;
+  await page.route(/media\.test\/large-[3-7]\.m4s/, (route) => (failed++, route.abort("connectionreset")));
+  await play(page);
+  await page.keyboard.press(">");
+  const speed = () => video(page).evaluate((v: HTMLVideoElement) => v.playbackRate);
+  const chosen = await speed();
+  expect(chosen).toBeGreaterThan(1);
+  await expect.poll(() => video(page).evaluate((v: HTMLVideoElement) => v.videoHeight), { timeout: 50_000 }).toBe(180);
+  // It takes over where the first one stopped, about 12 seconds in, not from the start.
+  await expect.poll(() => at(page)).toBeGreaterThan(9);
+  expect(await speed()).toBe(chosen);
+  expect(failed).toBeGreaterThan(0);
 });

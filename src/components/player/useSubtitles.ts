@@ -1,29 +1,27 @@
 /**
  * Subtitles for the player: every track source (stream, native, embedded, files you drop,
  * online search), the primary + dual selection with per-show memory, timing offsets, and the
- * cue engine that drives the overlay. Also owns the audio-track list state it shares with
- * the stream attach code. Lifted verbatim out of Player.tsx (PERF-06): same hooks, same order.
+ * cue engine that drives the overlay. The stream's own tracks come from the controller
+ * (src/player/textTracks.ts), which also reads the chosen ones.
  */
-import type Hls from "hls.js";
-import type shaka from "shaka-player";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createHlsSideLoader } from "../../lib/hlsSideSubs";
-import { DashCueCollector } from "../../lib/dashCues";
 import { SUB_PREF_EVENT, activeCuesAt, nextCueBoundaryAfter, cuesToVtt, decodeSubtitle, langBase, loadSubPref, loadSubTrackMemory, normalizeSubPref, parseSubtitles, pickBestSubtitleIndex, saveSubPref, saveSubTrackMemory, shouldAutoEnableSubtitles, type SubPref, type SubtitleCue } from "../../lib/subtitles";
 import {
   fetchAndParseSubtitle,
   searchOnlineSubtitles,
   type OnlineSubtitleResult,
 } from "../../lib/subtitleProviders";
+import { usePlayerStore } from "../../player/usePlayerStore";
 import { normalizeMatchTitle } from "../../sources/titleMatch";
 import { getSettings, updateSettings, type Audio } from "../../lib/settings";
 import { refreshDownloads } from "../../lib/downloads";
-import { codecToSubtitleFormat, inferSubtitleMeta, type EmbeddedSubtitle, type StreamCandidate, type SubtitleFormat } from "../../sources/types";
+import { codecToSubtitleFormat, inferSubtitleMeta, type EmbeddedSubtitle, type SubtitleFormat } from "../../sources/types";
 import { type UnifiedSubTrack } from "../SubtitleSheet";
 import { SUB_FILE_EXT_RX, cueSignature, inferUserSubLang, textTrackToCues, type ExtractedSubtitleResult, type TrackCueCache, type EpisodeNav } from "./shared";
-import type { MutableRefObject, RefObject } from "react";
 import { couldNot, plainReason } from "../../lib/errorText";
+import type { PlayerController } from "../../player/controller";
 import type { PlayerMedia } from "./shared";
 
 /** What the ids of subtitles found online start with. */
@@ -33,33 +31,29 @@ const NO_TRACKS: UnifiedSubTrack[] = [];
 const NO_TRACK_DATA: Record<string, TrackCueCache> = {};
 
 export interface SubtitlesContext {
+  pc: PlayerController;
   media: PlayerMedia | undefined;
-  flash: (msg: string) => void;
-  cur: StreamCandidate | undefined;
-  mountedRef: MutableRefObject<boolean>;
-  isEmbed: boolean;
   title: string;
   originalLanguage: string | undefined;
-  video: RefObject<HTMLVideoElement>;
-  hlsRef: MutableRefObject<Hls | null>;
-  curRef: MutableRefObject<StreamCandidate | undefined>;
-  playing: boolean;
-  episodes: EpisodeNav | undefined;
-  dashSubIdRef: MutableRefObject<string | null>;
   audio: Audio | undefined;
-  shakaRef: MutableRefObject<shaka.Player | null>;
   season: number | undefined;
-  initPtsRef: MutableRefObject<number | null>;
   episode: number | undefined;
-  dashCollectorRef: MutableRefObject<DashCueCollector | null>;
-  activeKey: string;
-  mediaOffsetRef?: MutableRefObject<number>;
-  /** Changes when the <video> element itself is replaced. */
-  videoGen: number;
+  episodes: EpisodeNav | undefined;
+  playing: boolean;
 }
 
-export function useSubtitles(ctx: SubtitlesContext) {
-  const { media, flash, cur, mountedRef, isEmbed, title, originalLanguage, video, hlsRef, curRef, playing, episodes, dashSubIdRef, audio, shakaRef, season, initPtsRef, episode, dashCollectorRef, activeKey, mediaOffsetRef, videoGen } = ctx;
+export function useSubtitles({ pc, media, title, originalLanguage, audio, season, episode, episodes, playing }: SubtitlesContext) {
+  const { source: cur, sourceKey, videoGen, manifestReady, streamSubs: hlsSubs, nativeSubs } = usePlayerStore(pc.store);
+  const isEmbed = cur?.kind === "embed";
+  const flash = pc.notify;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   /* -------------------------------------------------------------- subtitles */
 
   const [pref, setPref] = useState<SubPref>(() => loadSubPref());
@@ -134,60 +128,27 @@ export function useSubtitles(ctx: SubtitlesContext) {
     }
   }, []);
 
-  const dragDepthRef = useRef(0);
-  const [dragOverSub, setDragOverSub] = useState(false);
-
   const activeCurUrl = cur?.url ?? "";
   const activeCurUrlRef = useRef(activeCurUrl);
   activeCurUrlRef.current = activeCurUrl;
   // Which stream this is, independent of its URL: a refreshed CDN token on the same server keeps
   // its identity, so the viewer's subtitle, audio and pause choices must survive it.
-  const streamIdentity = cur ? `${activeKey}::${cur.localPath ?? ""}` : "";
+  const streamIdentity = cur ? `${sourceKey}::${cur.localPath ?? ""}` : "";
   const streamIdentityRef = useRef(streamIdentity);
   streamIdentityRef.current = streamIdentity;
   const subsIdentityRef = useRef("");
   /** The film or episode the loaded subtitles are for. */
   const subsTitleRef = useRef("");
-  const attachIdentityRef = useRef("");
-  /** Set when a refresh replaced the URL of a paused stream, so the new one doesn't autoplay. */
-  const keepPausedRef = useRef(false);
 
-  const [hlsReady, setHlsReady] = useState(false);
-  const [hlsSubsState, setHlsSubsState] = useState<{ url: string; tracks: UnifiedSubTrack[] }>({ url: "", tracks: [] });
-  const [nativeSubsState, setNativeSubsState] = useState<{ url: string; tracks: UnifiedSubTrack[] }>({ url: "", tracks: [] });
   const [embeddedSubsState, setEmbeddedSubsState] = useState<{ url: string; tracks: UnifiedSubTrack[] }>({ url: "", tracks: [] });
   const [onlineSubsState, setOnlineSubsState] = useState<{ url: string; tracks: UnifiedSubTrack[] }>({ url: "", tracks: [] });
   const [addedSubs, setAddedSubs] = useState<UnifiedSubTrack[]>([]);
   const [trackDataState, setTrackDataState] = useState<{ url: string; data: Record<string, TrackCueCache> }>({ url: "", data: {} });
 
-  const hlsSubs = hlsSubsState.url === activeCurUrl ? hlsSubsState.tracks : NO_TRACKS;
-  const nativeSubs = nativeSubsState.url === activeCurUrl ? nativeSubsState.tracks : NO_TRACKS;
   const embeddedSubs = embeddedSubsState.url === activeCurUrl ? embeddedSubsState.tracks : NO_TRACKS;
   const onlineSubs = onlineSubsState.url === activeCurUrl ? onlineSubsState.tracks : NO_TRACKS;
   const trackData = trackDataState.url === activeCurUrl ? trackDataState.data : NO_TRACK_DATA;
 
-  const setHlsSubs = useCallback((tracks: UnifiedSubTrack[]) => {
-    setHlsSubsState({ url: activeCurUrlRef.current, tracks });
-  }, []);
-  const setNativeSubs = useCallback((tracks: UnifiedSubTrack[]) => {
-    const url = activeCurUrlRef.current;
-    setNativeSubsState((prev) => {
-      if (
-        prev.url === url &&
-        prev.tracks.length === tracks.length &&
-        prev.tracks.every(
-          (t, i) =>
-            t.id === tracks[i].id &&
-            t.label === tracks[i].label &&
-            t.lang === tracks[i].lang &&
-            t.nativeTrack === tracks[i].nativeTrack,
-        )
-      ) {
-        return prev;
-      }
-      return { url, tracks };
-    });
-  }, []);
   const appendOnlineSub = useCallback((url: string, track: UnifiedSubTrack) => {
     setOnlineSubsState((prev) => {
       const list = prev.url === url ? prev.tracks : [];
@@ -230,7 +191,7 @@ export function useSubtitles(ctx: SubtitlesContext) {
         streamIndex: s.streamIndex,
       };
     });
-  }, [cur?.url, cur?.subtitles, cur?.providerId, isEmbed]);
+  }, [cur?.subtitles, cur?.providerId, isEmbed]);
 
   // Lazily discover embedded MKV/MP4 text subtitles AFTER playback attaches so downloadsProvider
   // never blocks first video frame on ffprobe.exe.
@@ -307,9 +268,6 @@ export function useSubtitles(ctx: SubtitlesContext) {
   const secondarySubRef = useRef<string | null>(null);
   secondarySubRef.current = secondarySub;
 
-  const [audioTracks, setAudioTracks] = useState<{ id: number; label: string; lang: string }[]>([]);
-  const [selectedAudioTrack, setSelectedAudioTrack] = useState<number>(-1);
-  const manualAudio = useRef(false);
   const pendingSub = useRef<string | null>(null);
   const pendingSecondary = useRef<string | null>(null);
   /** Once the viewer picks a track on this source, stop auto-choosing for them. */
@@ -351,7 +309,7 @@ export function useSubtitles(ctx: SubtitlesContext) {
     const activeUrl = activeCurUrlRef.current;
 
     if (track.origin === "embedded" && track.streamIndex != null) {
-      const localPath = curRef.current?.localPath;
+      const localPath = pc.snap.source?.localPath;
       if (!localPath) {
         patchTrackData(activeUrl, track.id, { loading: false, error: "Local file path unavailable" });
         return;
@@ -402,7 +360,7 @@ export function useSubtitles(ctx: SubtitlesContext) {
     } finally {
       if (trackCtlsRef.current.get(track.id) === ctl) trackCtlsRef.current.delete(track.id);
     }
-  }, [patchTrackData]);
+  }, [pc, flash, patchTrackData]);
 
   const applySubPair = useCallback((primId: string | null, secId: string | null) => {
     const list = subTracksRef.current;
@@ -417,46 +375,11 @@ export function useSubtitles(ctx: SubtitlesContext) {
     setSelectedSub(finalPrim);
     setSecondarySub(finalSec);
 
-    const v = video.current;
-    const hls = hlsRef.current;
-    if (hls) {
-      hls.subtitleDisplay = false;
-      const activeHlsIdx =
-        prim?.origin === "hls" && prim.hlsIndex != null
-          ? prim.hlsIndex
-          : sec?.origin === "hls" && sec.hlsIndex != null
-            ? sec.hlsIndex
-            : -1;
-      hls.subtitleTrack = activeHlsIdx;
-    }
-    const shk = shakaRef.current;
-    if (shk) {
-      // Shaka streams one text track at a time: the main subtitle's, else the second's.
-      const dashSel = prim?.origin === "dash" ? prim : sec?.origin === "dash" ? sec : undefined;
-      if (dashSubIdRef.current !== (dashSel?.id ?? null)) dashCollectorRef.current?.reset();
-      dashSubIdRef.current = dashSel?.id ?? null;
-      const tt = dashSel?.dashTrackId != null ? shk.getTextTracks().find((t) => t.id === dashSel.dashTrackId) : undefined;
-      // Shaka 5: selecting a track turns text on; null turns it off (no more visibility toggle).
-      shk.selectTextTrack(tt ?? null);
-    }
-
-    if (v) {
-      for (let i = 0; i < v.textTracks.length; i++) {
-        const tt = v.textTracks[i];
-        const isNativeSelected =
-          (prim?.origin === "native" && prim.nativeTrack === tt) ||
-          (sec?.origin === "native" && sec.nativeTrack === tt);
-        if (!hls) {
-          tt.mode = isNativeSelected ? "hidden" : "disabled";
-        } else if (tt.mode === "showing") {
-          tt.mode = "hidden";
-        }
-      }
-    }
+    pc.text.choose(prim, sec);
 
     if (prim) void ensureTrackLoaded(prim);
     if (sec) void ensureTrackLoaded(sec);
-  }, [ensureTrackLoaded]);
+  }, [pc, ensureTrackLoaded]);
 
   const chooseSub = useCallback((id: string | null) => {
     manualSub.current = true;
@@ -474,7 +397,7 @@ export function useSubtitles(ctx: SubtitlesContext) {
         : { enabled: false },
     );
     flash(`Subtitles: ${t ? t.label : "Off"}`);
-  }, [applySubPair, persistTrackMemory]);
+  }, [flash, applySubPair, persistTrackMemory]);
 
   const chooseSecondary = useCallback((id: string | null) => {
     manualSecondary.current = true;
@@ -488,7 +411,7 @@ export function useSubtitles(ctx: SubtitlesContext) {
     const baseLang = t ? langBase(t.lang) : "";
     persistTrackMemory({ secondaryLang: baseLang && baseLang !== "und" ? baseLang : "" });
     flash(t ? `Dual subtitle: ${t.label}` : "Dual subtitle off");
-  }, [applySubPair, persistTrackMemory]);
+  }, [flash, applySubPair, persistTrackMemory]);
 
   const findPreferredSub = useCallback((list: UnifiedSubTrack[], p: SubPref) => {
     if (!list.length) return undefined;
@@ -527,9 +450,6 @@ export function useSubtitles(ctx: SubtitlesContext) {
       Object.fromEntries(Object.entries(data).filter(([id, d]) => !d.loading && (sameStream || (sameTitle && id.startsWith(ONLINE_ID)))));
     subsIdentityRef.current = streamIdentityRef.current;
 
-    setHlsReady(false);
-    setHlsSubsState({ url: activeCurUrl, tracks: [] });
-    setNativeSubsState({ url: activeCurUrl, tracks: [] });
     setOnlineSubsState((prev) => ({ url: activeCurUrl, tracks: sameTitle ? prev.tracks : [] }));
     setTrackDataState((prev) => ({ url: activeCurUrl, data: kept(prev.data) }));
     setOnlineResults([]);
@@ -621,7 +541,7 @@ export function useSubtitles(ctx: SubtitlesContext) {
     }
 
     applySubPair(prim?.id ?? null, sec?.id ?? null);
-  }, [activeCurUrl, trackStructureKey, subMemoryKey, audio, originalLanguage, applySubPair, chooseSub, chooseSecondary, findPreferredSub, findSecondaryForLang]);
+  }, [showMemoryKey, activeCurUrl, trackStructureKey, subMemoryKey, audio, originalLanguage, applySubPair, chooseSub, chooseSecondary, findPreferredSub, findSecondaryForLang]);
 
   // The same stream opened anew (a reconnect, a repaired freeze, a fresh link) lists the same tracks
   // on a new player, which shows none of them until it is told which one again.
@@ -662,7 +582,7 @@ export function useSubtitles(ctx: SubtitlesContext) {
       return;
     }
     chooseSub(findPreferredSub(list, prefRef.current)?.id ?? null);
-  }, [applySubPair, chooseSub, findPreferredSub, persistTrackMemory]);
+  }, [flash, applySubPair, chooseSub, findPreferredSub, persistTrackMemory]);
 
   const cycleSub = useCallback(() => {
     const list = subTracksRef.current;
@@ -678,7 +598,7 @@ export function useSubtitles(ctx: SubtitlesContext) {
     const i = list.findIndex((t) => t.id === curId);
     const next = i >= 0 && i + 1 < list.length ? list[i + 1].id : null;
     chooseSub(next);
-  }, [chooseSub]);
+  }, [flash, chooseSub]);
 
   const addSubtitleFiles = useCallback(async (files: FileList | File[]) => {
     const all = Array.from(files);
@@ -717,7 +637,7 @@ export function useSubtitles(ctx: SubtitlesContext) {
       setAddedSubs((curList) => [...curList, ...loadedTracks]);
       flash(loadedTracks.length === 1 ? `Loaded subtitle: ${loadedTracks[0].label}` : `Loaded ${loadedTracks.length} subtitle files`);
     }
-  }, []);
+  }, [flash]);
 
   const nudge = useCallback((delta: number) => {
     if (timingShiftUnsupportedRef.current) {
@@ -729,7 +649,9 @@ export function useSubtitles(ctx: SubtitlesContext) {
     setOffset(n);
     persistTrackMemory({ offsetSec: n });
     flash(`Subtitle timing ${n > 0 ? "+" : ""}${n.toFixed(1)}s`);
-  }, [persistTrackMemory]);
+  }, [flash, persistTrackMemory]);
+
+  const syncOffset = useCallback((to: number) => nudge(to - offsetRef.current), [nudge]);
 
   const resetOffset = useCallback(() => {
     if (timingShiftUnsupportedRef.current) {
@@ -740,7 +662,7 @@ export function useSubtitles(ctx: SubtitlesContext) {
     setOffset(0);
     persistTrackMemory({ offsetSec: 0 });
     flash("Subtitle timing reset (0.0s)");
-  }, [persistTrackMemory]);
+  }, [flash, persistTrackMemory]);
 
   const nudgeSecondary = useCallback((delta: number) => {
     const n = Math.round((secOffsetRef.current + delta) * 10) / 10;
@@ -748,14 +670,14 @@ export function useSubtitles(ctx: SubtitlesContext) {
     setSecOffset(n);
     persistTrackMemory({ secondaryOffsetSec: n });
     flash(`Second subtitle timing ${n > 0 ? "+" : ""}${n.toFixed(1)}s`);
-  }, [persistTrackMemory]);
+  }, [flash, persistTrackMemory]);
 
   const resetSecondaryOffset = useCallback(() => {
     secOffsetRef.current = 0;
     setSecOffset(0);
     persistTrackMemory({ secondaryOffsetSec: 0 });
     flash("Second subtitle timing reset (0.0s)");
-  }, [persistTrackMemory]);
+  }, [flash, persistTrackMemory]);
 
   const readOptionalSubdlApiKey = useCallback((): string | undefined => {
     try {
@@ -812,7 +734,7 @@ export function useSubtitles(ctx: SubtitlesContext) {
             episode: epOverride?.episode ?? epNumber,
             languages,
             preferHearingImpaired: prefRef.current.preferHearingImpaired,
-            localPath: customQuery ? undefined : curRef.current?.localPath,
+            localPath: customQuery ? undefined : pc.snap.source?.localPath,
             subdlApiKey: readOptionalSubdlApiKey(),
           },
           ctl.signal,
@@ -831,7 +753,7 @@ export function useSubtitles(ctx: SubtitlesContext) {
         }
       }
     },
-    [media?.tmdbId, media?.imdbId, media?.anilistId, media?.malId, media?.key, media?.title, media?.originalTitle, media?.year, media?.kind, title, epSeason, epNumber, readOptionalSubdlApiKey],
+    [pc, media?.tmdbId, media?.imdbId, media?.anilistId, media?.malId, media?.key, media?.title, media?.originalTitle, media?.year, media?.kind, title, epSeason, epNumber, readOptionalSubdlApiKey],
   );
 
   const loadOnlineResult = useCallback(async (res: OnlineSubtitleResult, asSecondary: boolean) => {
@@ -885,12 +807,12 @@ export function useSubtitles(ctx: SubtitlesContext) {
         setLoadingOnlineId((curId) => (curId === res.id ? null : curId));
       }
     }
-  }, [loadedOnlineMap, chooseSub, chooseSecondary, patchTrackData, appendOnlineSub]);
+  }, [flash, loadedOnlineMap, chooseSub, chooseSecondary, patchTrackData, appendOnlineSub]);
 
   const canSaveSidecar = Boolean(!isEmbed && cur?.localPath && isTauri());
 
   const saveSidecar = useCallback(async (track: UnifiedSubTrack) => {
-    const videoPath = curRef.current?.localPath;
+    const videoPath = pc.snap.source?.localPath;
     if (!videoPath || savingTrackId) return;
     setSavingTrackId(track.id);
     try {
@@ -940,17 +862,18 @@ export function useSubtitles(ctx: SubtitlesContext) {
     } finally {
       if (mountedRef.current) setSavingTrackId(null);
     }
-  }, [savingTrackId]);
+  }, [pc, flash, savingTrackId]);
 
+  const curKind = cur?.kind;
   // Optional auto-fetch online subtitles when enabled, subtitles aren't off, and candidate lacks user's language.
   useEffect(() => {
     const mem = subMemoryKey ? loadSubTrackMemory(subMemoryKey) : null;
-    if (!cur || isEmbed || !pref.autoFetchOnline) return;
+    if (!activeCurUrl || isEmbed || !pref.autoFetchOnline) return;
     if (typeof navigator !== "undefined" && navigator.onLine === false) return;
     if (mem?.enabled === false || (pref.mode === "off" && mem?.enabled !== true)) return;
-    if ((cur.kind === "hls" || cur.kind === "dash") && !hlsReady) return;
+    if ((curKind === "hls" || curKind === "dash") && !manifestReady) return;
     const wantLang = langBase(pref.lang || "en");
-    const fetchKey = `${cur.url}::${wantLang}`;
+    const fetchKey = `${activeCurUrl}::${wantLang}`;
     if (autoFetchedRef.current.has(fetchKey)) return;
     if (manualSub.current) return;
 
@@ -967,7 +890,7 @@ export function useSubtitles(ctx: SubtitlesContext) {
         return;
       }
       const qTitle = (media?.title || title || "").trim();
-      const localPath = curRef.current?.localPath;
+      const localPath = pc.snap.source?.localPath;
       if (!qTitle && !media?.tmdbId && !media?.imdbId && !localPath) return;
       autoFetchedRef.current.add(fetchKey);
       const kind: "movie" | "tv" | "anime" | undefined =
@@ -1033,7 +956,7 @@ export function useSubtitles(ctx: SubtitlesContext) {
       window.clearTimeout(timer);
       ctl.abort();
     };
-  }, [cur?.url, cur?.localPath, cur?.kind, isEmbed, hlsReady, subMemoryKey, pref.autoFetchOnline, pref.mode, pref.lang, media?.tmdbId, media?.imdbId, media?.title, media?.year, media?.kind, title, epSeason, epNumber, patchTrackData, appendOnlineSub, readOptionalSubdlApiKey]);
+  }, [pc, flash, activeCurUrl, curKind, isEmbed, manifestReady, subMemoryKey, pref.autoFetchOnline, pref.mode, pref.lang, media?.tmdbId, media?.imdbId, media?.title, media?.year, media?.kind, title, epSeason, epNumber, patchTrackData, appendOnlineSub, readOptionalSubdlApiKey]);
 
   const findHlsTextTrack = useCallback((v: HTMLVideoElement, track: UnifiedSubTrack, activeHlsIndex: number): TextTrack | null => {
     const vTracks = Array.from(v.textTracks).filter((t) => t.kind === "subtitles" || t.kind === "captions");
@@ -1049,7 +972,7 @@ export function useSubtitles(ctx: SubtitlesContext) {
   }, [hlsSubs.length]);
 
   const evaluateCues = useCallback(() => {
-    const v = video.current;
+    const v = pc.video.current;
     if (!v || isEmbed) {
       if (lastSigRef.current.prim || lastSigRef.current.sec) {
         lastSigRef.current = { prim: "", sec: "" };
@@ -1066,8 +989,8 @@ export function useSubtitles(ctx: SubtitlesContext) {
     const list = subTracksRef.current;
     const primTrack = selectedSubRef.current ? list.find((t) => t.id === selectedSubRef.current) : undefined;
     const secTrack = secondarySubRef.current ? list.find((t) => t.id === secondarySubRef.current) : undefined;
-    const tSec = (mediaOffsetRef?.current ?? 0) + (v.currentTime || 0);
-    const hls = hlsRef.current;
+    const tSec = pc.snap.mediaOffset + (v.currentTime || 0);
+    const hlsTrack = pc.text.hlsTrack;
 
     const resolve = (track: UnifiedSubTrack | undefined, offSec: number): { cues: SubtitleCue[]; activeFallback: boolean } => {
       if (!track) return { cues: [], activeFallback: false };
@@ -1078,10 +1001,10 @@ export function useSubtitles(ctx: SubtitlesContext) {
         const { cues, usingActiveFallback } = textTrackToCues(track.nativeTrack, track.id);
         return { cues: usingActiveFallback ? cues : activeCuesAt(cues, tSec, offSec), activeFallback: usingActiveFallback };
       }
-      if (track.origin === "hls" && hls) {
-        const tt = findHlsTextTrack(v, track, hls.subtitleTrack);
+      if (track.origin === "hls" && hlsTrack !== undefined) {
+        const tt = findHlsTextTrack(v, track, hlsTrack);
         if (!tt) return { cues: [], activeFallback: false };
-        if (tt.mode === "disabled" && track.hlsIndex === hls.subtitleTrack) tt.mode = "hidden";
+        if (tt.mode === "disabled" && track.hlsIndex === hlsTrack) tt.mode = "hidden";
         if (tt.mode === "showing") tt.mode = "hidden";
         const { cues, usingActiveFallback } = textTrackToCues(tt, track.id);
         return { cues: usingActiveFallback ? cues : activeCuesAt(cues, tSec, offSec), activeFallback: usingActiveFallback };
@@ -1110,13 +1033,24 @@ export function useSubtitles(ctx: SubtitlesContext) {
       lastSigRef.current.sec = secSig;
       setActiveSecondaryCues(nextSec);
     }
-  }, [isEmbed, findHlsTextTrack]);
+  }, [pc, isEmbed, findHlsTextTrack]);
   const evaluateCuesRef = useRef(evaluateCues);
   evaluateCuesRef.current = evaluateCues;
 
+  // Lines the player library reads from the stream itself: DASH ones come parsed, HLS ones are in the
+  // element's text track, where the cue engine finds them.
+  useEffect(
+    () =>
+      pc.text.subscribe({
+        cues: (id, cues) => patchTrackData(activeCurUrlRef.current, id, { cues, format: "vtt", loading: false }),
+        loaded: () => evaluateCuesRef.current(),
+      }),
+    [pc, patchTrackData],
+  );
+
   // Unified Cue Engine: syncs <video>.textTracks, cuechange events, seeked, and active playback cadence.
   useEffect(() => {
-    const v = video.current;
+    const v = pc.video.current;
     if (!v || isEmbed) return;
     let boundPrimary: TextTrack | null = null;
     let boundSecondary: TextTrack | null = null;
@@ -1125,12 +1059,13 @@ export function useSubtitles(ctx: SubtitlesContext) {
     const syncTextTrackBindings = () => {
       const primTrack = selectedSubRef.current ? subTracksRef.current.find((t) => t.id === selectedSubRef.current) : undefined;
       const secTrack = secondarySubRef.current ? subTracksRef.current.find((t) => t.id === secondarySubRef.current) : undefined;
-      const hls = hlsRef.current;
+      const hlsTrack = pc.text.hlsTrack;
+      const hls = hlsTrack !== undefined;
 
       const resolveTt = (t: UnifiedSubTrack | undefined): TextTrack | null => {
         if (!t) return null;
         if (t.origin === "native" && t.nativeTrack) return t.nativeTrack;
-        if (t.origin === "hls" && hls) return findHlsTextTrack(v, t, hls.subtitleTrack);
+        if (t.origin === "hls" && hlsTrack !== undefined) return findHlsTextTrack(v, t, hlsTrack);
         return null;
       };
 
@@ -1178,20 +1113,20 @@ export function useSubtitles(ctx: SubtitlesContext) {
       boundPrimary?.removeEventListener("cuechange", run);
       boundSecondary?.removeEventListener("cuechange", run);
     };
-  }, [cur?.url, videoGen, isEmbed, selectedSub, secondarySub, findHlsTextTrack]);
+  }, [pc, activeCurUrl, videoGen, isEmbed, selectedSub, secondarySub, findHlsTextTrack]);
 
   // Cue sync while playing. Tracks with parsed cues (files, online and stream subtitles) sleep
   // until the next cue boundary instead of waking every 60 ms; HLS / native text tracks, whose cue
   // lists grow as segments load, keep the 60 ms cadence. Seeks and speed changes resync at once.
   useEffect(() => {
-    const v = video.current;
+    const v = pc.video.current;
     if (isEmbed || !playing || !v || (!selectedSub && !secondarySub)) return;
     let timer: number | undefined;
     let alive = true;
     const delayMs = (): number => {
       const list = subTracksRef.current;
       const ids = [selectedSubRef.current, secondarySubRef.current].filter((id): id is string => !!id);
-      const t = (mediaOffsetRef?.current ?? 0) + (v.currentTime || 0);
+      const t = pc.snap.mediaOffset + (v.currentTime || 0);
       let boundary = Infinity;
       for (const id of ids) {
         const track = list.find((x) => x.id === id);
@@ -1222,7 +1157,7 @@ export function useSubtitles(ctx: SubtitlesContext) {
       v.removeEventListener("seeked", resync);
       v.removeEventListener("ratechange", resync);
     };
-  }, [isEmbed, playing, selectedSub, secondarySub, offset, secOffset, trackData]);
+  }, [pc, isEmbed, playing, videoGen, selectedSub, secondarySub, offset, secOffset, trackData]);
 
   // Dual subtitles from two HLS tracks: hls.js loads only one subtitle track, so the other is
   // fetched beside it (lib/hlsSideSubs) and handed to the cue engine as parsed cues.
@@ -1234,17 +1169,16 @@ export function useSubtitles(ctx: SubtitlesContext) {
     return undefined;
   }, [selectedSub, secondarySub, hlsSubs]);
   useEffect(() => {
-    const v = video.current;
-    const hls = hlsRef.current;
+    const v = pc.video.current;
     const track = sideHlsTrack;
-    if (!v || !hls || !track || track.hlsIndex == null) return;
-    const playlistUrl = hls.subtitleTracks[track.hlsIndex]?.url;
+    if (!v || !track || track.hlsIndex == null) return;
+    const playlistUrl = pc.text.hlsPlaylist(track.hlsIndex);
     if (!playlistUrl) return;
     const activeUrl = activeCurUrlRef.current;
     patchTrackData(activeUrl, track.id, { loading: true });
     const loader = createHlsSideLoader({
       playlistUrl,
-      getInitPtsSec: () => initPtsRef.current,
+      getInitPtsSec: () => pc.text.initPts,
       onCues: (cues) => {
         if (activeCurUrlRef.current !== activeUrl) return;
         patchTrackData(activeUrl, track.id, { cues, format: "vtt", loading: false });
@@ -1265,7 +1199,7 @@ export function useSubtitles(ctx: SubtitlesContext) {
       v.removeEventListener("timeupdate", onTime);
       v.removeEventListener("seeked", onTime);
     };
-  }, [sideHlsTrack, activeCurUrl, videoGen, patchTrackData]);
+  }, [pc, sideHlsTrack, activeCurUrl, videoGen, patchTrackData]);
 
   // Re-evaluate immediately when offset, selection, or cached parsed cues change (even while paused).
   useEffect(() => {
@@ -1282,5 +1216,54 @@ export function useSubtitles(ctx: SubtitlesContext) {
     trackCtlsRef.current.clear();
   }, []);
 
-  return { activeCurUrlRef, activePrimaryCues, activeSecondaryCues, addSubtitleFiles, attachIdentityRef, audioTracks, canSaveSidecar, chooseSecondary, chooseSub, dragDepthRef, dragOverSub, epNumber, epSeason, evaluateCuesRef, keepPausedRef, lastActiveSubRef, loadOnlineResult, loadedOnlineMap, loadingOnlineId, manualAudio, nudge, nudgeSecondary, offset, offsetRef, onlineError, onlineLoading, onlineResults, onlineSearched, patchPref, patchTrackData, pref, resetOffset, resetSecondaryOffset, saveSidecar, savedTrackIds, savingTrackId, searchOnline, secOffset, secondarySub, secondarySubRef, selectedAudioTrack, selectedSub, selectedSubRef, setAudioTracks, setDragOverSub, setHlsReady, setHlsSubs, setNativeSubs, setSelectedAudioTrack, streamIdentityRef, subTracks, timingShiftUnsupported, toggleSub, trackData, cycleSub };
+  const primTrack = selectedSub ? subTracks.find((t) => t.id === selectedSub) : undefined;
+  const secTrack = secondarySub ? subTracks.find((t) => t.id === secondarySub) : undefined;
+  const isAss = (t: UnifiedSubTrack | undefined) => Boolean(t && (t.format === "ass" || t.format === "ssa") && t.raw);
+  // Subtitles toggled off with C: keep handing the overlay the ASS track it was rendering (marked
+  // disabled), so it hides the renderer instead of destroying and later reloading its WASM worker.
+  const parked = primTrack ? undefined : subTracks.find((t) => t.id === lastActiveSubRef.current?.prim);
+  const overlayAss = [primTrack, parked].find(isAss);
+
+  return {
+    pref,
+    patchPref,
+    epSeason,
+    epNumber,
+    subTracks,
+    selectedSub,
+    secondarySub,
+    primTrack,
+    secTrack,
+    isPrimAss: isAss(primTrack),
+    overlayAss,
+    hasSubtitle: () => !!(selectedSubRef.current || secondarySubRef.current),
+    activePrimaryCues,
+    activeSecondaryCues,
+    chooseSub,
+    chooseSecondary,
+    toggleSub,
+    cycleSub,
+    addSubtitleFiles,
+    offset,
+    secOffset,
+    timingShiftUnsupported,
+    nudge,
+    resetOffset,
+    nudgeSecondary,
+    resetSecondaryOffset,
+    /** The transcript's "sync here": this is the offset it should be, not a change to it. */
+    syncOffset,
+    canSaveSidecar,
+    saveSidecar,
+    savingTrackId,
+    savedTrackIds,
+    onlineResults,
+    onlineLoading,
+    onlineSearched,
+    onlineError,
+    searchOnline,
+    loadOnlineResult,
+    loadingOnlineId,
+    loadedOnlineMap,
+  };
 }
