@@ -383,6 +383,8 @@ const router = createHashRouter([
   {
     element: <Shell />,
     errorElement: <RouteCrash />,
+    // Shown alone while the page the app opens on is still loading its code.
+    hydrateFallbackElement: <div className="app" />,
     children: [
       { path: "/", element: <Home /> },
       { path: "/movies", lazy: () => pages.browse().then((m) => ({ element: <m.Browse key="movie" kind="movie" /> })) },
@@ -399,5 +401,7 @@ const router = createHashRouter([
 ]);
 
 export default function App() {
-  return <RouterProvider router={router} fallbackElement={<div className="app" />} />;
+  // Page changes stay plain, urgent updates: the scroll and direction effects in Shell must run inside
+  // the view transition's update, not whenever React gets round to a low-priority one.
+  return <RouterProvider router={router} useTransitions={false} />;
 }
