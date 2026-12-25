@@ -92,7 +92,7 @@ export const Art = memo(function Art({
 
   const loaded = loadedSrc === src;
   const failed = failedSrc === src;
-  const hue = media.hue ?? hash(media.key) % 360;
+  const hue = hueOf(media);
   // While the image loads, the frame takes the artwork's own dominant colour when the catalog
   // gives one, so the picture fades in over its colour rather than an unrelated tint.
   const tint = media.color && HEX.test(media.color) ? media.color : undefined;
@@ -195,6 +195,9 @@ export const Art = memo(function Art({
     </div>
   );
 });
+
+/** The colour a title without artwork is given. */
+export const hueOf = (m: Pick<Media, "key" | "hue">) => m.hue ?? hash(m.key) % 360;
 
 function hash(s: string) {
   let h = 0;

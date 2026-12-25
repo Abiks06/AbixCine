@@ -1,5 +1,5 @@
 import { keepSleepTimer } from "./lib/sleepTimer";
-import { Component, type ErrorInfo, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Component, type ErrorInfo, lazy, type ReactNode, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { createHashRouter, isRouteErrorResponse, Outlet, RouterProvider, useLocation, useNavigationType, useRouteError } from "react-router-dom";
@@ -28,6 +28,7 @@ import { getLogPath, installErrorLog, isChunkLoadError, logFrontendError, reload
 import { installTvMode, setTvMode } from "./lib/tvMode";
 import { Auth } from "./pages/Auth";
 import { Home } from "./pages/Home";
+import { useNewLook } from "./stage/look";
 
 /**
  * Every screen but Home is its own chunk. The router's `lazy` waits for the chunk before it
@@ -42,7 +43,11 @@ const pages = {
   list: () => import("./pages/MyList"),
   settings: () => import("./pages/Settings"),
   watch: () => import("./pages/Watch"),
+  stage: () => import("./pages/StageTest"),
 };
+/** The picture behind the new look (src/stage). Nothing of it loads while the switch is off. */
+const StageHost = lazy(() => import("./stage/StageHost").then((m) => ({ default: m.StageHost })));
+
 function preloadPages() {
   const order = [pages.title, pages.browse, pages.search, pages.library, pages.list, pages.settings, pages.watch];
   const idle = (fn: () => void) =>
@@ -175,6 +180,7 @@ function PersonHost() {
 function Shell() {
   const loc = useLocation();
   const s = useSettings();
+  const look = useNewLook();
   const { user, guest } = useAuth();
   const inApp = !!user || !!guest;
   const watching = loc.pathname.startsWith("/watch/");
@@ -353,6 +359,7 @@ function Shell() {
   return (
     <div ref={app} className={`app ${watching ? "is-watching" : ""}`}>
       <div className="light" aria-hidden />
+      {look && inApp && !watching && <Suspense><StageHost /></Suspense>}
       <Splash skip={SKIP_SPLASH} />
       <SignOutDialog />
       {!inApp ? (
@@ -395,6 +402,7 @@ const router = createHashRouter([
       { path: "/search", lazy: () => pages.search().then((m) => ({ Component: m.Search })) },
       { path: "/settings", lazy: () => pages.settings().then((m) => ({ Component: m.Settings })) },
       { path: "/title/:key", lazy: () => pages.title().then((m) => ({ Component: m.Title })) },
+      { path: "/stage", lazy: () => pages.stage().then((m) => ({ Component: m.StageTest })) },
       { path: "/watch/:key", lazy: () => pages.watch().then((m) => ({ Component: m.Watch })) },
     ],
   },

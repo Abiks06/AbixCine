@@ -32,6 +32,7 @@ export const SETTINGS: readonly SettingRef[] = [
   ...inSection("appearance", [
     ["Appearance & Theme", "colour color dark light mode palette"],
     ["Dynamic poster light", "glow ambient accent colour color"],
+    ["New look (early test)", "redesign picture preview beta"],
   ]),
   ...inSection("playback", [
     ["Anime audio", "sub dub language japanese english"],

@@ -1,9 +1,12 @@
+import { Link } from "react-router-dom";
 import { updateSettings, useSettings } from "../../lib/settings";
 import { resolveTheme, THEMES } from "../../lib/themes";
+import { setNewLook, useNewLook } from "../../stage/look";
 
 /** Theme and the light that follows the artwork. */
 export function AppearanceSettings() {
   const s = useSettings();
+  const look = useNewLook();
   return (
     <section className="panel" id="appearance">
       <h2>Appearance &amp; Theme</h2>
@@ -49,6 +52,14 @@ export function AppearanceSettings() {
           onChange={(e) => updateSettings({ dynamicLight: e.target.checked })}
         />
       </label>
+      <label className="setting-line toggle">
+        <div>
+          <strong>New look (early test)</strong>
+          <span className="muted">Try the full-window picture on a test page. Home and the other pages stay as they are. On this PC only.</span>
+        </div>
+        <input type="checkbox" className="switch" checked={look} onChange={(e) => setNewLook(e.target.checked)} />
+      </label>
+      {look && <Link className="btn glass sm" to="/stage">Open the picture test</Link>}
     </section>
   );
 }
