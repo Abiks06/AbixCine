@@ -272,7 +272,12 @@ export class Stage {
   /* ------------------------------------------------------------ the picture */
 
   async show(shot: Shot, { from = [0.5, 0.7], way = 0 }: Entrance = {}) {
-    if (shot.key === this.shownKey || this.visiting) return;
+    if (this.visiting) {
+      // Another page may want another picture before the guest has arrived: it arrives in that one.
+      if (this.leaving && this.leaving.key !== shot.key) await this.leave(shot);
+      return;
+    }
+    if (shot.key === this.shownKey) return;
     const mine = ++this.turn;
     clearTimeout(this.rest);
     const picture = await this.firstOf(shot);

@@ -215,6 +215,21 @@ describe("the stage", () => {
       expect(stage).toMatchObject({ showing: "a", hosting: true });
     });
 
+    it("arrives in the title they went on to, not the one it was flying into", async () => {
+      const { stage, g } = await enter();
+      let slow!: (p: Picture) => void;
+      openPicture.mockImplementation((src: string) => (src === "slow.jpg" ? new Promise((r) => (slow = r)) : Promise.resolve(picture(src))));
+      const leaving = stage.leave(shot("b", "slow.jpg"));
+      g.arrival = 1;
+      play(5);
+      await stage.show(shot("c", "c.jpg"));
+      slow(picture("slow.jpg"));
+      await leaving;
+      play(400);
+      expect(stage.showing).toBe("c");
+      expect(stage.hosting).toBe(false);
+    });
+
     it("hands the graphics card back to it after a reset, and sends it away when resets don't stop", async () => {
       const { stage, canvas, g } = await enter();
       canvas()!.dispatchEvent(event("webglcontextlost"));

@@ -63,9 +63,13 @@ export function SeeAll(props: Props) {
     if (!stage || !origin) return false;
     const now = performance.now();
     if (wall && stage.hosting) {
-      // Asked for again while it was still leaving.
+      // Asked for again while it was still leaving: by this page, or by Back from the title's.
+      opened = null;
+      wall.onChoose = setAt;
+      wall.onWake = stage.poke;
       stage.stay();
       wall.cam.turnBack(now);
+      setAt(wall.at(wall.cam.sel));
       return true;
     }
     const back = wall !== null && opened !== null && stage.showing === opened;
