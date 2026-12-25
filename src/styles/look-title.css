@@ -1,0 +1,188 @@
+/* =========================================================
+   AbixCine — the new look's title page (src/title/page). The picture, the words over it and the rows
+   are Home's own (look.css); here is what only a title has.
+   ========================================================= */
+
+/* The picture stays where it is from page to page: only the words over it change. */
+:root:has(.app.look .stage)::view-transition-old(root) { animation: none; }
+:root:has(.app.look .stage)::view-transition-new(root) { animation: 260ms var(--ease) both vtFade; }
+
+/* Episodes say what they are about, so their row is taller. */
+.nt { --tall: 46px; }
+.nt.shows { --deck: calc(var(--row) + var(--tall) + var(--head) + 6px); }
+.nt .nh-row.for-episodes { height: calc(var(--row) + var(--tall)); }
+.nt .nh-row.for-people { height: calc(var(--row) + 24px); }
+/* A row can arrive above the one in view. Snapping or anchoring would follow the old one down, so the page
+   does the settling itself. */
+.nt .nh-rows { overflow-anchor: none; scroll-snap-type: none; }
+/* The last row can come all the way up too. */
+.nt .nh-rows::after { content: ""; display: block; height: calc(var(--deck) - var(--row)); }
+/* Options of a download open upwards, over the words. */
+.nt .nh-rows:has(.ep-dl-ctrl.open) { z-index: 3; }
+.nt-cards { display: contents; }
+.nt-cards.swap .nh-line { transition: opacity 0.2s; }
+.nt-cards.out .nh-line { opacity: 0.25; }
+
+.nt-back { position: absolute; z-index: 3; left: calc(var(--gut) - 12px); top: calc(var(--top) + 4px); display: flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 14px 0 8px; border-radius: 12px; font-weight: 600; text-shadow: 0 0 14px var(--stage-shade), 0 0 3px var(--stage-shade); transition: background-color 0.2s; }
+.nt-back svg { filter: drop-shadow(0 0 5px var(--stage-shade)); }
+.nt-back:hover { background-color: var(--mat-thin); }
+
+/* First view */
+.nt .nh-play:disabled, .nt .nh-side:disabled { opacity: 0.6; cursor: default; }
+.nt .nh-play { position: relative; overflow: hidden; }
+.nt-part { position: absolute; left: 0; right: 0; bottom: 0; height: 5px; background: rgb(0 0 0 / 0.18); }
+.nt-part i { display: block; height: 100%; background: rgb(0 0 0 / 0.72); transform-origin: left; }
+.nt-fail { font-size: 17px; }
+.nt .sd { border-radius: 12px; }
+.nt .sd :is(button, .th2) { height: 44px; border-radius: 9px; font: 700 15px/1 var(--f-look); }
+
+/* What stands above the episodes */
+.nt-head { display: flex; align-items: center; gap: 8px; height: var(--head); padding: 0 var(--gut); }
+.nt .nt-head h2 { height: auto; padding: 0; flex: none; }
+.nt-pick { display: flex; align-items: center; gap: 4px; min-height: 40px; margin-left: -12px; padding: 0 8px 0 12px; border-radius: 10px; font: inherit; transition: background-color 0.2s; }
+.nt-pick:hover, .nt-pick[aria-expanded="true"] { background-color: rgb(255 255 255 / 0.16); }
+.nt-pick svg { transform: rotate(90deg); }
+.nt-jump { display: flex; align-items: center; gap: 8px; height: 40px; margin-left: 10px; padding: 0 12px; border-radius: 10px; background-color: color-mix(in srgb, color-mix(in oklab, var(--stage-shade, #0a0908) 84%, #fff) 84%, transparent); }
+.nt-jump input { width: 8.5em; height: 100%; background: none; border: 0; outline: 0; font: 500 15px/1 var(--f-look); color: #fff; }
+.nt-jump input::placeholder { color: rgb(255 255 255 / 0.8); }
+.nt .nt-jump input:focus-visible { outline: none; }
+.nt-jump:focus-within { box-shadow: 0 0 0 3px #fff; }
+.nt-gap { flex: 1; }
+.nt-tool { position: relative; overflow: hidden; flex: none; display: flex; align-items: center; justify-content: center; gap: 8px; min-width: 40px; min-height: 40px; padding: 0 12px; border-radius: 10px; font-size: 15px; font-weight: 600; white-space: nowrap; color: #fff; background-color: color-mix(in srgb, var(--stage-shade, #0a0908) 72%, transparent); transition: background-color 0.2s, color 0.2s; }
+.nt-tool:hover { background-color: color-mix(in oklab, var(--stage-shade, #0a0908) 80%, #fff); }
+.nt-tool.on { color: var(--stage-light, #f3efe6); }
+/* How far the season's download is, along the foot of its button. */
+.nt-tool[style*="--part"]::after { content: ""; position: absolute; left: 12px; right: 12px; bottom: 3px; height: 3px; border-radius: 3px; background: currentColor; transform: scaleX(var(--part)); transform-origin: left; transition: transform 0.4s; }
+.nt-none { display: flex; align-items: center; gap: 16px; padding: 9px var(--gut) 0; font-size: 17px; }
+
+/* Cards. Here the focus is the choice: nothing is picked by resting on it. */
+.nt .nh-card:hover .nh-pic { transform: scale(1.02); }
+.nt :is(.nh-card, [data-hit]):focus-visible { outline: none; }
+.nt :is(.nh-card:focus-visible, [data-hit]:focus-visible) .nh-pic { transform: scale(1.035); box-shadow: 0 0 0 4px #fff; }
+.nt .nh-card:hover .nh-note { color: #fff; }
+.ne-card { position: relative; }
+.ne-card > button, .ne-page { display: block; width: 100%; text-align: left; }
+.ne-card img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.ne-card img.dim { opacity: 0.5; }
+.ne-card.current .nh-pic { box-shadow: 0 0 0 3px var(--stage-light, #f3efe6); }
+.nt .ne-card.current .nh-note { color: var(--stage-light, #f3efe6); font-weight: 600; }
+.ne-about { margin-top: 3px; font-size: 15px; line-height: 1.4; color: rgb(255 255 255 / 0.82); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.nh-marks i { padding: 5px 7px; border-radius: 8px; background: rgb(0 0 0 / 0.62); font: 600 13px/14px var(--f-look); }
+.ne-page .nh-pic { display: grid; place-items: center; background: color-mix(in oklab, var(--stage-shade, #0a0908) 88%, #fff); }
+
+/* What can be done with an episode shows on the one they are on or point at. Hidden, it is no stop for Tab. */
+.ne-acts { position: absolute; z-index: 3; top: 8px; right: 8px; display: flex; align-items: center; gap: 6px; opacity: 0; visibility: hidden; transition: opacity 0.16s; }
+.ne-card:is(:hover, :focus-within) .ne-acts, .ne-acts:has(.open) { opacity: 1; visibility: visible; }
+.ne-card:is(:hover, :focus-within) .nh-marks { opacity: 0; }
+.nt .ne-acts :is(.ne-act, .ep-dl-ring) { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 10px; border: 0; color: #fff; background-color: rgb(0 0 0 / 0.7); transition: background-color 0.2s; }
+.nt .ne-acts :is(.ne-act, .ep-dl-ring):hover { background-color: rgb(0 0 0 / 0.92); }
+.ne-act.on { color: var(--stage-light, #f3efe6); }
+.nt .ne-acts .ep-dl-saved-pill { height: 40px; padding: 0 12px; border-radius: 10px; border: 0; font: 600 14px/1 var(--f-look); color: #fff; background-color: rgb(0 0 0 / 0.7); }
+.nt .ne-acts .ep-dl-pop { position: fixed; inset: auto var(--pop-right) var(--pop-bottom) auto; }
+
+/* People are square */
+.nt .np-card { flex-basis: calc(var(--cw) * 0.5625); text-align: left; }
+.np-card .nh-pic { display: grid; place-items: center; aspect-ratio: 1; }
+.np-card .nh-pic::after { display: none; }
+.np-card img { width: 100%; height: 100%; object-fit: cover; object-position: 50% 20%; }
+.np-card .nh-pic i { font-style: normal; font-size: 40px; font-weight: 600; color: rgb(255 255 255 / 0.7); }
+.np-card .nh-note + .nh-note { margin-top: 0; }
+.np-card .nh-note.on { font-weight: 600; color: #fff; }
+
+/* It couldn't be loaded: the picture behind may be another title's, so it steps back. */
+.nt.failed { background: color-mix(in srgb, var(--stage-shade, #0a0908) 82%, transparent); }
+.nt.failed h1 { font-size: clamp(2rem, 4vw, 3.4rem); line-height: 1.05; font-weight: 700; letter-spacing: -0.035em; }
+
+/* ---------- over the page ---------- */
+.nt-over { font: 500 16px/1.45 var(--f-look); letter-spacing: 0; }
+.nt-over :focus-visible { outline: 3px solid #fff; outline-offset: 2px; border-radius: 12px; }
+.nt-scrim { position: fixed; inset: 0; z-index: var(--z-modal); }
+.nt-scrim.dim { background: rgb(0 0 0 / 0.36); animation: fade 0.25s; transition: opacity 0.2s; }
+.nt-scrim.leaving { opacity: 0; pointer-events: none; }
+.nt-sheet { position: absolute; inset: 0 0 0 auto; width: min(30rem, 100vw); overflow: hidden auto; overscroll-behavior: contain; padding: 18px 28px 40px; display: flex; flex-direction: column; gap: 26px; background: color-mix(in oklab, var(--stage-shade, #0a0908) 94%, #fff); box-shadow: -30px 0 80px rgb(0 0 0 / 0.4); scrollbar-width: thin; animation: ntIn 0.38s cubic-bezier(0.22, 1, 0.36, 1); transition: transform 0.2s ease-in; }
+.nt-over .nt-sheet:focus { outline: none; }
+@keyframes ntIn { from { transform: translateX(60px); opacity: 0; } }
+.leaving .nt-sheet { transform: translateX(40px); }
+.nt-sheet header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.nt-sheet h2 { padding-top: 10px; font-size: 26px; line-height: 1.15; font-weight: 700; letter-spacing: -0.025em; text-wrap: balance; }
+.nt-sheet h3 { margin-bottom: 8px; font-size: 19px; font-weight: 600; letter-spacing: -0.01em; }
+.nt-sheet p { color: rgb(255 255 255 / 0.86); text-wrap: pretty; }
+.nt-sheet p + p { margin-top: 8px; }
+.nt-sheet p a { text-decoration: underline; text-underline-offset: 3px; color: #fff; }
+.nt-sheet .nt-tag { font-size: 19px; color: var(--stage-light, #f3efe6); }
+.nt-sheet .nt-big { font-size: 22px; font-weight: 600; letter-spacing: -0.02em; color: #fff; }
+.nt-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.nt-acts .nh-play, .nt-acts .nh-side { gap: 8px; }
+.nt-sheet section > .nt-acts:not(:first-child) { margin-top: 14px; }
+.nt-sheet section > .nt-acts + p { margin-top: 14px; }
+.nt-sheet .nh-side.bad { color: var(--bad); }
+.nt-do { display: grid; gap: 12px; }
+.nt-sheet section > .nt-acts:empty { display: none; }
+.nt-fold { display: flex; align-items: center; justify-content: space-between; min-height: 52px; padding: 0 18px; border-radius: 12px; font-weight: 600; background-color: rgb(255 255 255 / 0.1); transition: background-color 0.2s; }
+.nt-fold:hover { background-color: rgb(255 255 255 / 0.2); }
+.nt-fold svg { transition: transform 0.2s; }
+.nt-fold[aria-expanded="true"] svg { transform: rotate(90deg); }
+
+/* Controls both looks share, in this one's size and type */
+.nt-sheet .btn.glass { height: auto; min-height: 52px; min-width: 52px; border: 0; border-radius: 12px; font: 600 16px/1.2 var(--f-look); color: #fff; background: rgb(255 255 255 / 0.16); box-shadow: none; }
+.nt-sheet .btn.glass:hover { background: rgb(255 255 255 / 0.28); }
+.nt-sheet .btn.glass.on { color: var(--stage-light, #f3efe6); }
+.nt-sheet .btn.glass.sm { min-height: 40px; min-width: 40px; font-size: 15px; }
+.nt-sheet .chip { min-height: 36px; font: 600 14px/1 var(--f-look); }
+.nt-sheet :is(.dl-wrap, .dl-prefs-wrap, .col-pick-wrap) { display: grid; }
+.nt-sheet .col-pick-wrap.open { flex: 1 0 100%; }
+.nt-sheet .dl-split { display: flex; }
+.nt-sheet .dl-split .btn.dl-split-main { flex: 1; justify-content: center; }
+/* A list opened in the panel makes room for itself there. */
+.nt-sheet :is(.dl-pop, .dl-prefs-pop, .col-pick-pop) { position: static; width: auto; max-width: none; margin-top: 10px; border: 0; border-radius: 12px; background: rgb(255 255 255 / 0.07); box-shadow: none; backdrop-filter: none; animation: fade 0.2s; }
+.nt-sheet :is(.dl-pop, .dl-prefs-pop, .col-pick-pop, .smart)::after { display: none; }
+.nt-sheet :is(.dl-pop, .dl-prefs-pop, .col-pick-pop, .smart) *, .nt .ep-dl-pop * { font-family: var(--f-look); font-size: 14px; letter-spacing: 0; }
+.nt-sheet .dl-prefs-pill { justify-self: start; min-height: 44px; margin-top: 12px; padding: 0 16px; border-radius: 12px; font: 600 15px/1 var(--f-look); }
+.nt-sheet .smart { padding: 16px; border-radius: 12px; background: rgb(255 255 255 / 0.07); box-shadow: none; max-width: none; }
+
+.nt-makers { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 0 -10px; }
+.nt-makers button { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 8px 10px; border-radius: 12px; text-align: left; font-weight: 600; transition: background-color 0.2s; }
+.nt-makers button:hover { background-color: rgb(255 255 255 / 0.12); }
+.nt-makers :is(img, b) { flex: none; width: 48px; height: 48px; border-radius: 10px; object-fit: cover; object-position: 50% 20%; background: rgb(255 255 255 / 0.14); display: grid; place-items: center; }
+.nt-makers small { display: block; font-size: 14px; font-weight: 500; color: rgb(255 255 255 / 0.8); }
+.nt-meter { position: relative; height: 6px; margin: 12px 0; border-radius: 6px; overflow: hidden; background: rgb(255 255 255 / 0.2); }
+.nt-meter :is(i, b) { position: absolute; inset: 0; background: rgb(255 255 255 / 0.5); transform-origin: left; transition: transform 0.4s; }
+.nt-meter b { background: var(--stage-light, #f3efe6); }
+.nt-money { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 8px 14px; margin-top: 10px; }
+.nt-money i { display: block; height: 8px; border-radius: 4px; background: var(--stage-light, #f3efe6); transform-origin: left; }
+.nt-facts > div { display: grid; grid-template-columns: 10rem 1fr; gap: 14px; padding: 8px 0; }
+.nt-facts dt { color: rgb(255 255 255 / 0.8); }
+.nt-facts dd { overflow-wrap: anywhere; }
+
+.nt-list { position: absolute; min-width: 260px; max-width: calc(100vw - 32px); overflow: hidden auto; padding: 6px; border-radius: 14px; background: color-mix(in oklab, var(--stage-shade, #0a0908) 90%, #fff); box-shadow: 0 20px 60px rgb(0 0 0 / 0.5); scrollbar-width: thin; transform-origin: 0 0; animation: ntList 0.2s cubic-bezier(0.22, 1, 0.36, 1); }
+.nt-list.up { transform-origin: 0 100%; }
+@keyframes ntList { from { transform: scale(0.96); opacity: 0; } }
+.nt-list button { display: flex; align-items: center; gap: 14px; width: 100%; min-height: 48px; padding: 0 14px; border-radius: 10px; text-align: left; font-weight: 600; white-space: nowrap; }
+.nt-list button:not(:disabled):hover { background-color: rgb(255 255 255 / 0.14); }
+.nt-list button:disabled { color: rgb(255 255 255 / 0.62); cursor: default; }
+.nt-list small { margin-left: auto; font-size: 14px; font-weight: 500; color: rgb(255 255 255 / 0.8); }
+.nt-list svg { flex: none; }
+
+/* ---------- smaller windows ---------- */
+@media (min-height: 861px) { .nt .nh-plot { -webkit-line-clamp: 3; } }
+@media (max-width: 1100px) {
+  .nt-tool span:not(.mini-spin) { display: none; }
+  .nt-tool.on span { display: inline; }
+}
+/* Room for Back above the lettering: what doesn't fit on one line is under More. */
+@media (max-height: 860px) {
+  .nt .nh-facts { height: 1.45em; overflow: hidden; }
+  .nt .nh-title { height: 15vh; }
+}
+@media (max-height: 780px) {
+  .nt { --tall: 24px; }
+  .ne-about { -webkit-line-clamp: 1; }
+  .nt .nh-title { height: 13vh; }
+}
+@media (max-height: 680px) {
+  .nt { --tall: 0px; }
+  .ne-about { display: none; }
+  .nt-back { top: calc(var(--top) - 8px); }
+  .nt .nh-plot { -webkit-line-clamp: 1; min-height: 1.5em; }
+}
+@media (max-height: 560px) { .nt .sd :is(button, .th2) { height: 36px; } }

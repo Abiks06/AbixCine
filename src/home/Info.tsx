@@ -1,4 +1,4 @@
-import { type CSSProperties, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type CSSProperties, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { kindLabel, seedState } from "../components/Card";
 import { Icon } from "../components/Icon";
@@ -12,14 +12,27 @@ import { useKnown } from "./details";
 import { TitleLogo } from "./TitleLogo";
 import { lengthOf, noteFor, playButton } from "./words";
 
-/** The picture and the lettering travel to the title page. One element at a time may carry a name. */
+/** The lettering travels to the title page; the picture is already there. One element at a time may carry its name. */
 export function carryOver(lettering = document.querySelector<HTMLElement>(".nh-title > :is(.nh-logo, .nh-name)")) {
-  const names: [HTMLElement | null, string][] = [
-    [document.querySelector<HTMLElement>(".stage"), "hero"],
-    [lettering, "hero-title"],
-  ];
-  names.forEach(([el, name]) => el && (el.style.viewTransitionName = name));
-  setTimeout(() => names.forEach(([el]) => el && (el.style.viewTransitionName = "")), 700);
+  if (!lettering) return;
+  lettering.style.viewTransitionName = "hero-title";
+  setTimeout(() => (lettering.style.viewTransitionName = ""), 700);
+}
+
+/** The shade in the picture reaches just past these words, however they change. */
+export function useShadeFor(box: RefObject<HTMLElement>, logo?: string) {
+  const reach = useCallback(() => {
+    const el = box.current;
+    const top = el?.querySelector(".nh-title > :is(.nh-logo, .nh-name)") ?? el;
+    if (el && top) placeWords(top.getBoundingClientRect().top, el.getBoundingClientRect().right);
+  }, [box]);
+  useLayoutEffect(reach, [reach, logo]);
+  useEffect(() => {
+    const ro = new ResizeObserver(reach);
+    ro.observe(box.current!);
+    return () => ro.disconnect();
+  }, [reach, box]);
+  return reach;
 }
 
 /** What fills the window: its name, a line of facts, a little of the story, and what to do with it. */
@@ -38,19 +51,7 @@ export function Info({ item, way, offline, onAway, awayLabel }: {
   const [badLogo, setBadLogo] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const logo = badLogo ? undefined : known?.logo ?? media.logo;
-
-  // The shade in the picture reaches just past these words.
-  const reach = useCallback(() => {
-    const el = box.current;
-    const top = el?.querySelector(".nh-title > :is(.nh-logo, .nh-name)") ?? el;
-    if (el && top) placeWords(top.getBoundingClientRect().top, el.getBoundingClientRect().right);
-  }, []);
-  useLayoutEffect(reach, [reach, logo]);
-  useEffect(() => {
-    const ro = new ResizeObserver(reach);
-    ro.observe(box.current!);
-    return () => ro.disconnect();
-  }, [reach]);
+  const reach = useShadeFor(box, logo);
 
   const play = playButton(item, offline);
   const why = noteFor(item);

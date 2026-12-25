@@ -1,7 +1,7 @@
 import { act, createElement, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { isTopModal, useModalFocusTrap } from "./useModalFocusTrap";
+import { isTopModal, topModal, useModalFocusTrap } from "./useModalFocusTrap";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -30,6 +30,7 @@ describe("two dialogs open at once", () => {
     show("person", "quick");
     expect(isTopModal(el("quick"))).toBe(true);
     expect(isTopModal(el("person"))).toBe(false);
+    expect(topModal()?.id).toBe("quick");
     // Before, the two sent it back and forth here until the stack overflowed.
     el("quick-ok").focus();
     expect(document.activeElement?.id).toBe("quick-ok");
@@ -44,5 +45,6 @@ describe("two dialogs open at once", () => {
     expect(main.style.overflow).toBe("hidden");
     show();
     expect(main.style.overflow).toBe("");
+    expect(topModal()).toBeNull();
   });
 });

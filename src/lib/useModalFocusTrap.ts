@@ -20,6 +20,9 @@ export function pushModalLayer(el: HTMLElement): () => void {
 /** Is this dialog the one in front? Keys such as Escape are only its business then. */
 export const isTopModal = (el: HTMLElement | null) => !!el && layers[layers.length - 1] === el;
 
+/** The dialog in front, if one is open. */
+export const topModal = (): HTMLElement | null => layers[layers.length - 1] ?? null;
+
 let locks = 0;
 let unlock = () => {};
 

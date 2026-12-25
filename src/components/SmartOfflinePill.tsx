@@ -55,11 +55,14 @@ export function SmartOfflinePill({
   mediaKey,
   title,
   align = "right",
+  label = "Auto",
 }: {
   canonicalKey: string;
   mediaKey: string;
   title: string;
   align?: "left" | "right";
+  /** What it says while it is off. */
+  label?: string;
 }) {
   const rule = useSmartOfflineRule(canonicalKey);
   const status = useSmartOfflineStatus(canonicalKey);
@@ -132,7 +135,7 @@ export function SmartOfflinePill({
         onClick={() => setOpen((x) => !x)}
       >
         <Icon name="refresh" size={12} />
-        <span className="dl-prefs-val">{on ? <b>Keep next {keepNext}</b> : <b>Auto</b>}</span>
+        <span className="dl-prefs-val">{on ? <b>Keep next {keepNext}</b> : <b>{label}</b>}</span>
       </button>
 
       {open && (

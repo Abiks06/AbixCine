@@ -62,7 +62,7 @@ export function TopBar({ onOpenPalette }: { onOpenPalette: () => void }) {
 
   return (
     <header
-      className={`topbar lb ${pathname === "/" ? "on-picture" : ""}`}
+      className={`topbar lb ${pathname === "/" || pathname.startsWith("/title/") ? "on-picture" : ""}`}
       data-tauri-drag-region
       onDoubleClick={(e) => (e.target as HTMLElement).hasAttribute("data-tauri-drag-region") && w?.toggleMaximize()}
     >

@@ -50,8 +50,16 @@ const StageHost = lazy(() => look().then((m) => ({ default: m.StageHost })));
 const TopBar = lazy(() => look().then((m) => ({ default: m.TopBar })));
 const NewHome = lazy(() => look().then((m) => ({ default: m.NewHome })));
 if (newLook()) void look().catch(() => {});
+const NewTitle = lazy(() => look().then((m) => ({ default: m.NewTitle })));
 
 const HomePage = () => (useNewLook() ? <Suspense><NewHome /></Suspense> : <Home />);
+
+/** The title page of either look. The new one is there before the page changes, so the picture behind it never goes out. */
+async function titlePage() {
+  const [old, next] = await Promise.all([pages.title(), newLook() ? look() : null]);
+  const New = next?.NewTitle ?? NewTitle;
+  return { Component: () => (useNewLook() ? <Suspense><New /></Suspense> : <old.Title />) };
+}
 
 function preloadPages() {
   const order = [pages.title, pages.browse, pages.search, pages.library, pages.list, pages.settings, pages.watch];
@@ -406,7 +414,7 @@ const router = createHashRouter([
       { path: "/library", lazy: () => pages.library().then((m) => ({ Component: m.Library })) },
       { path: "/search", lazy: () => pages.search().then((m) => ({ Component: m.Search })) },
       { path: "/settings", lazy: () => pages.settings().then((m) => ({ Component: m.Settings })) },
-      { path: "/title/:key", lazy: () => pages.title().then((m) => ({ Component: m.Title })) },
+      { path: "/title/:key", lazy: titlePage },
       { path: "/watch/:key", lazy: () => pages.watch().then((m) => ({ Component: m.Watch })) },
     ],
   },

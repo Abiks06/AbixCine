@@ -23,6 +23,6 @@
   display: block;
   background:
     linear-gradient(0deg, var(--stage-shade) 8%, transparent 52%),
-    linear-gradient(90deg, color-mix(in srgb, var(--stage-shade) calc(var(--stage-veil, 0.8) * 76%), transparent) calc(var(--words-right, 45%) * 0.72), transparent calc(var(--words-right, 45%) * 1.5)),
+    linear-gradient(90deg, color-mix(in srgb, var(--stage-shade) calc(var(--stage-veil, 0.8) * 76%), transparent) calc(var(--words-right, 45%) * 0.9), transparent calc(var(--words-right, 45%) * 1.5)),
     linear-gradient(180deg, color-mix(in srgb, var(--stage-shade) 74%, transparent), transparent 16%);
 }

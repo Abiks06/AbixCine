@@ -10,6 +10,8 @@
  * Polling only runs while a controller is connected, so this costs nothing otherwise.
  */
 
+import { topModal } from "./useModalFocusTrap";
+
 type Dir = "up" | "down" | "left" | "right";
 
 const DEADZONE = 0.5;
@@ -30,7 +32,7 @@ function visible(el: HTMLElement): boolean {
 
 /** The candidates focus may move to: inside an open dialog only, else the whole page. */
 function candidates(): HTMLElement[] {
-  const modal = document.querySelector<HTMLElement>('[aria-modal="true"]');
+  const modal = topModal() ?? document.querySelector<HTMLElement>('[aria-modal="true"]');
   const root: ParentNode = modal ?? document;
   return [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(visible);
 }

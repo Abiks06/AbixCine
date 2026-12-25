@@ -10,6 +10,7 @@ let stage: Stage | null = null;
 let wanted: Media | null = null;
 let words: [top: number, right: number] | null = null;
 let pages = 0;
+let lean = 0;
 const listeners = new Set<() => void>();
 const changed = () => listeners.forEach((fn) => fn());
 const subscribe = (fn: () => void) => {
@@ -35,6 +36,18 @@ export const prepareForStage = (m: Media) => void stage?.prepare(shotFor(m));
 export function placeWords(top: number, right: number) {
   words = [top, right];
   stage?.words(top, right);
+}
+
+/** The camera is a little closer while a title is open. */
+export function useCloser() {
+  useEffect(() => {
+    lean = 1;
+    stage?.setLean(lean);
+    return () => {
+      lean = 0;
+      stage?.setLean(lean);
+    };
+  }, []);
 }
 
 /** The picture that is up, very small, for the mark in the top bar. It outlives the stage. */
@@ -82,6 +95,7 @@ export function StageHost() {
     const s = new Stage(host.current, { plain, onMode: changed, onPicture: shrink });
     stage = s;
     if (words) s.words(...words);
+    s.setLean(lean);
     if (wanted) void s.show(shotFor(wanted));
     changed();
     return () => {

@@ -13,6 +13,7 @@ import "./styles/trailer.css";
 import "./styles/sources.css";
 import "./styles/stage.css";
 import "./styles/look.css";
+import "./styles/look-title.css";
 import "./styles/modes.css";
 import { installPointerLight } from "./lib/pointerLight";
 import { installGamepad } from "./lib/gamepad";

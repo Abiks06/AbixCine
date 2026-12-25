@@ -11,7 +11,7 @@
 /* Under a full-window picture the room's light is never seen. */
 .app.look:has(.stage) .light { display: none; }
 
-.nh, .topbar.lb.on-picture {
+.nh, .topbar.lb.on-picture, .nt-over {
   --bg: var(--stage-shade, #0a0908);
   --s0: color-mix(in oklab, var(--stage-shade, #0a0908) 94%, #fff);
   --s1: color-mix(in oklab, var(--stage-shade, #0a0908) 90%, #fff);

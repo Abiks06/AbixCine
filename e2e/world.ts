@@ -55,8 +55,35 @@ const detail = (f: Film) => ({
   videos: { results: [] },
 });
 
+/** A series: sixty episodes, then six. Only reached by its address, so no list changes because of it. */
+export const SHOW = { id: 201, name: "The Lamplighters", first_air_date: "2015-01-01" };
+const SEASONS = [60, 6];
+const show = () => ({
+  ...raw({ id: SHOW.id, title: SHOW.name, release_date: "" }),
+  ...SHOW,
+  external_ids: {},
+  genres: [{ id: 18, name: "Drama" }],
+  status: "Ended",
+  number_of_seasons: SEASONS.length,
+  number_of_episodes: 66,
+  episode_run_time: [48],
+  seasons: SEASONS.map((n, i) => ({ season_number: i + 1, episode_count: n, name: `Season ${i + 1}`, air_date: `${2015 + i}-01-01` })),
+  credits: { cast: [], crew: [] },
+  recommendations: { results: FILMS.map(raw) },
+  similar: { results: [] },
+  images: { logos: [] },
+  videos: { results: [] },
+});
+const episodes = (season: number) => ({
+  season_number: season,
+  episodes: Array.from({ length: SEASONS[season - 1] ?? 0 }, (_, i) => ({ id: season * 1000 + i, season_number: season, episode_number: i + 1, name: `Lamp ${season}.${i + 1}`, overview: `Someone lights lamp ${i + 1}.`, air_date: `${2014 + season}-01-01`, runtime: 48, still_path: null })),
+});
+
 function tmdb(url: URL): unknown {
   const path = url.pathname.replace(/^\/3/, "");
+  if (path === `/tv/${SHOW.id}`) return show();
+  const season = path.match(new RegExp(`^/tv/${SHOW.id}/season/(\\d+)$`));
+  if (season) return episodes(Number(season[1]));
   const movie = path.match(/^\/movie\/(\d+)$/);
   if (movie) {
     const f = FILMS.find((x) => x.id === Number(movie[1]));

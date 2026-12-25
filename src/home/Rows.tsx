@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useRef, useState } from "react";
+import { memo, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Art } from "../components/Art";
 import { kindLabel, seedState } from "../components/Card";
@@ -7,11 +7,12 @@ import { encodeKey } from "../lib/catalog";
 import { registerMedia } from "../lib/dossier";
 import type { HomeItem, HomeRow } from "../lib/homeRows";
 import { useSaved } from "../lib/watchlist";
+import { calm } from "../stage/calm";
 import { useKnown } from "./details";
 import { TitleLogo } from "./TitleLogo";
 import { noteFor } from "./words";
 
-const RowCard = memo(function RowCard({ item, i, on, tab, onDisk, inList }: {
+export const RowCard = memo(function RowCard({ item, i, on, tab, onDisk, inList }: {
   item: HomeItem;
   i: number;
   /** The one that fills the window. */
@@ -71,13 +72,17 @@ export interface RowState {
   near: boolean;
 }
 
-export const RowLine = memo(function RowLine({ row, r, at, on, past, near, onDisk, onPage }: RowState & {
-  row: HomeRow;
-  r: number;
+/** The cards of one row, side by side, with an arrow at each end that has more. */
+export function Line({ at, count, on, onPage, onLook, children }: {
+  /** The card it opens at. */
   at: number;
-  onDisk: ReadonlySet<string>;
-  /** A press on the arrows at the ends. */
-  onPage: (by: 1 | -1) => void;
+  count: number;
+  on: boolean;
+  /** A press on the arrows. Without it they move the row by itself. */
+  onPage?: (by: 1 | -1) => void;
+  /** It moved, or opened. */
+  onLook?: (line: HTMLElement) => void;
+  children: ReactNode;
 }) {
   const line = useRef<HTMLDivElement>(null);
   const [ends, setEnds] = useState({ first: true, last: true });
@@ -86,33 +91,47 @@ export const RowLine = memo(function RowLine({ row, r, at, on, past, near, onDis
     if (!el) return;
     const next = { first: el.scrollLeft < 8, last: el.scrollLeft + el.clientWidth > el.scrollWidth - 8 };
     setEnds((e) => (e.first === next.first && e.last === next.last ? e : next));
+    onLook?.(el);
   };
   // A row that comes back on screen is where they left it.
   useLayoutEffect(() => {
     const el = line.current;
-    if (!near || !el) return;
+    if (!el) return;
     const card = el.querySelector<HTMLElement>(`[data-i="${at}"]`);
     if (card && at > 0) el.scrollLeft = card.offsetLeft - parseFloat(getComputedStyle(el).paddingLeft);
     look();
-  }, [near, row.items.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [count]); // eslint-disable-line react-hooks/exhaustive-deps
+  const page = (by: 1 | -1) => (onPage ? onPage(by) : line.current?.scrollBy({ left: by * line.current.clientWidth * 0.8, behavior: calm() ? "instant" : "smooth" }));
 
+  return (
+    <>
+      <div className="nh-line" ref={line} onScroll={look}>{children}</div>
+      {on && !ends.first && (
+        <button type="button" className="nh-go prev" tabIndex={-1} aria-label="Back along the row" onClick={() => page(-1)}><Icon name="chevL" size={30} /></button>
+      )}
+      {on && !ends.last && (
+        <button type="button" className="nh-go next" tabIndex={-1} aria-label="Further along the row" onClick={() => page(1)}><Icon name="chevR" size={30} /></button>
+      )}
+    </>
+  );
+}
+
+export const RowLine = memo(function RowLine({ row, r, at, on, past, near, onDisk, onPage }: RowState & {
+  row: HomeRow;
+  r: number;
+  at: number;
+  onDisk: ReadonlySet<string>;
+  onPage: (by: 1 | -1) => void;
+}) {
   return (
     <section className={`nh-row ${on ? "on" : ""} ${past ? "past" : ""}`} data-r={r} aria-label={row.title}>
       <h2>{row.title}</h2>
       {near && (
-        <>
-          <div className="nh-line" ref={line} onScroll={look}>
-            {row.items.map((item, i) => (
-              <RowCard key={item.media.key} item={item} i={i} on={on && i === at} tab={i === at} onDisk={onDisk.has(item.media.key)} inList={row.id === "list"} />
-            ))}
-          </div>
-          {on && !ends.first && (
-            <button type="button" className="nh-go prev" tabIndex={-1} aria-label="Back along the row" onClick={() => onPage(-1)}><Icon name="chevL" size={30} /></button>
-          )}
-          {on && !ends.last && (
-            <button type="button" className="nh-go next" tabIndex={-1} aria-label="Further along the row" onClick={() => onPage(1)}><Icon name="chevR" size={30} /></button>
-          )}
-        </>
+        <Line at={at} count={row.items.length} on={on} onPage={onPage}>
+          {row.items.map((item, i) => (
+            <RowCard key={item.media.key} item={item} i={i} on={on && i === at} tab={i === at} onDisk={onDisk.has(item.media.key)} inList={row.id === "list"} />
+          ))}
+        </Line>
       )}
     </section>
   );

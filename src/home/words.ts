@@ -28,7 +28,8 @@ export function plainReason(reason: string): string {
 }
 
 const DAY = 86_400_000;
-const length = (min: number) => (min < 60 ? `${min} min` : `${Math.floor(min / 60)}h${min % 60 ? ` ${min % 60}m` : ""}`);
+/** "2h 46m" */
+export const length = (min: number) => (min < 60 ? `${min} min` : `${Math.floor(min / 60)}h${min % 60 ? ` ${min % 60}m` : ""}`);
 /** Shows with more than one season name it; "Season 1" on everything else is noise. */
 const episode = (e: { season?: number; episode?: number }) => (e.season != null && e.season > 1 ? `Season ${e.season}, episode ${e.episode}` : `Episode ${e.episode}`);
 
