@@ -720,6 +720,17 @@ export interface StreamIdentity {
 }
 
 /**
+ * A stream that reaches us through a page (a web player, or one captured from it) is identified
+ * by that page, so it keeps its identity when its tokenised stream URL is refreshed. A direct
+ * stream is identified by its own URL: several direct extractors stamp every server and quality
+ * with the same site address as `pageUrl`, and keying on that silently dropped all but the first.
+ * One that had to be unlocked keeps the key it had before (`lockKey`).
+ * The servers' side and the player must agree on this, so it is defined only here.
+ */
+export const candKey = (c: { url: string; pageUrl?: string; kind?: string; via?: string; lockKey?: string }): string =>
+  c.lockKey ?? (c.kind === "embed" || c.via === "embed" || c.via === "sniffed" || (c.via == null && c.kind == null) ? (c.pageUrl ?? c.url) : c.url);
+
+/**
  * A source provider. Add a new one by implementing this and registering it in registry.ts.
  * Providers must only return streams the user has the right to play (their files,
  * their media server, a licensed API).

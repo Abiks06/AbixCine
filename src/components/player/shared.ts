@@ -215,9 +215,7 @@ export function cueSignature(cues: readonly SubtitleCue[]): string {
     .join("|");
 }
 
-/** Canonical candidate key matching src/sources/registry.ts so player and session stay aligned. */
-export const candKey = (c: { url: string; pageUrl?: string; kind?: string; via?: string }): string =>
-  c.kind === "embed" || c.via === "embed" || c.via === "sniffed" || (c.via == null && c.kind == null) ? (c.pageUrl ?? c.url) : c.url;
+
 /** Append a "start at" parameter so an embed resumes where we left off. */
 export function withStart(url: string, param: string | undefined, at: number) {
   if (!param || at < 5) return url;

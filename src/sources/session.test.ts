@@ -1072,6 +1072,27 @@ describe("source session: streams that cost something to unlock", () => {
     expect(unlocked).toEqual(["debrid:1", "debrid:3", "debrid:4"]);
   });
 
+  it("moves on to the next when the first turns out to be another title", async () => {
+    const { stremio, unlocked } = debrid([locked(1, 1080), locked(2, 1080), locked(3, 1080)].map((c) => ({ ...c, kind: "hls" as const })));
+    const identity = async (c: StreamCandidate) => ({ status: c.lockKey === "debrid:1" ? ("mismatch" as const) : ("match" as const) });
+    const { session } = make([stremio], {}, { probe: honest, identity });
+    session.start(3);
+    await tick(3000);
+    expect(unlocked).toEqual(["debrid:1", "debrid:2"]);
+    expect(session.getSnapshot().pick?.url).toBe("https://rd.example/2.mkv");
+  });
+
+  it("moves on to the next when the first turns out to be below HD", async () => {
+    const { stremio, unlocked } = debrid([locked(1, 1080), locked(2, 1080), locked(3, 480)]);
+    const small = async (c: StreamCandidate) => ({ ...c, probe: { ok: true, latencyMs: 10, quality: c.lockKey === "debrid:1" ? 480 : c.quality } });
+    // In a size none of them claims to have, any one of them would do.
+    const { session } = make([stremio], {}, { probe: small, settings: { ...getSettings(), preferredQuality: 2160 } });
+    session.start(3);
+    await tick(3000);
+    expect(unlocked).toEqual(["debrid:1", "debrid:2"]);
+    expect(session.getSnapshot().pick?.url).toBe("https://rd.example/2.mkv");
+  });
+
   it("doesn't unlock the same stream twice when its check was stopped halfway", async () => {
     const { stremio, unlocked } = debrid([locked(1, 1080)]);
     let checks = 0;

@@ -1,5 +1,5 @@
 import { createPlayhead } from "../components/Playhead";
-import { MAX_VOL, SPEEDS, bufferedAhead, candKey, readEmbedMessage, volMeter, withStart } from "../components/player/shared";
+import { MAX_VOL, SPEEDS, bufferedAhead, readEmbedMessage, volMeter, withStart } from "../components/player/shared";
 import type { UnifiedSubTrack } from "../components/SubtitleSheet";
 import { dropAudioContext, hasAudioFx, loadAudioFx, releaseAudioFx, resumeAudioFx, saveAudioFx, setAudioFx, type AudioFx } from "../lib/audioFx";
 import { browserSaysOffline, checkReachable, waitForReachable } from "../lib/connectivity";
@@ -13,7 +13,7 @@ import { loadShowSpeed, saveShowSpeed } from "../lib/showSpeed";
 import { logPlayback } from "../lib/startup";
 import { isUrlTokenExpired, reportGatewayFailure, streamGatewayActive, unwrapProxyUrl } from "../sources/native";
 import type { SourceSession } from "../sources/session";
-import type { StreamCandidate } from "../sources/types";
+import { candKey, type StreamCandidate } from "../sources/types";
 import { Attach } from "./attach";
 import { AudioTracks, type AudioTrackOption } from "./audioTracks";
 import { Conversion } from "./conversion";

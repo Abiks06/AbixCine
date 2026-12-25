@@ -1,10 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SourceSession } from "../sources/session";
-import type { StreamCandidate } from "../sources/types";
+import { getSettings } from "../lib/settings";
+import { candKey } from "../sources/registry";
+import { invalidateSessions, SourceSession } from "../sources/session";
+import type { SourceProvider, StreamCandidate } from "../sources/types";
 
 const net = vi.hoisted(() => ({ up: true, back: null as null | ((ok: boolean) => void) }));
-vi.mock("../lib/connectivity", () => ({
+vi.mock("../lib/connectivity", async (original) => ({
+  ...(await original<typeof import("../lib/connectivity")>()),
   browserSaysOffline: () => !net.up,
+  isKnownOffline: () => !net.up,
   checkReachable: () => Promise.resolve(net.up),
   waitForReachable: (signal: AbortSignal) =>
     new Promise<boolean>((r) => {
@@ -123,6 +127,59 @@ function setup(list: StreamCandidate[], init: Partial<ConstructorParameters<type
   return { pc, video, put, session, notify, onProgress, onFinished, change };
 }
 const settle = () => vi.advanceTimersByTimeAsync(0);
+
+/** The player with the real session, on two Debrid streams: both know a stream by the same key. */
+describe("Debrid streams, opened when they are needed", () => {
+  afterEach(() => invalidateSessions());
+
+  it("play, are reported, and give way to the next one when they die", async () => {
+    const unlocked: string[] = [];
+    const locked = (n: number): StreamCandidate => ({ ...server("stremio"), url: `debrid:${n}`, lockKey: `debrid:${n}`, locked: true, quality: 1080, probe: undefined });
+    const stremio: SourceProvider = {
+      id: "stremio",
+      name: "Stremio",
+      category: "external",
+      priority: 22,
+      isEnabled: () => true,
+      find: async () => [locked(1), locked(2)],
+      unlock: async (c) => {
+        unlocked.push(c.lockKey!);
+        return { ...c, locked: false, url: `https://rd.test/${c.lockKey!.slice(7)}.mp4` };
+      },
+    };
+    const check = async (c: StreamCandidate): Promise<StreamCandidate> => ({ ...c, probe: { ok: true, latencyMs: 10, quality: 1080 } });
+    const session = new SourceSession(
+      { media: { key: "tmdb:movie:1", kind: "movie", title: "Film", overview: "", genres: [] } },
+      { providers: [stremio], settings: getSettings(), probe: check, capture: check, confirm: async () => ({ ok: true }) },
+    );
+    session.start(3);
+    await vi.advanceTimersByTimeAsync(3000);
+    const pick = session.getSnapshot().pick!;
+    expect(pick.url).toBe("https://rd.test/1.mp4");
+
+    // As the Watch page opens it.
+    const pc = new PlayerController(session, { source: candKey(pick), notify: vi.fn() } as unknown as ConstructorParameters<typeof PlayerController>[1]);
+    const video = new FakeVideo();
+    pc.setVideo(video as unknown as HTMLVideoElement);
+    stop = pc.mount();
+    await settle();
+    expect(video.src).toContain("rd.test/1.mp4");
+    expect(pc.snap.sourceKey).toBe("debrid:1");
+    const report = vi.spyOn(session, "report");
+    video.start();
+    video.currentTime = 20;
+    video.say("timeupdate");
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(report).toHaveBeenCalledWith("debrid:1", true, expect.anything());
+
+    video.breaks();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(session.get("debrid:1")?.probe?.ok).toBe(false);
+    expect(unlocked).toEqual(["debrid:1", "debrid:2"]);
+    expect(pc.snap.sourceKey).toBe("debrid:2");
+    expect(video.src).toContain("rd.test/2.mp4");
+  });
+});
 
 let stop: (() => void) | undefined;
 const mounted = (...args: Parameters<typeof setup>) => {

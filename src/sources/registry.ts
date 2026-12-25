@@ -24,7 +24,7 @@ import { availableSources, embedProviders } from "./embeds";
 import { DIRECT_EXTRACTORS } from "./extractors";
 import { pluginProvidersSource } from "./pluginRunner";
 import { stremioProvider } from "./stremio";
-import { inferSniffedSubtitles, type HedgedProbeOptions, type ManifestValidation, type SourceProvider, type StreamCandidate, type VideoSource } from "./types";
+import { candKey, inferSniffedSubtitles, type HedgedProbeOptions, type ManifestValidation, type SourceProvider, type StreamCandidate, type VideoSource } from "./types";
 
 /** All known providers. Register new ones here. */
 export const PROVIDERS: SourceProvider[] = [
@@ -74,15 +74,7 @@ export {
   isStaleStreamUrl,
 } from "./health";
 
-/** Canonical candidate identifier shared across source resolution, Watch, and Player. */
-/**
- * A stream that reaches us through a page (a web player, or one captured from it) is identified
- * by that page, so it keeps its identity when its tokenised stream URL is refreshed. A direct
- * stream is identified by its own URL: several direct extractors stamp every server and quality
- * with the same site address as `pageUrl`, and keying on that silently dropped all but the first.
- */
-export const candKey = (c: { url: string; pageUrl?: string; kind?: string; via?: string; lockKey?: string }): string =>
-  c.lockKey ?? (c.kind === "embed" || c.via === "embed" || c.via === "sniffed" || (c.via == null && c.kind == null) ? (c.pageUrl ?? c.url) : c.url);
+export { candKey };
 
 export const PROVIDER_TIMEOUT = 8000;
 const PROBE_TIMEOUT = 6000;

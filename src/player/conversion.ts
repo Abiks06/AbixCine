@@ -1,4 +1,3 @@
-import { candKey } from "../components/player/shared";
 import { canDecodeHevc, noteHevcFailed } from "../lib/hevcSupport";
 import { START_CAP_MS } from "../lib/playbackWatch";
 import {
@@ -16,7 +15,7 @@ import {
   type RemoteProbe,
 } from "../lib/remoteMedia";
 import { playbackUrl } from "../sources/native";
-import type { StreamCandidate } from "../sources/types";
+import { candKey, type StreamCandidate } from "../sources/types";
 import type { Attach } from "./attach";
 import type { PlayerController } from "./controller";
 

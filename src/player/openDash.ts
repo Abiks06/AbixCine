@@ -1,10 +1,9 @@
 import type shaka from "shaka-player";
-import { candKey } from "../components/player/shared";
 import { DashCueCollector } from "../lib/dashCues";
 import { getSettings } from "../lib/settings";
 import { levelForHeight } from "../lib/showQuality";
 import { isUrlTokenExpired, reportGatewayFailure, streamGatewayActive, unwrapProxyUrl } from "../sources/native";
-import type { StreamCandidate } from "../sources/types";
+import { candKey, type StreamCandidate } from "../sources/types";
 import type { Attach } from "./attach";
 import { HD_START_PATIENCE_MS } from "./openHls";
 

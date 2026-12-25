@@ -1,13 +1,13 @@
 import type Hls from "hls.js";
 import type { Fragment } from "hls.js";
-import { bufferedAhead, candKey } from "../components/player/shared";
+import { bufferedAhead } from "../components/player/shared";
 import { normalizeVideoResolution } from "../lib/downloadRank";
 import { bufferGoal, createLadder, FULL_BUFFER_SEC } from "../lib/qualityLadder";
 import { getSettings } from "../lib/settings";
 import { levelForHeight } from "../lib/showQuality";
 import { decodesHere, MIN_HD_QUALITY, pickHlsStart } from "../sources/hd";
 import { isUrlTokenExpired, reportGatewayFailure, streamGatewayActive, unwrapProxyUrl } from "../sources/native";
-import type { StreamCandidate } from "../sources/types";
+import { candKey, type StreamCandidate } from "../sources/types";
 import type { Attach } from "./attach";
 
 /** A stream that hasn't started in this long may drop below HD: the line can't carry it. */
@@ -95,7 +95,10 @@ export function openHls(a: Attach, H: typeof Hls, streamUrl: string, target: Str
     hls.loadLevel = to;
     hls.startLoad();
   }, PACE_MS);
-  hls.on(H.Events.DESTROYING, () => clearInterval(pace));
+  hls.on(H.Events.DESTROYING, () => {
+    clearInterval(pace);
+    clearTimeout(loadRetryTimer);
+  });
 
   let shownCodec = "";
   let climbTo = -1;

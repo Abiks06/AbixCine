@@ -1,13 +1,12 @@
 import type Hls from "hls.js";
 import type shaka from "shaka-player";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { candKey } from "../components/player/shared";
 import type { DashCueCollector } from "../lib/dashCues";
 import { afterRefusedStart, createPictureWatch, playbackLogLine } from "../lib/playbackWatch";
 import type { Ladder } from "../lib/qualityLadder";
 import { logPlayback } from "../lib/startup";
 import { initStreamGateway, isUrlTokenExpired, native, playbackUrl, proxyUrl, unwrapProxyUrl } from "../sources/native";
-import type { StreamCandidate } from "../sources/types";
+import { candKey, type StreamCandidate } from "../sources/types";
 import type { PlayerController } from "./controller";
 import { openDash } from "./openDash";
 import { openHls, type HlsOptions } from "./openHls";

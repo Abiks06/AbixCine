@@ -1,7 +1,6 @@
 import { isBelowHd } from "../sources/hd";
 import { isUrlTokenExpired } from "../sources/native";
-import type { StreamCandidate } from "../sources/types";
-import { candKey } from "../components/player/shared";
+import { candKey, type StreamCandidate } from "../sources/types";
 
 /**
  * Small, pure decisions the player makes on every key press, wheel tick and pointer move.

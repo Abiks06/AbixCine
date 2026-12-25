@@ -977,7 +977,11 @@ export class SourceSession {
     for (const want of wants) {
       const held = this.heldQueue.flatMap((k) => this.cands.get(k) ?? []);
       const exact = held.filter((c) => sizeOf(c) === want);
-      const live = [...this.cands.entries()].filter(([k, c]) => c.lockKey && c.probe?.ok !== false && !this.heldQueue.includes(k));
+      const heldHd = held.some((c) => !isBelowHd(c));
+      // One that is another title, or poor while a better one waits, is no reason to hold the rest back.
+      const live = [...this.cands.entries()].filter(
+        ([k, c]) => c.lockKey && c.probe?.ok !== false && !isSuspect(c) && !(heldHd && this.tier(c) === TIER_SD) && !this.heldQueue.includes(k),
+      );
       if (live.some(([, c]) => !exact.length || sizeOf(c) === want)) continue;
       // One that doesn't say its size goes after those that do.
       const hope = (c: StreamCandidate) => this.hopeOf(c) - (c.quality ? 0 : 1000);
