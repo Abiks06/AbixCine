@@ -6,6 +6,7 @@ import { browserSaysOffline, checkReachable, waitForReachable } from "../lib/con
 import { normalizeVideoResolution } from "../lib/downloadRank";
 import { fmtTime } from "../lib/format";
 import { bufferedTotal, createFreezeWatch, playbackLogLine } from "../lib/playbackWatch";
+import { isHevcCodec, noteHevcFailed } from "../lib/hevcSupport";
 import { loadSessionMute, nextSpeed, pickNextServer, saveSessionMute, shouldHandlePlainVideoError } from "../lib/playerControls";
 import type { Audio } from "../lib/settings";
 import { loadShowQuality, saveShowQuality } from "../lib/showQuality";
@@ -480,6 +481,8 @@ export class PlayerController {
   /** This file has been prepared because it wouldn't play as it is: don't try that again. */
   localPrepared = false;
   forceRemux = false;
+  /** This file's picture can't be decoded here: have it converted to H.264 if it is HEVC. */
+  convertPicture = false;
   /** The server whose stream the loopback gateway couldn't carry. */
   gatewayFailedFor: string | null = null;
   /** When each server's link was last renewed. */
@@ -587,8 +590,9 @@ export class PlayerController {
     if (source?.localPath) {
       if (this.localRetries >= 2) return giveUp();
       this.localRetries += 1;
+      if (why === "no picture" || why === "video format not supported") this.pictureFailed(source, why === "no picture");
       if (this.localRetries === 2) this.forceRemux = true;
-      this.notify(this.localRetries === 2 ? "Re-preparing this download…" : "Reloading this download…");
+      this.notify(this.convertPicture ? "Converting this download…" : this.localRetries === 2 ? "Re-preparing this download…" : "Reloading this download…");
       this.open();
       return;
     }
@@ -620,6 +624,17 @@ export class PlayerController {
   }
 
   /* ================================================================== private */
+
+  /**
+   * A saved file's picture couldn't be shown. The WebView doesn't open HEVC in an MKV even where it
+   * can decode it, so that is repacked first; anything else is the decoder, and needs converting.
+   */
+  private pictureFailed(source: StreamCandidate, black: boolean) {
+    this.forceRemux = true;
+    if (this.convertPicture || (!this.attach?.repacked && /\.mkv$/i.test(source.localPath ?? ""))) return;
+    this.convertPicture = true;
+    if (black && isHevcCodec(source.localVideoCodec)) noteHevcFailed(source.probe?.quality ?? source.quality);
+  }
 
   private live = false;
   private online = true;
@@ -700,6 +715,7 @@ export class PlayerController {
       this.localRetries = 0;
       this.localPrepared = false;
       this.forceRemux = false;
+      this.convertPicture = false;
     }
     if (!same) {
       this.keepPaused = this.carryPaused;

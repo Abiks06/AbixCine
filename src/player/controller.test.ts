@@ -27,6 +27,18 @@ vi.mock("../lib/audioFx", () => ({
   dropAudioContext: vi.fn(),
 }));
 
+const pcPart = vi.hoisted(() => ({ invoke: vi.fn(), hd: true, uhd: true, failed: vi.fn() }));
+vi.mock("@tauri-apps/api/core", async (original) => ({
+  ...(await original<typeof import("@tauri-apps/api/core")>()),
+  invoke: pcPart.invoke,
+  convertFileSrc: (path: string) => `local:${path}`,
+}));
+vi.mock("../lib/hevcSupport", async (original) => ({
+  ...(await original<typeof import("../lib/hevcSupport")>()),
+  canDecodeHevc: (height?: number) => (height && height > 1440 ? pcPart.uhd : pcPart.hd),
+  noteHevcFailed: pcPart.failed,
+}));
+
 import { PlayerController } from "./controller";
 
 /** As much of a <video> as playing a plain file takes. */
@@ -127,6 +139,75 @@ function setup(list: StreamCandidate[], init: Partial<ConstructorParameters<type
   return { pc, video, put, session, notify, onProgress, onFinished, change };
 }
 const settle = () => vi.advanceTimersByTimeAsync(0);
+
+describe("a saved HEVC file", () => {
+  const saved = (ext: string, more: Partial<StreamCandidate> = {}) =>
+    server("downloads", { localPath: `D:/Film.${ext}`, url: `D:/Film.${ext}`, localWebReady: true, localVideoCodec: "hevc", quality: 2160, probe: { ok: true, latencyMs: 0 }, ...more });
+  /** What each copy was asked for; every one is ready at once. */
+  const copies = () => pcPart.invoke.mock.calls.filter(([cmd]) => cmd === "prepare_local_media").map(([, args]) => ({ remux: !!args.forceRemux, h264: !!args.transcodeHevc }));
+  beforeEach(() => {
+    Object.assign(pcPart, { hd: true, uhd: true });
+    pcPart.failed.mockClear();
+    pcPart.invoke.mockReset().mockImplementation((cmd: string) => (cmd === "prepare_local_media" ? Promise.resolve({ url: `copy${copies().length}.mp4`, isHls: false }) : Promise.reject(new Error("not here"))));
+  });
+  const open = async (c: StreamCandidate) => {
+    const { pc, video } = setup([c]);
+    stop = pc.mount();
+    await settle();
+    return { pc, video };
+  };
+  /** It plays its sound, but no frame is ever drawn. */
+  const staysBlack = async (video: FakeVideo) => {
+    Object.assign(video, { getVideoPlaybackQuality: () => ({ totalVideoFrames: 0 }) });
+    video.start();
+    for (let i = 0; i < 30; i++) {
+      video.currentTime += 1;
+      video.say("timeupdate");
+    }
+    await settle();
+  };
+
+  it("in 4K is converted when this PC only decodes smaller HEVC", async () => {
+    pcPart.uhd = false;
+    await open(saved("mp4"));
+    expect(copies()).toEqual([{ remux: false, h264: true }]);
+  });
+
+  it("in 1080p plays as it is on that PC", async () => {
+    pcPart.uhd = false;
+    const { video } = await open(saved("mp4", { quality: 1080 }));
+    expect(copies()).toEqual([]);
+    expect(video.src).toContain("D:/Film.mp4");
+  });
+
+  it("is converted after an MP4 stayed black, and stays converted", async () => {
+    const { pc, video } = await open(saved("mp4"));
+    expect(video.src).toContain("D:/Film.mp4");
+    await staysBlack(video);
+    expect(copies()).toEqual([{ remux: true, h264: true }]);
+    expect(pcPart.failed).toHaveBeenCalledWith(2160);
+    pc.reopen();
+    await settle();
+    expect(copies()[1].h264).toBe(true);
+  });
+
+  it("in an MKV is only repacked first: the WebView may just not open HEVC there", async () => {
+    const { video } = await open(saved("mkv"));
+    await staysBlack(video);
+    expect(copies()).toEqual([{ remux: true, h264: false }]);
+    expect(pcPart.failed).not.toHaveBeenCalled();
+    await staysBlack(video);
+    expect(copies()[1]).toEqual({ remux: true, h264: true });
+    expect(pcPart.failed).toHaveBeenCalledWith(2160);
+  });
+
+  it("of an unknown format is converted without blaming HEVC", async () => {
+    const { video } = await open(saved("mp4", { localVideoCodec: undefined }));
+    await staysBlack(video);
+    expect(copies()).toEqual([{ remux: true, h264: true }]);
+    expect(pcPart.failed).not.toHaveBeenCalled();
+  });
+});
 
 /** The player with the real session, on two Debrid streams: both know a stream by the same key. */
 describe("Debrid streams, opened when they are needed", () => {

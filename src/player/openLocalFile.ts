@@ -19,8 +19,9 @@ export function openLocalFile(a: Attach, target: StreamCandidate, path: string) 
   const audioIndex = pc.audio.fileTrack;
   const forced = pc.forceRemux;
   pc.forceRemux = false;
-  // HEVC this WebView can't decode goes straight to a converted (H.264) stream.
-  const hevcBlocked = isHevcCodec(target.localVideoCodec) && !canDecodeHevc();
+  // HEVC this WebView can't decode at this size goes straight to a converted (H.264) stream.
+  const noHevc = pc.convertPicture || !canDecodeHevc(target.probe?.quality ?? target.quality);
+  const hevcBlocked = isHevcCodec(target.localVideoCodec) && noHevc;
 
   /** WebView2 can't list or switch a file's audio tracks, so the list comes from the file itself. */
   const listAudio = () => {
@@ -62,7 +63,7 @@ export function openLocalFile(a: Attach, target: StreamCandidate, path: string) 
       ...(pc.resumeAt > 4 ? { startAt: pc.resumeAt } : {}),
       // Rust only converts when the file really is HEVC. A file known to be another codec
       // skips the flag, so its cached copy is found before ffprobe runs on a replay.
-      ...(!canDecodeHevc() && (!target.localVideoCodec || isHevcCodec(target.localVideoCodec)) ? { transcodeHevc: true } : {}),
+      ...(noHevc && (!target.localVideoCodec || isHevcCodec(target.localVideoCodec)) ? { transcodeHevc: true } : {}),
     })
       .then(async (raw) => {
         stopListening();
@@ -70,6 +71,7 @@ export function openLocalFile(a: Attach, target: StreamCandidate, path: string) 
         const out = typeof raw === "string" ? { url: raw } : raw;
         const knownDurationSec = positive(out.durationSec);
         const startOffsetSec = positive(out.startOffsetSec) ?? 0;
+        a.repacked = forceRemux || !!out.isHls;
         pc.setPreparing(null);
         pc.store.set({ mediaOffset: startOffsetSec });
         if (knownDurationSec) pc.setKnownDuration(knownDurationSec);
@@ -88,7 +90,7 @@ export function openLocalFile(a: Attach, target: StreamCandidate, path: string) 
       });
   };
 
-  if (!forced && target.localWebReady && audioIndex == null && !pc.localPrepared && !hevcBlocked) {
+  if (!forced && target.localWebReady && audioIndex == null && !pc.localPrepared && !pc.convertPicture && !hevcBlocked) {
     a.prepareInstead = () => {
       pc.localPrepared = true;
       prepare(true);

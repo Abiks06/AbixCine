@@ -20,13 +20,16 @@ const entry = (over: Partial<DownloadedEntry>): DownloadedEntry => ({
   ...over,
 });
 
+const always = () => true;
+const never = () => false;
+
 describe("pickLocalPrewarm", () => {
   it("has nothing to prepare for a web-ready file the player opens directly", () => {
-    expect(pickLocalPrewarm([entry({ webReady: true, videoCodec: "h264" })], false)).toBeNull();
+    expect(pickLocalPrewarm([entry({ webReady: true, videoCodec: "h264" })], never)).toBeNull();
   });
 
   it("prepares a file that needs re-packaging, without converting H.264", () => {
-    expect(pickLocalPrewarm([entry({ webReady: false, videoCodec: "h264" })], false)).toEqual({
+    expect(pickLocalPrewarm([entry({ webReady: false, videoCodec: "h264" })], never)).toEqual({
       path: "D:/Downloads/Show/S01E06.mkv",
       transcodeHevc: false,
     });
@@ -34,13 +37,20 @@ describe("pickLocalPrewarm", () => {
 
   it("converts HEVC only when this WebView can't decode it", () => {
     const hevc = entry({ webReady: true, videoCodec: "hevc" });
-    expect(pickLocalPrewarm([hevc], true)).toBeNull();
-    expect(pickLocalPrewarm([hevc], false)).toEqual({ path: hevc.filePath, transcodeHevc: true });
+    expect(pickLocalPrewarm([hevc], always)).toBeNull();
+    expect(pickLocalPrewarm([hevc], never)).toEqual({ path: hevc.filePath, transcodeHevc: true });
+  });
+
+  it("asks about the size of the copy it picked", () => {
+    const upTo1080 = (height?: number) => (height ?? 0) <= 1440;
+    const hevc = entry({ webReady: true, videoCodec: "hevc", quality: 2160 });
+    expect(pickLocalPrewarm([hevc], upTo1080)).toEqual({ path: hevc.filePath, transcodeHevc: true });
+    expect(pickLocalPrewarm([{ ...hevc, quality: 1080 }], upTo1080)).toBeNull();
   });
 
   it("asks for conversion when the codec isn't known yet, as the player does", () => {
-    expect(pickLocalPrewarm([entry({})], false)?.transcodeHevc).toBe(true);
-    expect(pickLocalPrewarm([entry({})], true)?.transcodeHevc).toBe(false);
+    expect(pickLocalPrewarm([entry({})], never)?.transcodeHevc).toBe(true);
+    expect(pickLocalPrewarm([entry({})], always)?.transcodeHevc).toBe(false);
   });
 
   it("picks the best quality copy, then the newest", () => {
@@ -50,13 +60,13 @@ describe("pickLocalPrewarm", () => {
         entry({ filePath: "b.mkv", quality: 1080, downloadedAt: 1 }),
         entry({ filePath: "c.mkv", quality: 1080, downloadedAt: 5 }),
       ],
-      true,
+      always,
     );
     expect(pick?.path).toBe("c.mkv");
   });
 
   it("returns null with no entries", () => {
-    expect(pickLocalPrewarm([], true)).toBeNull();
+    expect(pickLocalPrewarm([], always)).toBeNull();
   });
 });
 

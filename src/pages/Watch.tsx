@@ -372,7 +372,7 @@ export function Watch() {
           const k = reqKey(nextReq);
           if (prewarmedLocalRef.current !== k && Date.now() >= prewarmRetryAtRef.current) {
             prewarmedLocalRef.current = k;
-            const pick = pickLocalPrewarm(downloaded, canDecodeHevc());
+            const pick = pickLocalPrewarm(downloaded, canDecodeHevc);
             if (pick) {
               const route = localPrewarmRoute(nextReq.media.key, nextReq.episode, nextReq.season, audio);
               prewarmRouteRef.current = route;

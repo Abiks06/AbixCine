@@ -40,6 +40,8 @@ export class Attach {
   plain = false;
   /** Set while a file on this PC plays as it is: prepares it properly instead. */
   prepareInstead: (() => void) | null = null;
+  /** A saved file is playing from a copy FFmpeg made, not as it is. */
+  repacked = false;
   torrentId: number | null = null;
   readonly startedAt = performance.now();
 
@@ -270,9 +272,8 @@ export class Attach {
       }
       // A link pasted by hand may well be audio only.
       if (c.providerId === "manual") return;
-      // A saved file has no other server to move to: convert it instead of opening it again as it is.
-      if (c.localPath) pc.forceRemux = true;
-      else if (pc.conversion.instead()) return;
+      // A saved file has no other server to move to: `failover` has it converted instead.
+      if (!c.localPath && pc.conversion.instead()) return;
       pc.failover("no picture", this.run);
     };
     v.addEventListener("emptied", onEmptied);

@@ -12,13 +12,15 @@ export type LocalPrewarmState = "ready" | "warming" | "skipped";
  * Choose the downloaded copy of the next episode to prepare ahead of time, or null when there is
  * nothing to prepare: a web-ready file the player opens directly. Mirrors the player's choices
  * (best quality first; HEVC this WebView can't decode is converted, and so is a file whose codec
- * isn't known yet, since Rust only converts what turns out to be HEVC).
+ * isn't known yet, since Rust only converts what turns out to be HEVC). `decodesHevc` is asked about
+ * the height of that copy: many chips manage 1080p but not 4K.
  */
-export function pickLocalPrewarm(entries: DownloadedEntry[], hevcDecodes: boolean): LocalPrewarmPick | null {
+export function pickLocalPrewarm(entries: DownloadedEntry[], decodesHevc: (height?: number) => boolean): LocalPrewarmPick | null {
   const best = [...entries]
     .filter((e) => e.filePath)
     .sort((a, b) => (b.quality ?? 0) - (a.quality ?? 0) || b.downloadedAt - a.downloadedAt)[0];
   if (!best) return null;
+  const hevcDecodes = decodesHevc(best.quality);
   const hevcBlocked = isHevcCodec(best.videoCodec) && !hevcDecodes;
   if (best.webReady && !hevcBlocked) return null;
   return {
