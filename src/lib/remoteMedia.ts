@@ -63,9 +63,14 @@ export function levelFor(probe: RemoteProbe | null, decodesHevc: boolean, otherA
   return Math.max(level, atLeast) as ConvertLevel;
 }
 
+/** A picture no browser shows (DivX, MPEG-2, VC-1). Repacking keeps the picture, so it doesn't help. */
+export function neverShows(videoCodec: string | null | undefined): boolean {
+  return !!videoCodec && !isHevcCodec(videoCodec) && !/^(?:h264|avc1|vp8|vp9|av1)$/i.test(videoCodec);
+}
+
 /** What to try when a file didn't play at `level`; null when converting further can't help. */
 export function convertFurther(level: ConvertLevel, videoCodec: string | null | undefined): ConvertLevel | null {
-  if (level === 2) return null;
+  if (level === 2 || neverShows(videoCodec)) return null;
   // Opened as it is with a known HEVC picture: repacking it would show the same black screen.
   if (isHevcCodec(videoCodec)) return 2;
   return level === 0 ? 1 : null;

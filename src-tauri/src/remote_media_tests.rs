@@ -76,6 +76,9 @@ fn only_files_the_webview_opens_are_left_alone() {
     assert!(!plays_as_it_is(&file("matroska,webm", "h264", "eac3")));
     assert!(!plays_as_it_is(&file("mov,mp4,m4a,3gp,3g2,mj2", "h264", "ac3")));
     assert!(!plays_as_it_is(&file("mpegts", "h264", "aac")));
+    for old in ["mpeg4", "mpeg2video", "vc1"] {
+        assert!(!plays_as_it_is(&file("mov,mp4,m4a,3gp,3g2,mj2", old, "aac")), "{old}");
+    }
 }
 
 /// The whole path on a real online file, through the gateway:

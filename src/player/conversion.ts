@@ -5,6 +5,7 @@ import {
   convertFurther,
   levelFor,
   mayNeedConversion,
+  neverShows,
   nextRemoteToken,
   probeRemote,
   remoteCovers,
@@ -155,6 +156,7 @@ export class Conversion {
     const audioIndex = pc.audio.fileTrack ?? pc.audio.preferred(probe?.audio ?? []) ?? byDefault;
     const level = levelFor(probe, canDecodeHevc(target.probe?.quality ?? target.quality), audioIndex !== byDefault, atLeast);
     this.file = { key: candKey(target), level, probe };
+    if (neverShows(probe?.videoCodec)) return a.fail("video format not supported");
     if (level === 0) {
       this.stop();
       pc.setPreparing(null);

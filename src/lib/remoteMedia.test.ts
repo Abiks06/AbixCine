@@ -45,6 +45,10 @@ describe("how much is converted", () => {
     expect(convertFurther(1, "h264")).toBeNull();
     expect(convertFurther(2, "hevc")).toBeNull();
   });
+  it("doesn't repack a picture no browser shows", () => {
+    for (const codec of ["mpeg4", "mpeg2video", "vc1"]) expect(convertFurther(0, codec)).toBeNull();
+    for (const codec of ["h264", "vp9", "av1"]) expect(convertFurther(0, codec)).toBe(1);
+  });
 });
 
 it("tells a cut connection from the end of the film", () => {

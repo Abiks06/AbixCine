@@ -455,6 +455,11 @@ pub(crate) fn primary_video_codec(probe: &serde_json::Value) -> Option<String> {
         .next()
 }
 
+/// Pictures the WebView can show, given a decoder for them.
+fn is_web_video(codec: &str) -> bool {
+    ["h264", "avc1", "hevc", "h265", "vp8", "vp9", "av1"].contains(&codec)
+}
+
 pub(crate) fn media_needs_audio_conversion(path: &Path, probe: &serde_json::Value) -> bool {
     let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let streams = probe
@@ -483,15 +488,14 @@ pub(crate) fn media_needs_audio_conversion(path: &Path, probe: &serde_json::Valu
     // codecs WebView2 cannot decode (AC3, EAC3, DTS, TrueHD, PCM, WMA, etc.) require conversion.
     match extension.as_str() {
         "mp4" | "m4v" | "mov" => {
-            audio_codecs
-                .iter()
-                .any(|c| !["aac", "mp3", "opus", "flac"].contains(&c.as_str()))
+            video_codecs.iter().any(|c| !is_web_video(c))
+                || audio_codecs
+                    .iter()
+                    .any(|c| !["aac", "mp3", "opus", "flac"].contains(&c.as_str()))
         }
         "mkv" => {
             video_codecs.is_empty()
-                || video_codecs
-                    .iter()
-                    .any(|c| !["h264", "avc1", "hevc", "h265", "vp8", "vp9", "av1"].contains(&c.as_str()))
+                || video_codecs.iter().any(|c| !is_web_video(c))
                 || audio_codecs
                     .iter()
                     .any(|c| !["aac", "mp3", "opus", "vorbis", "flac"].contains(&c.as_str()))
