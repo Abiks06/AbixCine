@@ -1,5 +1,5 @@
 /* =========================================================
-   AbixCine — the big picture behind the new look (src/stage), and the page for testing it.
+   AbixCine — the big picture behind the new look (src/stage).
    ========================================================= */
 
 .stage {
@@ -24,31 +24,3 @@
     linear-gradient(90deg, color-mix(in srgb, var(--stage-shade) calc(var(--stage-veil, 0.8) * 76%), transparent) calc(var(--words-right, 45%) * 0.72), transparent calc(var(--words-right, 45%) * 1.5)),
     linear-gradient(180deg, color-mix(in srgb, var(--stage-shade) 74%, transparent), transparent 16%);
 }
-
-/* ---------- the test page ---------- */
-.stage-test {
-  height: 100%;
-  min-height: 560px;
-  box-sizing: border-box;
-  padding: calc(var(--top) + 12px) clamp(18px, 3.6vw, 72px) 22px;
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-  color: #fff;
-}
-.st-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; font-size: 14px; text-shadow: 0 1px 6px rgb(0 0 0 / 0.7); }
-.st-bar h1 { font-size: 15px; font-weight: 650; margin: 0; }
-.st-groups { display: flex; flex-wrap: wrap; gap: 2px; }
-.st-bar button { min-height: 44px; padding: 0 12px; border-radius: 10px; color: rgb(255 255 255 / 0.82); font-size: 14px; }
-.st-bar button:hover { background: rgb(255 255 255 / 0.1); }
-.st-bar button[aria-pressed="true"] { color: #fff; font-weight: 650; background: rgb(255 255 255 / 0.14); }
-.st-readout { margin-left: auto; color: rgb(255 255 255 / 0.82); font-variant-numeric: tabular-nums; }
-.st-copy { margin: auto 0 0; max-width: min(520px, 46vw); }
-.st-facts { margin: 14px 0 8px; font-weight: 600; white-space: pre-wrap; }
-.st-plot { margin: 0; line-height: 1.5; color: rgb(255 255 255 / 0.88); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
-.st-row { flex: none; display: flex; gap: 14px; overflow-x: auto; scrollbar-width: none; padding: 6px 4px; margin: 0 -4px; }
-.st-row button { flex: 0 0 clamp(190px, 19vw, 300px); min-width: 0; text-align: left; color: rgb(255 255 255 / 0.88); font-size: 14px; }
-.st-row .art { aspect-ratio: 16 / 9; border-radius: 10px; overflow: hidden; margin-bottom: 8px; }
-.st-row button span { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.st-row button[aria-current="true"] .art { box-shadow: 0 0 0 3px var(--stage-light, #fff); }
-.stage-test button:focus-visible { outline: 2px solid #fff; outline-offset: 3px; border-radius: 12px; }

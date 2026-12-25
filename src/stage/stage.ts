@@ -90,7 +90,7 @@ export class Stage {
 
   private readonly undo: (() => void)[] = [];
 
-  constructor(private readonly host: HTMLElement, private readonly opts: { plain?: boolean; onMode?: (m: StageMode) => void } = {}) {
+  constructor(private readonly host: HTMLElement, private readonly opts: { plain?: boolean; onMode?: (m: StageMode) => void; onPicture?: (p: Picture) => void } = {}) {
     const still = () => {
       const c = document.createElement("canvas");
       c.className = "stage-still";
@@ -167,13 +167,6 @@ export class Stage {
     this.opts.onMode?.(mode);
   }
 
-  /** For the test page: what a driver reset does. */
-  forceReset() {
-    const lose = (this.canvas?.getContext("webgl") as WebGLRenderingContext | null)?.getExtension("WEBGL_lose_context");
-    lose?.loseContext();
-    setTimeout(() => lose?.restoreContext(), 1200);
-  }
-
   /* ------------------------------------------------------------- the window */
 
   private fit() {
@@ -235,6 +228,7 @@ export class Stage {
     this.change = { began: this.arrived, ms: calm() ? SOFT_MS : LIGHT_MS, soft: calm(), from, way };
     if (this.painter) this.painter.hang(picture.image);
     else this.drawStill();
+    this.opts.onPicture?.(picture);
     this.wake();
     this.rest = setTimeout(() => void this.sharpen(picture), REST_MS);
   }

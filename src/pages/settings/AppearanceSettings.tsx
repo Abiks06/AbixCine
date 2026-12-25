@@ -1,4 +1,3 @@
-import { Link } from "react-router-dom";
 import { updateSettings, useSettings } from "../../lib/settings";
 import { resolveTheme, THEMES } from "../../lib/themes";
 import { setNewLook, useNewLook } from "../../stage/look";
@@ -55,11 +54,23 @@ export function AppearanceSettings() {
       <label className="setting-line toggle">
         <div>
           <strong>New look (early test)</strong>
-          <span className="muted">Try the full-window picture on a test page. Home and the other pages stay as they are. On this PC only.</span>
+          <span className="muted">Try the new Home and top bar. The other pages stay as they are for now. On this PC only.</span>
         </div>
         <input type="checkbox" className="switch" checked={look} onChange={(e) => setNewLook(e.target.checked)} />
       </label>
-      {look && <Link className="btn glass sm" to="/stage">Open the picture test</Link>}
+      <label className="setting-line toggle">
+        <div>
+          <strong>Trailer previews</strong>
+          <span className="muted">Rest on a title in the new Home and its trailer plays, without sound. They never play with reduced motion or safe graphics.</span>
+        </div>
+        <input
+          type="checkbox"
+          className="switch"
+          disabled={!look}
+          checked={s.previewTrailers !== false}
+          onChange={(e) => updateSettings({ previewTrailers: e.target.checked })}
+        />
+      </label>
     </section>
   );
 }

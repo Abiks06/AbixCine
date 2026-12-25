@@ -2,6 +2,7 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 import { useSafeGraphicsMode } from "../lib/startup";
 import type { Media } from "../lib/types";
 import { shotFor } from "./art";
+import type { Picture } from "./pictures";
 import { Stage, type Entrance } from "./stage";
 
 /** What pages ask of the stage. It is remembered, so the picture is back after a film. */
@@ -25,7 +26,26 @@ export function placeWords(top: number, right: number) {
   words = [top, right];
   stage?.words(top, right);
 }
-export const theStage = () => stage;
+
+/** The picture that is up, very small, for the mark in the top bar. It outlives the stage. */
+export const MARK_W = 78;
+export const MARK_H = 54;
+let small: HTMLCanvasElement | null = null;
+const markListeners = new Set<() => void>();
+export const smallPicture = () => small;
+export function onSmallPicture(fn: () => void) {
+  markListeners.add(fn);
+  return () => void markListeners.delete(fn);
+}
+function shrink({ image, w, h }: Picture) {
+  small ??= Object.assign(document.createElement("canvas"), { width: MARK_W, height: MARK_H });
+  const ctx = small.getContext("2d");
+  if (!ctx) return;
+  const cut = Math.min(w, (h * MARK_W) / MARK_H);
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(image, (w - cut) / 2, 0, cut, h, 0, 0, MARK_W, MARK_H);
+  markListeners.forEach((fn) => fn());
+}
 
 /** A page that wants the picture behind it, for as long as it is open. */
 export function useStagePage() {
@@ -49,7 +69,7 @@ export function StageHost() {
   const host = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!inUse || !host.current) return;
-    const s = new Stage(host.current, { plain, onMode: changed });
+    const s = new Stage(host.current, { plain, onMode: changed, onPicture: shrink });
     stage = s;
     if (words) s.words(...words);
     if (wanted) void s.show(shotFor(wanted));

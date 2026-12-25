@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { nearestInDirection, stepFrom } from "./gamepad";
+import { afterEach, describe, expect, it } from "vitest";
+import { nearestInDirection, ownArrows, stepFrom } from "./gamepad";
 
 const rect = (left: number, top: number, w = 100, h = 40) =>
   ({ left, top, right: left + w, bottom: top + h, width: w, height: h, x: left, y: top, toJSON: () => ({}) }) as DOMRect;
@@ -39,5 +39,17 @@ describe("nearestInDirection", () => {
   it("stays put at an edge", () => {
     expect(nearestInDirection(from(2), "right", others(2))).toBeNull();
     expect(nearestInDirection(from(0), "up", others(0))).toBeNull();
+  });
+});
+
+describe("ownArrows", () => {
+  afterEach(() => void (document.body.innerHTML = ""));
+
+  it("leaves the D-pad to a page that moves by itself, until something opens over it", () => {
+    expect(ownArrows()).toBe(false);
+    document.body.innerHTML = "<div data-own-arrows></div>";
+    expect(ownArrows()).toBe(true);
+    document.body.innerHTML += '<aside aria-modal="true"></aside>';
+    expect(ownArrows()).toBe(false);
   });
 });

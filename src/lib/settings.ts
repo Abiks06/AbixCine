@@ -78,6 +78,8 @@ export interface Settings {
   tvMode?: "off" | "auto" | "on";
   /** Cinema glow: the letterbox bars take the colour of the picture's edges. Device only. */
   cinemaGlow?: boolean;
+  /** The new Home plays a title's trailer when you rest on it (on unless set to false). Device only. */
+  previewTrailers?: boolean;
   /** Visual archive color grade theme. */
   theme?: ThemeId;
   /** Adapt accent highlights dynamically from the focused show's poster/backdrop. */

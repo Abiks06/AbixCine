@@ -22,7 +22,7 @@ export const folderLabel = (p: string) => {
   return parts.length <= 2 ? p.replace(/[\\/]+$/, "") : parts[parts.length - 1];
 };
 
-const NAV = [
+export const NAV = [
   { to: "/", code: "01", label: "Home", full: "Home", icon: "home" },
   { to: "/movies", code: "02", label: "Films", full: "Films", icon: "film" },
   { to: "/series", code: "03", label: "Series", full: "Series", icon: "tv" },
@@ -90,8 +90,8 @@ function useServerCount(s: Settings) {
   return exact ?? quick;
 }
 
-const appWindow = () => (isTauri() ? getCurrentWindow() : null);
-const showWindowButtons = () => isTauri() || (import.meta.env.DEV && location.search.includes("preview"));
+export const appWindow = () => (isTauri() ? getCurrentWindow() : null);
+export const showWindowButtons = () => isTauri() || (import.meta.env.DEV && location.search.includes("preview"));
 
 /** Minimise / maximise / close for the borderless window. Shared by the utility bar and sign-in. */
 export function WindowButtons() {
@@ -207,6 +207,108 @@ function TabBar({ vaultCount, vaultWarn, vaultLabel }: { vaultCount: number; vau
   );
 }
 
+/** How many downloads the Library badge stands for, and whether they wait for an answer. */
+export function useVaultBadge() {
+  const { active, awaiting } = useDownloadBadgeState();
+  return {
+    count: active > 0 ? active : awaiting,
+    warn: active === 0 && awaiting > 0,
+    label:
+      active > 0
+        ? `${active} active download${active === 1 ? "" : "s"}`
+        : `${awaiting} download${awaiting === 1 ? "" : "s"} awaiting quality choice`,
+  };
+}
+
+/** What the viewer should know about the app right now: offline, safe graphics, no servers. */
+export function BarNotices() {
+  const s = useSettings();
+  const isOnline = useOnlineStatus();
+  const safeGpu = useSafeGraphicsMode();
+  const online = useServerCount(s);
+  const own = s.libraryPaths.length + (s.downloadsPath ? 1 : 0) + (s.jellyfin.enabled ? 1 : 0);
+  const ready = isOnline ? online + own > 0 : own > 0;
+  return (
+    <>
+      {!isOnline && (
+        <Link
+          to="/library?tab=offline"
+          className="topbar-offline"
+          title="No internet connection — local files and Downloads Vault still play"
+          viewTransition
+        >
+          <i aria-hidden /> <span className="tb-lbl">Offline</span>
+        </Link>
+      )}
+      {safeGpu.active && (
+        <button
+          type="button"
+          className={`topbar-safe-gpu ${safeGpu.resetQueued ? "queued" : ""}`}
+          onClick={() => void safeGpu.reset()}
+          disabled={safeGpu.resetQueued}
+          title={
+            safeGpu.resetQueued
+              ? "Safe graphics mode will turn off on the next launch"
+              : "GPU compositing is off (safe graphics mode). Click to use GPU again from the next launch."
+          }
+        >
+          <i aria-hidden /> <span className="tb-lbl">{safeGpu.resetQueued ? "GPU on next launch" : "Safe graphics · use GPU"}</span>
+        </button>
+      )}
+      {isOnline && !ready && (
+        <Link to="/settings#sources" className="topbar-status off" viewTransition title="Every server is switched off">
+          <i className="dot" />
+          <span className="tb-lbl">Servers off</span>
+        </Link>
+      )}
+    </>
+  );
+}
+
+/** The account: its menu when signed in, the way to sign in when not. */
+export function AccountMenu({ open, onToggle, onClose }: { open: boolean; onToggle: () => void; onClose: () => void }) {
+  const nav = useNavigate();
+  const { user } = useAuth();
+  const go = (to: string) => {
+    onClose();
+    nav(to, { viewTransition: true });
+  };
+  return user ? (
+    <div className="menu-wrap">
+      <button
+        className="avatar-btn"
+        onClick={onToggle}
+        aria-label="Account"
+        aria-haspopup="menu"
+        aria-expanded={open}
+      >
+        <Avatar user={user} size={28} />
+      </button>
+      {open && (
+        <>
+          <div className="menu-scrim" onClick={() => onClose()} />
+          <div className="menu" role="menu">
+            <div className="menu-head">
+              <Avatar user={user} size={38} />
+              <div>
+                <strong>{user.name}</strong>
+                <span>{user.email}</span>
+              </div>
+            </div>
+            <button role="menuitem" onClick={() => go("/library?tab=list")}><Icon name="bookmark" size={16} /> My List</button>
+            <button role="menuitem" onClick={() => go("/settings")}><Icon name="gear" size={16} /> Settings</button>
+            <button role="menuitem" onClick={() => { onClose(); void requestSignOut(); }}><Icon name="logout" size={16} /> Sign out</button>
+          </div>
+        </>
+      )}
+    </div>
+  ) : (
+    <button className="topbar-icon topbar-signin" onClick={leaveGuest} title="Sign in" aria-label="Sign in">
+      <Icon name="user" size={16} />
+    </button>
+  );
+}
+
 /**
  * The shell: one floating glass bar across the top. Brand and status on the left, the section
  * tab bar in the middle, search, downloads, theme, settings, account and the window buttons on
@@ -216,10 +318,7 @@ export function TitleBar({ onOpenPalette }: { onOpenPalette: () => void }) {
   const nav = useNavigate();
   // The Search page has its own, bigger box: a second one right above it was noise (Ctrl+K still works).
   const onSearchPage = useLocation().pathname.startsWith("/search");
-  const { user } = useAuth();
   const s = useSettings();
-  const isOnline = useOnlineStatus();
-  const safeGpu = useSafeGraphicsMode();
   const [activePop, setActivePop] = useState<"menu" | "themes" | "downloads" | null>(null);
   const menu = activePop === "menu";
   const themesOpen = activePop === "themes";
@@ -248,27 +347,12 @@ export function TitleBar({ onOpenPalette }: { onOpenPalette: () => void }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [activePop]);
 
-  const online = useServerCount(s);
-  const { active: activeDownloads, awaiting: awaitingDownloads } = useDownloadBadgeState();
-  const own = s.libraryPaths.length + (s.downloadsPath ? 1 : 0) + (s.jellyfin.enabled ? 1 : 0);
-  const ready = isOnline ? online + own > 0 : own > 0;
-  const status = !isOnline
-    ? own > 0
-      ? "Offline · local Vault"
-      : "Offline"
-    : ready
-      ? [online ? `${online} server${online > 1 ? "s" : ""}` : null, own ? `${own} local` : null].filter(Boolean).join(" · ")
-      : "Servers off";
   const go = (to: string) => {
     setActivePop(null);
     nav(to, { viewTransition: true });
   };
 
-  const vaultCount = activeDownloads > 0 ? activeDownloads : awaitingDownloads;
-  const vaultBadgeLabel =
-    activeDownloads > 0
-      ? `${activeDownloads} active download${activeDownloads === 1 ? "" : "s"}`
-      : `${awaitingDownloads} download${awaitingDownloads === 1 ? "" : "s"} awaiting quality choice`;
+  const vault = useVaultBadge();
   return (
     <>
       <header
@@ -281,43 +365,13 @@ export function TitleBar({ onOpenPalette }: { onOpenPalette: () => void }) {
             <LogoMark size={24} />
             <Wordmark />
           </Link>
-          {!isOnline && (
-            <Link
-              to="/library?tab=offline"
-              className="topbar-offline"
-              title="No internet connection — local files and Downloads Vault still play"
-              viewTransition
-            >
-              <i aria-hidden /> <span className="tb-lbl">Offline</span>
-            </Link>
-          )}
-          {safeGpu.active && (
-            <button
-              type="button"
-              className={`topbar-safe-gpu ${safeGpu.resetQueued ? "queued" : ""}`}
-              onClick={() => void safeGpu.reset()}
-              disabled={safeGpu.resetQueued}
-              title={
-                safeGpu.resetQueued
-                  ? "Safe graphics mode will turn off on the next launch"
-                  : "GPU compositing is off (safe graphics mode). Click to use GPU again from the next launch."
-              }
-            >
-              <i aria-hidden /> <span className="tb-lbl">{safeGpu.resetQueued ? "GPU on next launch" : "Safe graphics · use GPU"}</span>
-            </button>
-          )}
-          {isOnline && !ready && (
-            <Link to="/settings#sources" className="topbar-status off" viewTransition title="Every server is switched off">
-              <i className="dot" />
-              <span className="tb-lbl">{status}</span>
-            </Link>
-          )}
+          <BarNotices />
         </div>
 
         <TabBar
-          vaultCount={vaultCount}
-          vaultWarn={activeDownloads === 0 && awaitingDownloads > 0}
-          vaultLabel={vaultBadgeLabel}
+          vaultCount={vault.count}
+          vaultWarn={vault.warn}
+          vaultLabel={vault.label}
         />
         <div className="topbar-right" data-tauri-drag-region>
           <DownloadsPopover
@@ -397,43 +451,14 @@ export function TitleBar({ onOpenPalette }: { onOpenPalette: () => void }) {
           <NavLink to="/settings" className="topbar-icon" aria-label="Settings" title="Settings" viewTransition>
             <Icon name="gear" size={16} />
           </NavLink>
-          {user ? (
-            <div className="menu-wrap">
-              <button
-                className="avatar-btn"
-                onClick={() => {
-                  setMenu((m) => !m);
-                  setThemesOpen(false);
-                }}
-                aria-label="Account"
-                aria-haspopup="menu"
-                aria-expanded={menu}
-              >
-                <Avatar user={user} size={28} />
-              </button>
-              {menu && (
-                <>
-                  <div className="menu-scrim" onClick={() => setMenu(false)} />
-                  <div className="menu" role="menu">
-                    <div className="menu-head">
-                      <Avatar user={user} size={38} />
-                      <div>
-                        <strong>{user.name}</strong>
-                        <span>{user.email}</span>
-                      </div>
-                    </div>
-                    <button role="menuitem" onClick={() => go("/library?tab=list")}><Icon name="bookmark" size={16} /> My List</button>
-                    <button role="menuitem" onClick={() => go("/settings")}><Icon name="gear" size={16} /> Settings</button>
-                    <button role="menuitem" onClick={() => { setMenu(false); void requestSignOut(); }}><Icon name="logout" size={16} /> Sign out</button>
-                  </div>
-                </>
-              )}
-            </div>
-          ) : (
-            <button className="topbar-icon topbar-signin" onClick={leaveGuest} title="Sign in" aria-label="Sign in">
-              <Icon name="user" size={16} />
-            </button>
-          )}
+          <AccountMenu
+            open={menu}
+            onToggle={() => {
+              setMenu((m) => !m);
+              setThemesOpen(false);
+            }}
+            onClose={() => setMenu(false)}
+          />
           {showWin ? <WindowButtons /> : <span style={{ width: 14 }} />}
         </div>
       </header>

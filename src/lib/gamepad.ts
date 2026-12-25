@@ -2,7 +2,8 @@
  * Couch control: a game controller drives the app.
  *
  *   D-pad / left stick  move focus to the nearest control in that direction (spatial navigation);
- *                       in the player, seek and change volume (its arrow-key shortcuts)
+ *                       in the player, seek and change volume (its arrow-key shortcuts); a page
+ *                       with [data-own-arrows] gets the arrow keys and moves by itself
  *   A                   activate          B   close what's open (Escape), else go back
  *   Start               play / pause      LB / RB   previous / next control
  *
@@ -102,6 +103,11 @@ function inPlayerSurface(): boolean {
   return !a || a === document.body || a.tagName === "VIDEO";
 }
 
+/** A page that moves by itself (the new Home): unless something is open over it, it gets the arrows. */
+export function ownArrows(): boolean {
+  return document.querySelector("[data-own-arrows]") !== null && document.querySelector('[aria-modal="true"], .menu-scrim') === null;
+}
+
 export function installGamepad(): () => void {
   if (typeof window === "undefined" || typeof navigator === "undefined" || !("getGamepads" in navigator)) return () => {};
   let raf = 0;
@@ -126,7 +132,7 @@ export function installGamepad(): () => void {
   };
 
   const direction = (dir: Dir) => {
-    if (inPlayerSurface()) {
+    if (inPlayerSurface() || ownArrows()) {
       key({ up: "ArrowUp", down: "ArrowDown", left: "ArrowLeft", right: "ArrowRight" }[dir]);
       return;
     }

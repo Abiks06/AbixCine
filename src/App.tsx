@@ -28,7 +28,7 @@ import { getLogPath, installErrorLog, isChunkLoadError, logFrontendError, reload
 import { installTvMode, setTvMode } from "./lib/tvMode";
 import { Auth } from "./pages/Auth";
 import { Home } from "./pages/Home";
-import { useNewLook } from "./stage/look";
+import { newLook, useNewLook } from "./stage/look";
 
 /**
  * Every screen but Home is its own chunk. The router's `lazy` waits for the chunk before it
@@ -43,10 +43,15 @@ const pages = {
   list: () => import("./pages/MyList"),
   settings: () => import("./pages/Settings"),
   watch: () => import("./pages/Watch"),
-  stage: () => import("./pages/StageTest"),
 };
-/** The picture behind the new look (src/stage). Nothing of it loads while the switch is off. */
-const StageHost = lazy(() => import("./stage/StageHost").then((m) => ({ default: m.StageHost })));
+/** The new look (src/home, src/stage). Nothing of it loads while its switch is off. */
+const look = () => import("./home");
+const StageHost = lazy(() => look().then((m) => ({ default: m.StageHost })));
+const TopBar = lazy(() => look().then((m) => ({ default: m.TopBar })));
+const NewHome = lazy(() => look().then((m) => ({ default: m.NewHome })));
+if (newLook()) void look().catch(() => {});
+
+const HomePage = () => (useNewLook() ? <Suspense><NewHome /></Suspense> : <Home />);
 
 function preloadPages() {
   const order = [pages.title, pages.browse, pages.search, pages.library, pages.list, pages.settings, pages.watch];
@@ -180,7 +185,7 @@ function PersonHost() {
 function Shell() {
   const loc = useLocation();
   const s = useSettings();
-  const look = useNewLook();
+  const isNew = useNewLook();
   const { user, guest } = useAuth();
   const inApp = !!user || !!guest;
   const watching = loc.pathname.startsWith("/watch/");
@@ -357,16 +362,16 @@ function Shell() {
   }, [inApp]);
 
   return (
-    <div ref={app} className={`app ${watching ? "is-watching" : ""}`}>
+    <div ref={app} className={`app ${watching ? "is-watching" : ""} ${isNew ? "look" : ""}`}>
       <div className="light" aria-hidden />
-      {look && inApp && !watching && <Suspense><StageHost /></Suspense>}
+      {isNew && inApp && !watching && <Suspense><StageHost /></Suspense>}
       <Splash skip={SKIP_SPLASH} />
       <SignOutDialog />
       {!inApp ? (
         <Auth />
       ) : (
         <>
-          {!watching && <TitleBar onOpenPalette={() => setPalette(true)} />}
+          {!watching && (isNew ? <Suspense><TopBar onOpenPalette={() => setPalette(true)} /></Suspense> : <TitleBar onOpenPalette={() => setPalette(true)} />)}
           <main ref={main} className="main" onScroll={onScroll}>
             <RouteErrorBoundary resetKey={loc.pathname} framed={watching}>
               <Outlet />
@@ -393,7 +398,7 @@ const router = createHashRouter([
     // Shown alone while the page the app opens on is still loading its code.
     hydrateFallbackElement: <div className="app" />,
     children: [
-      { path: "/", element: <Home /> },
+      { path: "/", element: <HomePage /> },
       { path: "/movies", lazy: () => pages.browse().then((m) => ({ element: <m.Browse key="movie" kind="movie" /> })) },
       { path: "/series", lazy: () => pages.browse().then((m) => ({ element: <m.Browse key="tv" kind="tv" /> })) },
       { path: "/anime", lazy: () => pages.browse().then((m) => ({ Component: m.Anime })) },
@@ -402,7 +407,6 @@ const router = createHashRouter([
       { path: "/search", lazy: () => pages.search().then((m) => ({ Component: m.Search })) },
       { path: "/settings", lazy: () => pages.settings().then((m) => ({ Component: m.Settings })) },
       { path: "/title/:key", lazy: () => pages.title().then((m) => ({ Component: m.Title })) },
-      { path: "/stage", lazy: () => pages.stage().then((m) => ({ Component: m.StageTest })) },
       { path: "/watch/:key", lazy: () => pages.watch().then((m) => ({ Component: m.Watch })) },
     ],
   },

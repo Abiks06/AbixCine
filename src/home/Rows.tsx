@@ -1,0 +1,119 @@
+import { memo, useLayoutEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import { Art } from "../components/Art";
+import { kindLabel, seedState } from "../components/Card";
+import { Icon } from "../components/Icon";
+import { encodeKey } from "../lib/catalog";
+import { registerMedia } from "../lib/dossier";
+import type { HomeItem, HomeRow } from "../lib/homeRows";
+import { useSaved } from "../lib/watchlist";
+import { useKnown } from "./details";
+import { TitleLogo } from "./TitleLogo";
+import { noteFor } from "./words";
+
+const RowCard = memo(function RowCard({ item, i, on, tab, onDisk, inList }: {
+  item: HomeItem;
+  i: number;
+  /** The one that fills the window. */
+  on: boolean;
+  /** The one Tab lands on in this row. */
+  tab: boolean;
+  onDisk: boolean;
+  /** Under My list everything is saved: no mark needed. */
+  inList: boolean;
+}) {
+  const { media, entry, play } = item;
+  registerMedia(media);
+  const saved = useSaved(media.key) && !inList;
+  const known = useKnown(media.key);
+  const [badLogo, setBadLogo] = useState(false);
+  const [lettered, setLettered] = useState(false);
+  const logo = badLogo ? undefined : known?.logo ?? media.logo;
+  const note = noteFor(item) ?? [media.year, kindLabel(media.kind, media.format)].filter(Boolean).join(", ");
+  const part = entry && !play && !entry.upNext && entry.duration > 0 ? Math.min(1, Math.max(0.04, entry.position / entry.duration)) : 0;
+  const marks = [onDisk && note !== "On this PC" && "on this PC", saved && "on My list"].filter(Boolean).join(", ");
+  return (
+    <Link
+      to={`/title/${encodeKey(media.key)}`}
+      state={{ ...seedState(media), morph: "title" }}
+      viewTransition
+      className={`nh-card ${on ? "on" : ""}`}
+      data-i={i}
+      data-media-key={media.key}
+      tabIndex={tab ? 0 : -1}
+      aria-current={on || undefined}
+      aria-label={`${media.title}, ${note}${marks ? `, ${marks}` : ""}`}
+      draggable={false}
+    >
+      <span className={`nh-pic ${lettered && logo ? "lettered" : ""}`}>
+        <Art media={media} variant="backdrop" size="sm" />
+        <b>{media.title}</b>
+        {logo && <TitleLogo key={logo} small src={logo} title={media.title} onFail={() => setBadLogo(true)} onShown={() => setLettered(true)} />}
+        {marks && (
+          <span className="nh-marks" aria-hidden>
+            {onDisk && <Icon name="download" size={14} />}
+            {saved && <Icon name="bookmarkOn" size={14} />}
+          </span>
+        )}
+        {part > 0 && <span className="nh-bar"><i style={{ transform: `scaleX(${part})` }} /></span>}
+      </span>
+      <span className="nh-note">{note}</span>
+    </Link>
+  );
+});
+
+export interface RowState {
+  /** Its title is the one filling the window. */
+  on: boolean;
+  /** Above the one they are on. */
+  past: boolean;
+  /** On screen, or about to be: only these have their cards. */
+  near: boolean;
+}
+
+export const RowLine = memo(function RowLine({ row, r, at, on, past, near, onDisk, onPage }: RowState & {
+  row: HomeRow;
+  r: number;
+  at: number;
+  onDisk: ReadonlySet<string>;
+  /** A press on the arrows at the ends. */
+  onPage: (by: 1 | -1) => void;
+}) {
+  const line = useRef<HTMLDivElement>(null);
+  const [ends, setEnds] = useState({ first: true, last: true });
+  const look = () => {
+    const el = line.current;
+    if (!el) return;
+    const next = { first: el.scrollLeft < 8, last: el.scrollLeft + el.clientWidth > el.scrollWidth - 8 };
+    setEnds((e) => (e.first === next.first && e.last === next.last ? e : next));
+  };
+  // A row that comes back on screen is where they left it.
+  useLayoutEffect(() => {
+    const el = line.current;
+    if (!near || !el) return;
+    const card = el.querySelector<HTMLElement>(`[data-i="${at}"]`);
+    if (card && at > 0) el.scrollLeft = card.offsetLeft - parseFloat(getComputedStyle(el).paddingLeft);
+    look();
+  }, [near, row.items.length]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  return (
+    <section className={`nh-row ${on ? "on" : ""} ${past ? "past" : ""}`} data-r={r} aria-label={row.title}>
+      <h2>{row.title}</h2>
+      {near && (
+        <>
+          <div className="nh-line" ref={line} onScroll={look}>
+            {row.items.map((item, i) => (
+              <RowCard key={item.media.key} item={item} i={i} on={on && i === at} tab={i === at} onDisk={onDisk.has(item.media.key)} inList={row.id === "list"} />
+            ))}
+          </div>
+          {on && !ends.first && (
+            <button type="button" className="nh-go prev" tabIndex={-1} aria-label="Back along the row" onClick={() => onPage(-1)}><Icon name="chevL" size={30} /></button>
+          )}
+          {on && !ends.last && (
+            <button type="button" className="nh-go next" tabIndex={-1} aria-label="Further along the row" onClick={() => onPage(1)}><Icon name="chevR" size={30} /></button>
+          )}
+        </>
+      )}
+    </section>
+  );
+});
