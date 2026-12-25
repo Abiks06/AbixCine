@@ -11,9 +11,9 @@ export function closeOnSignal(app, pool, { proc = process, graceMs = GRACE_MS } 
     if (closing) return proc.exit(1);
     closing = true;
     app.log?.info(`${signal}: closing`);
-    setTimeout(() => proc.exit(1), graceMs).unref();
+    const late = setTimeout(() => proc.exit(1), graceMs).unref();
     // An answered request leaves its connection open for the next one, which would be waited for.
-    setInterval(() => app.server?.closeIdleConnections(), 100).unref();
+    const idle = setInterval(() => app.server?.closeIdleConnections(), 100).unref();
     let code = 0;
     // The database is closed even when the server didn't close cleanly.
     for (const close of [() => app.close(), () => pool.end()]) {
@@ -24,6 +24,8 @@ export function closeOnSignal(app, pool, { proc = process, graceMs = GRACE_MS } 
         console.error("[shutdown]", err?.message ?? err);
       }
     }
+    clearTimeout(late);
+    clearInterval(idle);
     proc.exit(code);
   };
   proc.on("SIGTERM", stop);
