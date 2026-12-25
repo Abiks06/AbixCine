@@ -669,10 +669,27 @@ export async function configureDownloadsRoot(dir: string): Promise<string | null
   return initializedRoot;
 }
 
-export async function migrateDownloadsFolder(
-  newDir: string,
-  moveFiles: boolean,
-): Promise<MigrateDownloadsResponse> {
+let folderMove: Promise<unknown> | null = null;
+
+/**
+ * Resolves when the downloads folder isn't being moved. Starting a download in the old folder while
+ * its files are on their way would open that folder again, and leave the library in two places.
+ */
+export async function downloadsFolderSettled(): Promise<void> {
+  while (folderMove) await folderMove;
+}
+
+export function migrateDownloadsFolder(newDir: string, moveFiles: boolean): Promise<MigrateDownloadsResponse> {
+  const move = moveDownloadsFolder(newDir, moveFiles);
+  // Together with one already under way: a second is refused at once, while the first goes on.
+  const done = Promise.allSettled([folderMove, move]).then(() => {
+    if (folderMove === done) folderMove = null;
+  });
+  folderMove = done;
+  return move;
+}
+
+async function moveDownloadsFolder(newDir: string, moveFiles: boolean): Promise<MigrateDownloadsResponse> {
   if (!isTauri() || !newDir.trim()) {
     return { root: null, movedFiles: 0, migrated: false };
   }
@@ -793,6 +810,7 @@ async function initDownloadsOnce(quiet = false): Promise<void> {
 
 export function ensureDownloadFolder(): Promise<string | null> {
   if (!isTauri()) return Promise.resolve(null);
+  if (folderMove) return downloadsFolderSettled().then(ensureDownloadFolder);
   const saved = getSettings().downloadsPath;
   if (saved) {
     void attachProgressListener();
@@ -1325,8 +1343,7 @@ export async function startDownload(
     toast("Offline downloads work in the AbixCine desktop app.", { icon: "info" });
     return null;
   }
-  const root = await ensureDownloadFolder();
-  if (!root) return null;
+  if (!(await ensureDownloadFolder())) return null;
 
   const settings = getSettings();
   const targetQuality = opts?.preferredQuality ?? getDownloadQuality(settings);
@@ -1353,7 +1370,9 @@ export async function startDownload(
   }
 
   await enrichDownloadSubtitles(req, primary, fallbacks, detail, pref);
-  if (opts?.cancelled?.()) return null;
+  // Asked for only now: the folder may have been moved during the subtitle search.
+  const root = await ensureDownloadFolder();
+  if (!root || opts?.cancelled?.()) return null;
 
   const mediaDetail = detail ?? (req.media as Partial<MediaDetail>);
   const posterUrl = sizeTmdbArt(req.media.poster ?? detail?.poster, "w500");
@@ -1421,7 +1440,13 @@ export async function switchDownloadSource(
   extraFallbacks: StreamCandidate[] = [],
   preferredQuality?: number,
   preferredFormat?: DownloadFormat,
-  opts?: { auto?: boolean },
+  opts?: {
+    auto?: boolean;
+    /** What is being downloaded: with it, subtitles are looked for as they are for a new download. */
+    title?: { req: PlaybackRequest; detail?: MediaDetail };
+    /** Asked right before the switch: true when it is no longer wanted. */
+    cancelled?: () => boolean;
+  },
 ): Promise<DownloadJob | null> {
   if (!isTauri()) return null;
   const existing = state.jobs.find((j) => j.id === id);
@@ -1445,6 +1470,9 @@ export async function switchDownloadSource(
     fallbacks.push(fb);
   }
   const fmt = normalizeDownloadFormat(preferredFormat ?? existing?.preferredFormat ?? getSettings().downloadFormat);
+  if (opts?.title) await enrichDownloadSubtitles(opts.title.req, source, fallbacks, opts.title.detail, pref);
+  await downloadsFolderSettled();
+  if (opts?.cancelled?.()) return null;
   try {
     const job = await invoke<DownloadJob | null>("download_switch_source", {
       id,
@@ -1474,6 +1502,14 @@ export async function switchDownloadToNextServer(
 ): Promise<boolean> {
   if (!isTauri()) return false;
   if (state.switchingIds.has(job.id)) return false;
+  const before = state.jobs.find((j) => j.id === job.id)?.status;
+  /** Cancelled, paused, finished or started again while a server was being looked for: that stands. */
+  const calledOff = () => {
+    if (!before) return false;
+    const now = state.jobs.find((j) => j.id === job.id)?.status;
+    if (!now || now === "cancelled" || now === "completed" || now === "remuxing") return true;
+    return now !== before && (now === "paused" || !!opts?.auto);
+  };
   setSwitching(job.id, true);
   if (!opts?.auto) {
     toast(`Finding another server for “${job.title}”…`, { icon: "download" });
@@ -1509,7 +1545,8 @@ export async function switchDownloadToNextServer(
 
     const tried = new Set<string>([job.providerId, ...(job.triedProviders ?? []), ...(autoRecoveries.get(job.id)?.tried ?? [])]);
     const currentUrlLow = job.url.toLowerCase();
-    const targetQ = job.preferredQuality ?? getDownloadQuality(getSettings());
+    // What was asked for, not a smaller size accepted when that wasn't to be had.
+    const targetQ = job.requestedQuality ?? job.preferredQuality ?? getDownloadQuality(getSettings());
     const targetFmt = normalizeDownloadFormat(job.preferredFormat ?? getSettings().downloadFormat);
     const session = acquireSession(req);
     session.retain();
@@ -1574,6 +1611,7 @@ export async function switchDownloadToNextServer(
       check();
     });
 
+    if (calledOff()) return true;
     if (!picked) {
       if (!opts?.auto) {
         toast(`No working backup server found for “${job.title}”`, { icon: "info" });
@@ -1581,7 +1619,11 @@ export async function switchDownloadToNextServer(
       return false;
     }
 
-    const updated = await switchDownloadSource(job.id, picked.next, picked.rest.slice(0, 10), targetQ, targetFmt, { auto: opts?.auto });
+    const updated = await switchDownloadSource(job.id, picked.next, picked.rest.slice(0, 10), targetQ, targetFmt, {
+      auto: opts?.auto,
+      title: { req, detail: detail ?? undefined },
+      cancelled: calledOff,
+    });
     if (updated) {
       toast(
         opts?.auto
@@ -1591,7 +1633,7 @@ export async function switchDownloadToNextServer(
       );
       return true;
     }
-    return false;
+    return calledOff();
   } catch {
     return false;
   } finally {

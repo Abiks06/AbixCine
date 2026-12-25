@@ -5,7 +5,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
   calls: [] as string[],
-  started: [] as { subtitles: { url: string }[] }[],
+  started: [] as { root: string; subtitles: { url: string }[] }[],
+  switched: [] as { preferredQuality: number; source: { quality?: number; subtitles: { url: string }[] } }[],
+  targets: [] as number[],
+  found: [] as { url: string; lang: string; langName: string }[],
+  onSearch: undefined as undefined | (() => void),
+  moving: undefined as undefined | Promise<unknown>,
   drive: true,
   listener: undefined as undefined | ((ev: { payload: unknown }) => void),
   toasts: [] as string[],
@@ -15,8 +20,14 @@ const h = vi.hoisted(() => ({
 vi.mock("@tauri-apps/api/core", () => ({
   isTauri: () => true,
   convertFileSrc: (p: string) => p,
-  invoke: async (cmd: string, args?: { req?: { subtitles: { url: string }[] }; source?: { providerId: string; providerName: string; url: string } }) => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  invoke: async (cmd: string, args?: any) => {
     h.calls.push(cmd);
+    if (cmd === "download_migrate_root") {
+      if (args.newRoot === "D:/Busy") throw new Error("The folder is already being moved");
+      await h.moving;
+      return { snapshot: { root: args.newRoot, jobs: [], items: [] }, movedFiles: 1, migrated: true };
+    }
     if (cmd === "download_init_root" && !h.drive) throw "The system cannot find the path specified. (os error 3)";
     if (cmd === "download_init_root" || cmd === "download_cancel_all") return { root: "C:/D", jobs: [], items: [] };
     if (cmd === "download_list") return { root: h.drive ? "C:/D" : null, jobs: [], items: [] };
@@ -24,7 +35,12 @@ vi.mock("@tauri-apps/api/core", () => ({
       h.started.push(args!.req!);
       return { id: "new", status: "queued", title: "Show", providerId: "p1", url: "https://x/1.m3u8" };
     }
-    if (cmd === "download_switch_source") return { ...h.job, ...args!.source, status: "queued", triedProviders: [] };
+    if (cmd === "download_switch_source") {
+      h.switched.push(args);
+      const job = { ...h.job, ...args!.source, status: "queued", triedProviders: [] };
+      h.listener?.({ payload: job });
+      return job;
+    }
     return null;
   },
 }));
@@ -39,10 +55,11 @@ vi.mock("./catalog", async (orig) => ({ ...(await orig<typeof import("./catalog"
 vi.mock("./subtitleProviders", () => ({
   searchOnlineSubtitles: async () => {
     h.calls.push("subtitle search");
+    h.onSearch?.();
     await new Promise((r) => setTimeout(r, 150));
-    return [];
+    return h.found;
   },
-  fetchAndParseSubtitle: async () => ({ raw: "" }),
+  fetchAndParseSubtitle: async () => ({ raw: "1\n00:00:01,000 --> 00:00:02,000\nHi\n", format: "srt" }),
 }));
 vi.mock("../sources/session", () => ({
   acquireSession: () => {
@@ -71,7 +88,67 @@ async function open() {
 describe("downloads that go wrong", () => {
   beforeEach(() => {
     vi.resetModules();
-    Object.assign(h, { calls: [], started: [], drive: true, listener: undefined, toasts: [], job: {} });
+    Object.assign(h, { calls: [], started: [], switched: [], found: [], onSearch: undefined, moving: undefined, drive: true, listener: undefined, toasts: [], job: {} });
+  });
+
+  describe("another server", () => {
+    const running = { id: "j", title: "Film", canonicalKey: "k", mediaKey: "k", mediaKind: "movie", isFilm: true, providerId: "p1", providerName: "S1", url: "https://x/1.m3u8", status: "downloading" };
+
+    it("is looked for in the size that was asked for, with subtitles", async () => {
+      const d = await open();
+      h.found = [{ url: "https://subs/en.srt", lang: "en", langName: "English" }];
+      const job = { ...running, requestedQuality: 2160, preferredQuality: 720 };
+      h.listener!({ payload: job });
+      expect(await d.switchDownloadToNextServer(job as never)).toBe(true);
+      expect(h.switched).toHaveLength(1);
+      expect(h.switched[0].preferredQuality).toBe(2160);
+      expect(h.switched[0].source.subtitles.map((s) => s.url)).toContain("https://subs/en.srt");
+    });
+
+    it.each(["paused", "cancelled"])("isn't used when the download was %s meanwhile", async (status) => {
+      const d = await open();
+      h.listener!({ payload: running });
+      h.onSearch = () => h.listener!({ payload: { ...running, status } });
+      await d.switchDownloadToNextServer(running as never);
+      expect(h.calls).toContain("subtitle search");
+      expect(h.switched).toHaveLength(0);
+      expect(h.toasts.some((t) => /Now downloading|No working backup/.test(t))).toBe(false);
+    });
+
+    it("is announced when the app chose it itself", async () => {
+      const d = await open();
+      const failed = { ...running, status: "failed" };
+      h.job = failed;
+      d.__setDownloadsStateForTest({ jobs: [failed] as never, items: [] });
+      expect(await d.switchDownloadToNextServer(failed as never, { auto: true })).toBe(true);
+      expect(h.toasts.some((t) => /^Switched “Film” to/.test(t))).toBe(true);
+    });
+
+    it("can still be chosen for a paused download", async () => {
+      const d = await open();
+      h.listener!({ payload: { ...running, status: "paused" } });
+      expect(await d.switchDownloadToNextServer({ ...running, status: "paused" } as never)).toBe(true);
+      expect(h.switched).toHaveLength(1);
+    });
+  });
+
+  it("start in the new folder when it is being moved", async () => {
+    const d = await open();
+    let arrived!: () => void;
+    h.moving = new Promise<void>((r) => (arrived = r));
+    let move: Promise<unknown> | undefined;
+    // The move begins while the download is still looking for subtitles.
+    h.onSearch = () => (move = d.migrateDownloadsFolder("D:/New", true));
+    const cand = { providerId: "p1", providerName: "S1", url: "https://x/1.m3u8", kind: "hls" };
+    const run = d.startDownload({ media } as never, cand as never);
+    await vi.waitFor(() => expect(move).toBeDefined());
+    // Asking for another move is refused, and changes nothing about the one under way.
+    await expect(d.migrateDownloadsFolder("D:/Busy", true)).rejects.toThrow();
+    await new Promise((r) => setTimeout(r, 400));
+    expect(h.started).toHaveLength(0);
+    arrived();
+    await run;
+    expect(h.started.map((s) => s.root)).toEqual(["D:/New"]);
   });
 
   const fail = (error: string, id = "j") => {

@@ -3,6 +3,7 @@ import { useMemo, useSyncExternalStore } from "react";
 import { cancelOwnedBatchTasks, isEpisodeBatchPending, pendingBatchCount, pendingOwnedBatchCount, queueEpisodeDownload, selectMissingEpisodes } from "./batchDownload";
 import { getDetail, getSeasonEpisodes } from "./catalog";
 import {
+  downloadsFolderSettled,
   downloadsInitialized,
   downloadsReady,
   getDownloadedEntries,
@@ -511,6 +512,7 @@ export async function runSmartOffline(canonicalKey: string): Promise<void> {
     return;
   }
   await downloadsReady(20_000);
+  await downloadsFolderSettled();
   if (!downloadsInitialized()) {
     statusFor(canonicalKey, { state: "error", message: "notReady", at: Date.now() });
     return;
@@ -536,6 +538,7 @@ export async function runSmartOffline(canonicalKey: string): Promise<void> {
     // Cleanup first: it frees room for what's next. A failed delete (the file is open somewhere)
     // keeps the entry and the rule's claim on it, so the next run tries again.
     for (const it of planCleanup({ ...show, cleanup: rule.cleanup, own: live()?.own }, getDownloadedEntries(), window, watchedAt)) {
+      await downloadsFolderSettled();
       if (!live()) return;
       if (!(await removeDownloadedItem(it.id, true, { silent: true }))) continue;
       if (getDownloadedEntries().some((x) => x.id === it.id)) continue;
