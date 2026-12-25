@@ -11,6 +11,7 @@ import { useContinueWatching } from "./progress";
 import { buildRecommendationRows, buildRecommendations, buildTasteProfile, tasteFit, watchedFilter, type RecommendMode } from "./recommend";
 import { useSettings } from "./settings";
 import { laneOf, useTaste, type Lane } from "./taste";
+import { isUnreleasedMedia } from "./normalizer";
 import { FEEDS, hasTmdb, loadFeed, loadHotTmdb, peekFeed, peekHotTmdb } from "./tmdb";
 import type { Media } from "./types";
 import { useAsync, useProgressiveFeeds } from "./useAsync";
@@ -154,9 +155,14 @@ export function usePersonalRows(t: HomeTitles) {
 }
 
 const DAY = 86_400_000;
+/** Worth a place on the wall: it can be watched, and there is something to see. */
+export const showable = (m: Media) => Boolean(m.backdrop || m.poster) && !isUnreleasedMedia(m);
 
-/** The rows of the new Home (see `buildHomeRows`). `loading` while there is nothing to show yet. */
-export function useHomeRows(): { rows: HomeRow[]; loading: boolean } {
+/**
+ * The rows of the new Home (see `buildHomeRows`). `loading` while there is nothing to show yet. `all`
+ * is every title loaded to make them, the ones closest to the viewer first, for "See all".
+ */
+export function useHomeRows(): { rows: HomeRow[]; all: Media[]; turnedAway: ReadonlySet<string>; loading: boolean } {
   const online = useOnlineStatus();
   // One row is on screen at a time, so every row has to be ready before it is reached.
   const t = useHomeTitles("all", online);
@@ -165,7 +171,7 @@ export function useHomeRows(): { rows: HomeRow[]; loading: boolean } {
   const { shows } = useTrackedShows();
   const downloaded = useDownloadedItems();
   const onDisk = useMemo(() => groupDownloadedTitles(downloaded), [downloaded]);
-  const { feeds, anime, hotFilm, hotSeries, hotAnime, cont, taste, rec, dismissedKeys, dismissedGenres, tasteSeeds } = t;
+  const { feeds, anime, animeTop, hotFilm, hotSeries, hotAnime, cont, taste, rec, dismissedKeys, dismissedGenres, tasteSeeds } = t;
   const { progress, watchlist, signals, seedDetails } = rec;
   const d = feeds.items;
 
@@ -201,6 +207,21 @@ export function useHomeRows(): { rows: HomeRow[]; loading: boolean } {
     });
   }, [online, hasSignals, picks, personalRows, shows, onDisk, d, anime.data, hotFilm.data, hotSeries.data, hotAnime.data, cont, taste, progress, watchlist, signals, seedDetails, dismissedKeys, dismissedGenres, tasteSeeds]);
 
+  const all = useMemo(() => {
+    const own = rows.flatMap((r) => r.items.map((it) => it.media));
+    if (!online) return own;
+    const lists = [
+      watchlist.map((w) => w.media),
+      ...rec.seedRelated.map((p) => p.items),
+      ...[...rec.personPools, ...rec.discoverPools].map((p) => p.items),
+      mergeHot([hotFilm.data, hotSeries.data, hotAnime.data], 60).map((h) => h.media),
+      ...d.map((list) => list ?? []),
+      anime.data ?? [],
+      animeTop.data ?? [],
+    ];
+    return own.concat(...lists.map((list) => list.filter(showable)));
+  }, [rows, online, watchlist, rec.seedRelated, rec.personPools, rec.discoverPools, hotFilm.data, hotSeries.data, hotAnime.data, d, anime.data, animeTop.data]);
+
   const waiting = (hasTmdb() && feeds.settled.some((done) => !done)) || (hotAnime.loading && !hotAnime.data);
-  return { rows, loading: online && !rows.length && waiting };
+  return { rows, all, turnedAway: dismissedKeys, loading: online && !rows.length && waiting };
 }

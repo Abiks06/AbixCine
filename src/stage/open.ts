@@ -17,7 +17,7 @@ export interface Picture {
 
 const TIMEOUT_MS = 15_000;
 /** The pixels as they are in the file, so the graphics card takes them without converting each one. */
-const AS_IS: ImageBitmapOptions = { colorSpaceConversion: "none", premultiplyAlpha: "none" };
+export const AS_IS: ImageBitmapOptions = { colorSpaceConversion: "none", premultiplyAlpha: "none" };
 
 /**
  * The bytes of a picture the graphics card may use. A poster shown in a plain <img> is in the
@@ -39,7 +39,7 @@ export async function fetchPicture(src: string): Promise<Blob> {
 }
 
 /** Kept in ordinary memory: fetching the pixels back from the graphics card holds everything up. */
-function draw2d(w: number, h: number) {
+export function draw2d(w: number, h: number) {
   const canvas = new OffscreenCanvas(w, h);
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   if (!ctx) throw new Error("no 2d context");
@@ -54,15 +54,13 @@ function read(image: ImageBitmap): PictureColours {
 }
 
 /** A tall cover as a wide picture: itself on the right, melting into a soft copy of its own colours. */
-async function widen(cover: ImageBitmap): Promise<ImageBitmap> {
-  const W = 1600;
-  const H = 900;
+export async function widen(cover: ImageBitmap, W = 1600, H = 900): Promise<ImageBitmap> {
   const { canvas: out, ctx } = draw2d(W, H);
   const { canvas: soft, ctx: small } = draw2d(24, 14);
   const { canvas: side, ctx: right } = draw2d(W / 2, H);
   small.drawImage(cover, 0, cover.height * 0.15, cover.width, cover.width * (H / W), 0, 0, 24, 14);
-  ctx.filter = "blur(40px) brightness(0.62) saturate(1.15)";
-  ctx.drawImage(soft, -80, -60, W + 160, H + 120);
+  ctx.filter = `blur(${W / 40}px) brightness(0.62) saturate(1.15)`;
+  ctx.drawImage(soft, -W / 20, -H / 15, W * 1.1, H * 1.1334);
   ctx.filter = "none";
   // Faces sit in the upper half of a cover, so what doesn't fit is taken off the bottom.
   const k = side.width / cover.width;

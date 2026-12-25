@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, NavigationType, useNavigate, useNavigationType } from "react-router-dom";
 import { CatalogActions, catalogReason } from "../components/CatalogNeeded";
 import { dismissRecommendation, undismissRecommendation } from "../lib/dismissed";
@@ -10,19 +10,27 @@ import { useOnlineStatus } from "../lib/online";
 import { removeProgress, restoreProgress } from "../lib/progress";
 import { hasTmdb } from "../lib/tmdb";
 import { toast } from "../lib/toast";
+import type { Media } from "../lib/types";
 import { useHomeRows } from "../lib/useHome";
 import { calm } from "../stage/calm";
 import { prepareForStage, showOnStage, useStagePage } from "../stage/StageHost";
 import { useKnown, wantDetails } from "./details";
+import { everything, gatherMore } from "./everything";
 import { carryOver, Info } from "./Info";
 import { find, holdRow, type Place, WheelSteps } from "./place";
 import { Preview, somethingOpen } from "./Preview";
 import { RowLine } from "./Rows";
+import { loadWall, reachForWall, useSeeAll } from "./seeAll";
+import { WALL_MAX } from "../wall/layout";
+
+const SeeAll = lazy(() => loadWall().then((m) => ({ default: m.SeeAll })));
 
 /** Until then Home may still put a better row or title first; after it, nothing moves by itself. */
 const SETTLE_MS = 1500;
 /** Passing over titles with a key held down draws none of them. */
 const PASSING_MS = 45;
+/** Home has been left alone this long: time to look further. */
+const GATHER_MS = 4000;
 /** Rows whose suggestions can be turned away. */
 const SUGGESTED = new Set<HomeRowId>(["next", "new", "because", "hot", "maker", "gems"]);
 const NONE: ReadonlySet<string> = new Set();
@@ -81,10 +89,32 @@ export function NewHome() {
   useStagePage();
   const nav = useNavigate();
   const online = useOnlineStatus();
-  const { rows: fresh, loading } = useHomeRows();
+  const { rows: fresh, all, turnedAway, loading } = useHomeRows();
   const { rows, r, at, settled, go, leave, comeBack } = usePlace(fresh, online);
   const downloaded = useDownloadedItems();
   const onDisk = useMemo(() => new Set(downloaded.flatMap((d) => [d.mediaKey, d.canonicalKey])), [downloaded]);
+
+  // "See all" is on the page until it has flown back in; `aside` is while these words make room for it.
+  const seeAll = useSeeAll();
+  const [walled, setWalled] = useState(seeAll.open);
+  const [aside, setAside] = useState(seeAll.open);
+  useLayoutEffect(() => {
+    if (!seeAll.open) return;
+    setWalled(true);
+    setAside(true);
+  }, [seeAll.open]);
+  const wallNear = useCallback(() => setAside(false), []);
+  const wallGone = useCallback(() => setWalled(false), []);
+  // Its other titles come once nothing here is waiting for the network.
+  const enough = (extra: Media[]) => everything(all, extra, turnedAway).length >= WALL_MAX;
+  const isEnough = useRef(enough);
+  isEnough.current = enough;
+  const calmed = settled && !loading && online;
+  useEffect(() => {
+    if (!calmed) return;
+    const t = setTimeout(() => void gatherMore((extra) => isEnough.current(extra)), GATHER_MS);
+    return () => clearTimeout(t);
+  }, [calmed]);
 
   const root = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLDivElement>(null);
@@ -139,6 +169,13 @@ export function NewHome() {
     focusNext.current = false;
   }, [key, row?.id, r, rows.length]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Back from "See all": the keys carry on from the card.
+  const wasWalled = useRef(false);
+  useEffect(() => {
+    if (wasWalled.current && !walled) cardAt(r, at[r])?.focus({ preventScroll: true });
+    wasWalled.current = walled;
+  }, [walled]); // eslint-disable-line react-hooks/exhaustive-deps
+
   useEffect(() => {
     const el = box.current;
     if (!el) return;
@@ -151,7 +188,7 @@ export function NewHome() {
   const shown = useSettled(current, sameTitle);
   const shownKey = shown?.media.key;
   useEffect(() => {
-    if (!shown || !row) return;
+    if (!shown || !row || walled) return;
     const p = cardAt(r, at[r])?.querySelector(".nh-pic")?.getBoundingClientRect();
     const clamp = (n: number) => Math.max(0, Math.min(1, n));
     showOnStage(shown.media, {
@@ -176,7 +213,7 @@ export function NewHome() {
       clearTimeout(t);
       clearTimeout(light);
     };
-  }, [shownKey, shown?.media.backdrop, row?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [shownKey, shown?.media.backdrop, row?.id, walled]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /* ----------------------------------------------------------- turned away */
   const away = shown && onlineAway(shown, row?.id, online);
@@ -206,14 +243,21 @@ export function NewHome() {
   };
 
   /* ------------------------------------------------------------- the hands */
-  const now = useRef({ rows, r, at, select, current });
-  now.current = { rows, r, at, select, current };
+  const now = useRef({ rows, r, at, select, current, aside, seeAll });
+  now.current = { rows, r, at, select, current, aside, seeAll };
 
   useEffect(() => {
     const steps = new WheelSteps();
     const el = root.current!;
     const wheel = (e: WheelEvent) => {
-      if (e.ctrlKey || e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+      if (now.current.aside) return;
+      if (e.ctrlKey) {
+        // Zooming out of the picture, or pinching a trackpad.
+        e.preventDefault();
+        if (e.deltaY > 0 && !now.current.seeAll.open) now.current.seeAll.show();
+        return;
+      }
+      if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
       e.preventDefault();
       const by = steps.add(e.deltaMode === 1 ? e.deltaY * 40 : e.deltaY, e.timeStamp);
       const { r, at, select, rows } = now.current;
@@ -223,7 +267,7 @@ export function NewHome() {
     el.addEventListener("wheel", wheel, { passive: false });
 
     const keys = (e: KeyboardEvent) => {
-      if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || somethingOpen()) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || now.current.aside || somethingOpen()) return;
       const on = document.activeElement as HTMLElement | null;
       if (on?.matches("input, textarea, select")) return;
       const { r, at, select, current } = now.current;
@@ -260,7 +304,7 @@ export function NewHome() {
       if (x) return void select(r, at[r] + x, true);
       if (select(r + y, at[r + y], true)) return;
       if (y < 0) info?.querySelector<HTMLElement>(".nh-acts > *")?.focus({ preventScroll: true });
-      else el.querySelector<HTMLElement>(".nh-end a")?.focus();
+      else el.querySelector<HTMLElement>(".nh-end button")?.focus();
     };
     window.addEventListener("keydown", keys);
     return () => {
@@ -296,9 +340,14 @@ export function NewHome() {
   const catalog = hasTmdb();
 
   return (
-    <div className="nh" ref={root} data-own-arrows>
+    <div className={`nh ${aside ? "aside" : ""}`} ref={root} data-own-arrows>
       <h1 className="sr">Home</h1>
-      {shown && <Preview id={known?.trailer} title={shown.media.title} />}
+      {shown && <Preview id={walled ? undefined : known?.trailer} title={shown.media.title} />}
+      {walled && (
+        <Suspense>
+          <SeeAll open={seeAll.open} origin={current?.media} own={all} turnedAway={turnedAway} loading={loading} online={online} onClose={seeAll.close} onNear={wallNear} onGone={wallGone} />
+        </Suspense>
+      )}
       {online && !catalog && (
         <div className="nh-notice" role="note">
           <span>{catalogReason()}</span>
@@ -397,7 +446,7 @@ export function NewHome() {
         ))}
         {rows.length > 0 && (
           <p className="nh-end">
-            {online ? <>That's everything for now. <Link to="/movies" viewTransition>Browse all films</Link></> : <>That's everything on this PC. <button type="button" onClick={() => nav("/library?tab=offline", { viewTransition: true })}>Open downloads</button></>}
+            {online ? <>That's everything for now. <button type="button" onClick={seeAll.show} onPointerEnter={reachForWall} onFocus={reachForWall}>See all titles</button></> : <>That's everything on this PC. <button type="button" onClick={() => nav("/library?tab=offline", { viewTransition: true })}>Open downloads</button></>}
           </p>
         )}
       </div>

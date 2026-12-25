@@ -30,7 +30,7 @@ it("gives each picture to the one who asked, whichever is ready first", async ()
   const b = openPicture("b.jpg");
   const [worker] = FakeWorker.made;
   expect(FakeWorker.made).toHaveLength(1);
-  worker.onmessage!({ data: { id: worker.jobs[1].id, picture: { src: "b.jpg" } } });
+  worker.onmessage!({ data: { id: worker.jobs[1].id, done: { src: "b.jpg" } } });
   worker.onmessage!({ data: { id: worker.jobs[0].id, error: "picture 404" } });
   await expect(b).resolves.toEqual({ src: "b.jpg" });
   await expect(a).rejects.toThrow("404");

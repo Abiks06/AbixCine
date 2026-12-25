@@ -30,6 +30,17 @@ function keep(key: string, d: MediaDetail) {
   }
 }
 
+const everyone = new Set<(key: string) => void>();
+/** Hears of every title whose details arrive. */
+export function onDetails(fn: (key: string) => void) {
+  everyone.add(fn);
+  return () => void everyone.delete(fn);
+}
+function tell(key: string) {
+  listeners.get(key)?.forEach((fn) => fn());
+  everyone.forEach((fn) => fn(key));
+}
+
 function drain() {
   while (flying.size < AT_ONCE && queue.length) {
     const key = queue.shift()!;
@@ -37,7 +48,7 @@ function drain() {
     getDetail(key)
       .then((d) => {
         keep(key, d);
-        listeners.get(key)?.forEach((fn) => fn());
+        tell(key);
       })
       .catch(() => void failed.set(key, Date.now()))
       .finally(() => {
@@ -57,12 +68,14 @@ export function wantDetails(keys: readonly string[]) {
     const have = peekDetail(key);
     if (have) {
       keep(key, have);
-      listeners.get(key)?.forEach((fn) => fn());
+      tell(key);
     }
     return !have;
   });
   drain();
 }
+
+export const knownOf = (key: string) => known.get(key);
 
 export const isWaiting = (key: string) => !known.has(key) && !failed.has(key);
 

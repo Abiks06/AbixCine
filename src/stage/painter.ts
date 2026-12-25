@@ -82,10 +82,23 @@ void main() {
   gl_FragColor = vec4(c * mix(vec3(1.), shade, a) + shade * a * .55 + grain / 255., 1.);
 }`;
 
-interface Program {
+export interface Program {
   id: WebGLProgram;
   at: (name: string) => WebGLUniformLocation | null;
 }
+
+/** What a guest draws with (see `Guest` in stage.ts). It is good until the context goes. */
+export interface Loan {
+  gl: WebGLRenderingContext;
+  program: (fragment: string) => Program;
+  /** A new texture, bound to the active unit. */
+  texture: () => WebGLTexture;
+  /** The full-size picture that was hung last. */
+  art: () => WebGLTexture;
+}
+
+/** The part of a scene the shade behind the words needs. */
+type Shade = Pick<Scene, "shade" | "fade" | "veil" | "lift" | "beside" | "wordsTop" | "wordsRight">;
 
 /** Draws the stage on the graphics card. Everything it owns goes with the context. */
 export class Painter {
@@ -93,6 +106,7 @@ export class Painter {
   private readonly picture: Program;
   private readonly veil: Program;
   private readonly art: WebGLTexture;
+  private readonly started = new Map<string, WebGLProgram>();
   /** What is being drawn, and what was on screen when the picture last changed. */
   private front: { tex: WebGLTexture; fb: WebGLFramebuffer };
   private rear: { tex: WebGLTexture; fb: WebGLFramebuffer };
@@ -125,7 +139,12 @@ export class Painter {
     this.rear = target();
   }
 
-  private program(fragment: string): Program {
+  /** The card compiles by itself; only asking whether it is done holds up the page. */
+  prepare(fragment: string) {
+    if (!this.started.has(fragment)) this.started.set(fragment, this.compile(fragment));
+  }
+
+  private compile(fragment: string): WebGLProgram {
     const gl = this.gl;
     const id = gl.createProgram()!;
     for (const [type, source] of [[gl.VERTEX_SHADER, VERTEX], [gl.FRAGMENT_SHADER, fragment]] as const) {
@@ -136,6 +155,13 @@ export class Painter {
     }
     gl.bindAttribLocation(id, 0, "p");
     gl.linkProgram(id);
+    return id;
+  }
+
+  private program(fragment: string): Program {
+    const gl = this.gl;
+    const id = this.started.get(fragment) ?? this.compile(fragment);
+    this.started.delete(fragment);
     if (!gl.getProgramParameter(id, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(id) ?? "stage shader");
     const found = new Map<string, WebGLUniformLocation | null>();
     return {
@@ -172,20 +198,40 @@ export class Painter {
     gl.viewport(0, 0, w, h);
   }
 
-  /** Puts a new picture up. What is on screen right now stays as the one it comes in over. */
-  hang(image: ImageBitmap) {
-    const gl = this.gl;
+  /** What is on screen right now becomes what the next change comes in over. */
+  keep() {
     [this.front, this.rear] = [this.rear, this.front];
+  }
+
+  /** Puts a new picture up, over what is on screen. */
+  hang(image: ImageBitmap) {
+    this.keep();
+    this.load(image);
+  }
+
+  load(image: ImageBitmap) {
+    const gl = this.gl;
+    gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.art);
     gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
+  }
+
+  lend(): Loan {
+    return { gl: this.gl, program: (f) => this.program(f), texture: () => this.texture(), art: () => this.art };
+  }
+
+  /** Someone else's drawing in the picture's place. */
+  paintGuest(draw: (target: WebGLFramebuffer) => void, s: Shade) {
+    draw(this.front.fb);
+    this.shadeOver(s);
   }
 
   paint(s: Scene) {
     const gl = this.gl;
     const shape = this.w / this.h;
     const reach = Math.max(...[[0, 0], [1, 0], [0, 1], [1, 1]].map(([x, y]) => Math.hypot((x - s.from[0]) * shape, y - s.from[1])));
-    let { at } = this.picture;
+    const { at } = this.picture;
     gl.useProgram(this.picture.id);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.art);
@@ -206,9 +252,14 @@ export class Painter {
     gl.uniform1f(at("lively"), s.soft ? 0 : 1);
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.front.fb);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    this.shadeOver(s);
+  }
 
-    ({ at } = this.veil);
+  private shadeOver(s: Shade) {
+    const gl = this.gl;
+    const { at } = this.veil;
     gl.useProgram(this.veil.id);
+    gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.front.tex);
     gl.uniform1i(at("before"), 0);
     gl.uniform3f(at("shade"), ...s.shade);

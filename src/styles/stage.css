@@ -12,6 +12,8 @@
 }
 .stage-picture, .stage-still, .stage-veil { position: absolute; inset: 0; width: 100%; height: 100%; }
 .stage-picture { transition: opacity 0.3s ease; }
+/* Until there is something on it the canvas is black; the shade behind it is the last picture's. */
+.stage:not([data-up]) .stage-picture { visibility: hidden; }
 .stage[data-mode="still"] .stage-picture { opacity: 0; }
 .stage-still { opacity: 0; transition: opacity 0.4s ease; }
 .stage[data-mode="still"] .stage-still.on { opacity: 1; }

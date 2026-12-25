@@ -1,6 +1,7 @@
 import { sized } from "../components/Art";
 import type { Media } from "../lib/types";
 import type { Picture } from "./open";
+import type { TileOrder } from "./tile";
 
 export type { Picture } from "./open";
 
@@ -17,9 +18,9 @@ export function sharperFor(src: string, windowPx: number): string | undefined {
   return TMDB.test(src) && src.includes("/w1280/") && windowPx > 1400 ? sized(src, "original") : undefined;
 }
 
-type Order = { src: string; maxWidth?: number } | { hue: number };
+type Order = { src: string; maxWidth?: number } | { hue: number } | { tile: TileOrder };
 interface Waiting {
-  resolve: (p: Picture) => void;
+  resolve: (done: Picture | ImageBitmap) => void;
   reject: (e: Error) => void;
 }
 
@@ -30,11 +31,11 @@ const waiting = new Map<number, Waiting>();
 function theWorker() {
   if (worker) return worker;
   worker = new Worker(new URL("./open.worker.ts", import.meta.url), { type: "module" });
-  worker.onmessage = ({ data }: MessageEvent<{ id: number; picture?: Picture; error?: string }>) => {
+  worker.onmessage = ({ data }: MessageEvent<{ id: number; done?: Picture | ImageBitmap; error?: string }>) => {
     const job = waiting.get(data.id);
     waiting.delete(data.id);
-    if (!job) data.picture?.image.close();
-    else if (data.picture) job.resolve(data.picture);
+    if (!job) (data.done && "image" in data.done ? data.done.image : data.done)?.close();
+    else if (data.done) job.resolve(data.done);
     else job.reject(new Error(data.error));
   };
   worker.onerror = stopOpening;
@@ -49,15 +50,16 @@ export function stopOpening() {
   waiting.clear();
 }
 
-const order = (o: Order) =>
-  new Promise<Picture>((resolve, reject) => {
+const order = <T extends Picture | ImageBitmap>(o: Order) =>
+  new Promise<T>((resolve, reject) => {
     const id = ++jobs;
-    waiting.set(id, { resolve, reject });
+    waiting.set(id, { resolve: resolve as Waiting["resolve"], reject });
     theWorker().postMessage({ id, ...o });
   });
 
-export const openPicture = (src: string, maxWidth?: number) => order({ src, maxWidth });
-export const plainPicture = (hue: number) => order({ hue });
+export const openPicture = (src: string, maxWidth?: number) => order<Picture>({ src, maxWidth });
+export const plainPicture = (hue: number) => order<Picture>({ hue });
+export const openTile = (tile: TileOrder) => order<ImageBitmap>({ tile });
 
 /** Opened pictures, a few at a time: each holds about 4 MB until it is closed. */
 export class PictureShelf {

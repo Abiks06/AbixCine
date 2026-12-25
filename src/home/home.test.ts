@@ -7,7 +7,7 @@ import { getDetail } from "../lib/catalog";
 import { isWaiting, wantDetails } from "./details";
 import { find, holdRow, WheelSteps } from "./place";
 import { previewSignal, previewUrl } from "./Preview";
-import { isDarkInk } from "./TitleLogo";
+import { isDarkInk } from "../stage/ink";
 import { lengthOf, noteFor, plainReason, playButton } from "./words";
 
 const media = (n: number, x: Partial<Media> = {}): Media => ({ key: `tmdb:movie:${n}`, kind: "movie", title: `Film ${n}`, genres: [], ...x }) as Media;

@@ -4,6 +4,7 @@ import { DownloadsPopover } from "../components/DownloadsPopover";
 import { Icon } from "../components/Icon";
 import { AccountMenu, appWindow, BarNotices, NAV, showWindowButtons, useVaultBadge, WindowButtons } from "../components/TitleBar";
 import { calm } from "../stage/calm";
+import { reachForWall, useSeeAll } from "./seeAll";
 import { MARK_H, MARK_W, onSmallPicture, smallPicture } from "../stage/StageHost";
 
 const TURN_MS = 700;
@@ -49,6 +50,7 @@ export function TopBar({ onOpenPalette }: { onOpenPalette: () => void }) {
   const [open, setOpen] = useState<"menu" | "downloads" | null>(null);
   const vault = useVaultBadge();
   const w = useMemo(appWindow, []);
+  const all = useSeeAll();
 
   useEffect(() => {
     if (!open) return;
@@ -84,6 +86,12 @@ export function TopBar({ onOpenPalette }: { onOpenPalette: () => void }) {
         <BarNotices />
       </div>
       <div className="lb-tools">
+        {pathname === "/" && (
+          <button type="button" className="lb-all" onClick={all.open ? all.close : all.show} onPointerEnter={reachForWall} onFocus={reachForWall} aria-label={all.open ? "Close all titles" : "See all titles"} title={all.open ? "Close (Esc)" : "See all titles"}>
+            <Icon name={all.open ? "x" : "grid"} size={20} />
+            <span>{all.open ? "Close" : "See all"}</span>
+          </button>
+        )}
         <DownloadsPopover open={open === "downloads"} onOpenChange={(next) => setOpen(next ? "downloads" : null)} />
         {!pathname.startsWith("/search") && (
           <button type="button" className="lb-icon" onClick={onOpenPalette} aria-label="Search and commands" title="Search (Ctrl+K)">

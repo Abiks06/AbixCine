@@ -74,6 +74,19 @@ class Names {
   add = (m: Media) => namesOf(m).forEach((n) => this.held.add(n));
 }
 
+/** These titles, each of them once even when two catalogues list it. */
+export function distinctTitles(list: readonly Media[], max: number): Media[] {
+  const seen = new Names();
+  const out: Media[] = [];
+  for (const m of list) {
+    if (out.length >= max) break;
+    if (seen.has(m)) continue;
+    seen.add(m);
+    out.push(m);
+  }
+  return out;
+}
+
 /** The first of one, the first of the other, and so on, so neither is buried under the other. */
 function alternate<T>(a: readonly T[], b: readonly T[]): T[] {
   const out: T[] = [];

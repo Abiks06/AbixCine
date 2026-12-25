@@ -73,8 +73,11 @@ const watched = (entry: object) => localStorage.setItem("abx.progress.v1", JSON.
 describe("the new Home's rows, from the shared source", () => {
   it("wait for the lists, then give someone new what is new and hot", async () => {
     const first = await open();
-    expect(first).toEqual({ rows: [], loading: true });
+    expect(first).toMatchObject({ rows: [], loading: true });
     expect(ids()).toEqual(["new", "hot"]);
+    // "See all" gets everything that was loaded for them, what they show first.
+    expect(seen.all.length).toBeGreaterThan(seen.rows.flatMap((r) => r.items).length);
+    expect(seen.all[0].key).toBe(seen.rows[0].items[0].media.key);
     expect(seen.loading).toBe(false);
   });
 
@@ -101,7 +104,7 @@ describe("the new Home's rows, from the shared source", () => {
     world.online = false;
     watched({ position: 900, duration: 7000 });
     await open();
-    expect(seen).toEqual({ rows: [], loading: false });
+    expect(seen).toMatchObject({ rows: [], all: [], loading: false });
     await act(() => root.unmount());
     vi.resetModules();
     world.items = [{ id: "1", mediaKey: "tmdb:movie:1", canonicalKey: "tmdb:movie:1", title: "Arrival", mediaKind: "movie", isFilm: true, downloadedAt: 1, filePath: "a.mp4", subtitlePaths: [], fileSize: 1 }];

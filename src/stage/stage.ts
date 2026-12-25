@@ -1,7 +1,7 @@
 import { calm } from "./calm";
 import { COLUMN, frameFor, type Frame } from "./framing";
 import { Pace } from "./pace";
-import { Painter } from "./painter";
+import { Painter, type Loan } from "./painter";
 import { openPicture, PictureShelf, sharperFor, stopOpening, type Picture } from "./pictures";
 
 export interface Shot {
@@ -22,6 +22,50 @@ export interface Entrance {
 
 export type StageMode = "gl" | "still";
 
+/** The picture as one 16:9 tile: which point of it is mid-window, 0–1, and how many pixels wide it is. */
+export interface Pose {
+  x: number;
+  y: number;
+  s: number;
+}
+
+export interface Moment {
+  /** How much of a guest shows over what was there before it: 1 unless it is still coming in. */
+  over: number;
+  /** How much of the full-size picture there is to show, and the part of it that makes 16:9. */
+  sharp: number;
+  crop: [number, number];
+  shade: [number, number, number];
+  ring: [number, number, number];
+}
+
+/**
+ * Something else drawn in the picture's place on the same graphics card: the wall of titles
+ * (src/wall). It comes in out of the picture and leaves by flying into one.
+ */
+export interface Guest {
+  /** The graphics card is there to draw with, for the first time or again. False when it can't be used. */
+  attach(loan: Loan): boolean;
+  /** Everything made with it is gone, or with `alive` is to be given back now. */
+  detach(alive?: boolean): void;
+  /** One frame on; `fit` is where the picture it flies into will sit. True while anything moves. */
+  step(dt: number, now: number, view: [number, number], fit: Pose): boolean;
+  draw(target: WebGLFramebuffer, m: Moment): void;
+  /** 0–1: how far into a picture it is. */
+  readonly arrival: number;
+}
+
+/** A guest on its way into a title. */
+interface Leaving {
+  key: string;
+  picture: Picture | null;
+  hung: boolean;
+  /** Its words can come back; it fills the window; the guest has left. */
+  near?: () => void;
+  landed?: () => void;
+  gone?: () => void;
+}
+
 const LIGHT_MS = 900;
 const SOFT_MS = 260;
 /** Resting on a title this long fetches its full-size picture. */
@@ -32,6 +76,11 @@ const MAX_WIDTH = 2560;
 /** A graphics driver that keeps resetting is left alone. */
 const MAX_RESETS = 3;
 const RESET_WINDOW_MS = 60_000;
+/** A guest that can't grow out of the picture fades in over it instead. */
+const GUEST_IN_MS = 320;
+/** This far into a picture, nothing of the tile it was shows any more. */
+const NEARLY = 0.78;
+const WIDE = 16 / 9;
 
 const clamp01 = (n: number) => Math.max(0, Math.min(1, n));
 const now = () => performance.now();
@@ -62,7 +111,7 @@ export class Stage {
   private pace = new Pace();
   private pixels = 1;
 
-  private readonly shelf = new PictureShelf((p) => p === this.shown);
+  private readonly shelf = new PictureShelf((p) => p === this.shown || p === this.leaving?.picture);
   private shown: Picture | null = null;
   private shownKey: string | null = null;
   private frame: Frame = { span: 1, focus: 0.5, w: 16, h: 9 };
@@ -77,6 +126,17 @@ export class Stage {
   private resets: number[] = [];
   private closed = false;
 
+  /** It keeps what it has on the graphics card between visits; `visiting` is whether it is what is drawn. */
+  private guest: Guest | null = null;
+  private visiting = false;
+  private entered = { at: 0, soft: false };
+  private leaving: Leaving | null = null;
+  private ring: [number, number, number] = [1, 1, 1];
+  private isUp: () => void = () => {};
+  /** The first picture is up. */
+  readonly up = new Promise<void>((r) => (this.isUp = r));
+
+  private readonly sharp = new Glide(0, 6);
   private readonly lean = new Glide(0, 4.5);
   private readonly lift = new Glide(0, 5);
   private readonly veil = new Glide(0.8, 5);
@@ -86,7 +146,7 @@ export class Stage {
   private readonly wordsRight = new Glide(0.45, 6);
   private readonly driftX = new Glide(0, 3);
   private readonly driftY = new Glide(0, 3);
-  private readonly glides = [this.lean, this.lift, this.veil, ...this.shade, ...this.fade, this.wordsTop, this.wordsRight, this.driftX, this.driftY];
+  private readonly glides = [this.lean, this.lift, this.veil, ...this.shade, ...this.fade, this.wordsTop, this.wordsRight, this.driftX, this.driftY, this.sharp];
 
   private readonly undo: (() => void)[] = [];
 
@@ -132,6 +192,7 @@ export class Stage {
       e.preventDefault(); // without this it is never given back
       this.resets = [...this.resets.filter((t) => now() - t < RESET_WINDOW_MS), now()];
       this.painter = null;
+      this.guest?.detach();
       if (this.resets.length >= MAX_RESETS) return this.goStill();
       this.setMode("still");
       this.drawStill();
@@ -146,6 +207,7 @@ export class Stage {
         this.change = { ...this.change, began: -1e9 }; // it was already up
         this.paint(now());
       }
+      if (this.guest && !this.guest.attach(this.painter.lend())) this.dropGuest();
       this.setMode("gl");
       this.wake();
     });
@@ -153,6 +215,7 @@ export class Stage {
 
   /** Stills from here on. */
   private goStill() {
+    this.dropGuest();
     this.painter?.dispose();
     this.painter = null;
     this.canvas?.remove();
@@ -209,7 +272,7 @@ export class Stage {
   /* ------------------------------------------------------------ the picture */
 
   async show(shot: Shot, { from = [0.5, 0.7], way = 0 }: Entrance = {}) {
-    if (shot.key === this.shownKey) return;
+    if (shot.key === this.shownKey || this.visiting) return;
     const mine = ++this.turn;
     clearTimeout(this.rest);
     const picture = await this.firstOf(shot);
@@ -217,20 +280,30 @@ export class Stage {
     this.shown = picture;
     this.shownKey = shot.key;
     this.reframe();
-    const { shade, light, shadeRgb, veil } = picture.colours;
+    this.wear(picture);
+    this.arrived = now();
+    this.change = { began: this.arrived, ms: calm() ? SOFT_MS : LIGHT_MS, soft: calm(), from, way };
+    if (this.painter) this.painter.hang(picture.image);
+    else this.drawStill();
+    this.settle(picture);
+  }
+
+  private settle(picture: Picture) {
+    this.opts.onPicture?.(picture);
+    this.host.dataset.up = "";
+    this.isUp();
+    this.wake();
+    this.rest = setTimeout(() => void this.sharpen(picture), REST_MS);
+  }
+
+  /** The colours of the page around it. */
+  private wear({ colours: { shade, light, shadeRgb, veil } }: Picture) {
     const root = document.documentElement.style;
     root.setProperty("--stage-shade", shade);
     root.setProperty("--stage-light", light);
     root.setProperty("--stage-veil", veil.toFixed(2));
     shadeRgb.forEach((v, i) => (this.shade[i].to = v));
     this.veil.to = veil;
-    this.arrived = now();
-    this.change = { began: this.arrived, ms: calm() ? SOFT_MS : LIGHT_MS, soft: calm(), from, way };
-    if (this.painter) this.painter.hang(picture.image);
-    else this.drawStill();
-    this.opts.onPicture?.(picture);
-    this.wake();
-    this.rest = setTimeout(() => void this.sharpen(picture), REST_MS);
   }
 
   private async firstOf(shot: Shot): Promise<Picture | null> {
@@ -264,6 +337,154 @@ export class Stage {
       }
     }
     sharp.image.close();
+  }
+
+  /* ------------------------------------------------------------- the guest */
+
+  /** There is a graphics card, and it keeps up. */
+  get canDraw() {
+    return this.canvas !== null;
+  }
+  /** A guest may be on its way: its drawing programs can be compiled meanwhile. */
+  compile(programs: readonly string[]) {
+    if (!this.guest) programs.forEach((p) => this.painter?.prepare(p));
+  }
+  /** A guest is on screen. */
+  get hosting() {
+    return this.visiting;
+  }
+  get view(): [number, number] {
+    return [this.host.clientWidth, this.host.clientHeight];
+  }
+  /** The title whose picture is up. */
+  get showing() {
+    return this.shownKey;
+  }
+
+  /**
+   * The picture gives way to a guest that starts as this same picture (see `poseOf`). False when it
+   * can't: no graphics card, or nothing up yet.
+   */
+  enter(guest: Guest): boolean {
+    const p = this.shown;
+    if (!this.painter || !p || this.closed) return false;
+    if (this.guest !== guest) {
+      this.dropGuest();
+      if (!guest.attach(this.painter.lend())) return false;
+      this.guest = guest;
+    }
+    this.turn++;
+    clearTimeout(this.rest);
+    this.leaving = null;
+    const settled = now() - this.change.began >= this.change.ms;
+    this.entered = { at: now(), soft: calm() || !settled || !this.fits(p) };
+    this.ring = rgbOf(p.colours.light);
+    this.sharp.at = this.sharp.to = calm() ? 0 : 1;
+    this.visiting = true;
+    this.lift.to = 1;
+    this.wake();
+    return true;
+  }
+
+  /** The guest is flying into this title. Its picture is fetched meanwhile, and takes over on arrival. */
+  async leave(shot: Shot, on: Pick<Leaving, "near" | "landed" | "gone"> = {}) {
+    if (!this.visiting) return;
+    const mine: Leaving = { key: shot.key, picture: null, hung: false, ...on };
+    this.leaving = mine;
+    this.sharp.at = this.sharp.to = 0;
+    this.wake();
+    const p = await this.firstOf(shot);
+    if (this.leaving !== mine || this.closed || !p) return;
+    mine.picture = p;
+    this.wake();
+  }
+  /** It isn't going there after all. */
+  stay() {
+    this.leaving = null;
+    this.lift.to = 1;
+    this.wake();
+  }
+
+  /** Something the guest shows has changed. */
+  poke = () => this.wake();
+
+  private dropGuest() {
+    this.guest?.detach(this.painter !== null);
+    this.guest = null;
+    this.visiting = false;
+    this.leaving = null;
+    this.lift.to = 0;
+  }
+
+  /** Whether a tile shows all of this picture, so one can turn into the other without a seam. */
+  private fits = (p: Picture) => this.frame.span === 1 && Math.abs(p.w / p.h - WIDE) < 0.04;
+
+  /** The picture that is up, or one that will be, as a tile. */
+  poseOf(p: Picture | null | undefined = this.shown, zoom = this.zoomAt(now())): Pose {
+    const { clientWidth: w, clientHeight: h } = this.host;
+    const f = p && frameFor({ w: p.w, h: p.h, interest: p.colours.interest }, w, h);
+    const exact = p && f && f.span === 1 && Math.abs(p.w / p.h - WIDE) < 0.04;
+    const s = (exact ? f.w : Math.max(w, h * WIDE)) * zoom;
+    const middle = (focus: number, part: number, drift: number) => (0.5 - focus) * part + focus + drift;
+    return { x: middle(exact ? f.focus : 0.5, w / s, this.driftX.at), y: middle(FOCUS_Y, h / (s / WIDE), this.driftY.at), s };
+  }
+
+  private paintGuest(time: number, dt: number): boolean {
+    const { guest, leaving: l, painter } = this;
+    if (!guest || !painter) return false;
+    const p = l?.picture ?? null;
+    if (p && !l!.hung && !calm()) {
+      painter.load(p.image);
+      l!.hung = true;
+      this.sharp.to = 1;
+      this.wear(p);
+    }
+    const view: [number, number] = [this.host.clientWidth, this.host.clientHeight];
+    const moving = guest.step(dt, time, view, this.poseOf(p, 1.03));
+    if (l && guest.arrival > 0.5) this.lift.to = 0;
+    if (l && guest.arrival > NEARLY) {
+      l.near?.();
+      l.near = undefined;
+    }
+    const shape = p ? p.w / p.h : this.shown ? this.shown.w / this.shown.h : WIDE;
+    const come = this.entered.soft ? clamp01((time - this.entered.at) / GUEST_IN_MS) : 1;
+    painter.paintGuest(
+      (target) => guest.draw(target, {
+        // Laid over itself every frame, a little is soon everything.
+        over: come < 1 ? 0.06 + come * 0.4 : 1,
+        sharp: this.sharp.at,
+        crop: [Math.min(1, WIDE / shape), Math.min(1, shape / WIDE)],
+        shade: [this.shade[0].at, this.shade[1].at, this.shade[2].at],
+        ring: this.ring,
+      }),
+      this.shadeNow(),
+    );
+    if (l && guest.arrival >= 1) {
+      l.landed?.();
+      l.landed = undefined;
+      if (this.leaving === l && p && (!l.hung || this.sharp.resting)) this.arrive(l, p);
+    }
+    return moving || this.leaving !== null || come < 1;
+  }
+
+  /** The guest filled the window with this picture: from here on it is simply the picture. */
+  private arrive(l: Leaving, p: Picture) {
+    this.visiting = false;
+    this.leaving = null;
+    this.shown = p;
+    this.shownKey = l.key;
+    this.reframe();
+    for (const g of this.fade) g.at = g.to;
+    this.arrived = now();
+    const same = l.hung && this.fits(p);
+    this.change = { began: same ? -1e9 : this.arrived, ms: SOFT_MS, soft: true, from: [0.5, 0.5], way: 0 };
+    if (!l.hung) {
+      this.painter!.hang(p.image);
+      this.wear(p);
+    } else if (!same) this.painter!.keep();
+    this.lift.to = 0;
+    this.settle(p);
+    l.gone?.();
   }
 
   /** The camera comes a little closer (opening a title), and the shade goes (pressing Play). */
@@ -328,6 +549,12 @@ export class Stage {
     const dt = Math.max(0, Math.min(0.05, gap / 1000));
     this.last = time;
     for (const g of this.glides) g.step(dt);
+    if (this.visiting) {
+      const more = this.paintGuest(time, dt);
+      if (more || !this.visiting || this.glides.some((g) => !g.resting)) this.wake();
+      if (gap > 0) this.judge(gap);
+      return;
+    }
     this.paint(time);
     const arriving = time - this.change.began < this.change.ms;
     const drifting = !calm() && time - this.arrived < DRIFT_MS;
@@ -345,12 +572,29 @@ export class Stage {
     this.fit();
   }
 
+  /** Eases out to a stop at DRIFT_MS, so drawing can end without a visible halt. */
+  private zoomAt(time: number) {
+    const age = Math.max(0, time - this.arrived);
+    const near = calm() ? 0 : 1 - (1 - Math.min(1, age / DRIFT_MS)) ** 3;
+    return 1.03 + near * 0.04 + this.lean.at * 0.07;
+  }
+
+  private shadeNow() {
+    return {
+      shade: [this.shade[0].at, this.shade[1].at, this.shade[2].at] as [number, number, number],
+      veil: this.veil.at,
+      lift: this.lift.at,
+      beside: this.host.clientWidth / this.host.clientHeight < COLUMN ? 0 : 1,
+      wordsTop: this.wordsTop.at,
+      wordsRight: this.wordsRight.at,
+      fade: [this.fade[0].at, this.fade[1].at] as [number, number],
+    };
+  }
+
   private paint(time: number) {
+    if (this.visiting) return void this.paintGuest(time, 0);
     // The first frame's time can be a little before the click that asked for it: never below 0.
     const arrival = clamp01((time - this.change.began) / this.change.ms);
-    const age = Math.max(0, time - this.arrived);
-    // Eases out to a stop at DRIFT_MS, so drawing can end without a visible halt.
-    const near = calm() ? 0 : 1 - (1 - Math.min(1, age / DRIFT_MS)) ** 3;
     this.painter?.paint({
       window: [this.host.clientWidth, this.host.clientHeight],
       frame: this.frame,
@@ -359,20 +603,16 @@ export class Stage {
       soft: this.change.soft,
       from: this.change.from,
       way: this.change.way,
-      zoom: 1.03 + near * 0.04 + this.lean.at * 0.07,
+      zoom: this.zoomAt(time),
       drift: [this.driftX.at, this.driftY.at],
-      shade: [this.shade[0].at, this.shade[1].at, this.shade[2].at],
-      veil: this.veil.at,
-      lift: this.lift.at,
-      beside: this.host.clientWidth / this.host.clientHeight < COLUMN ? 0 : 1,
-      wordsTop: this.wordsTop.at,
-      wordsRight: this.wordsRight.at,
-      fade: [this.fade[0].at, this.fade[1].at],
+      ...this.shadeNow(),
     });
   }
 
   dispose() {
     this.closed = true;
+    this.guest?.detach();
+    this.guest = null;
     this.turn++;
     clearTimeout(this.rest);
     cancelAnimationFrame(this.raf);
@@ -388,3 +628,13 @@ export class Stage {
 
 /** Faces sit above the middle of a picture. */
 const FOCUS_Y = 0.32;
+
+/** A CSS colour as the graphics card wants it. */
+function rgbOf(css: string): [number, number, number] {
+  const ctx = Object.assign(document.createElement("canvas"), { width: 1, height: 1 }).getContext("2d", { willReadFrequently: true });
+  if (!ctx) return [1, 1, 1];
+  ctx.fillStyle = css;
+  ctx.fillRect(0, 0, 1, 1);
+  const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+  return [r / 255, g / 255, b / 255];
+}

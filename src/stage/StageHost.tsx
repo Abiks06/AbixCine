@@ -21,6 +21,16 @@ export function showOnStage(m: Media, entrance?: Entrance) {
   wanted = m;
   void stage?.show(shotFor(m), entrance);
 }
+/** The stage now on screen, for the wall that draws in its place, and the title it was last asked for. */
+export const theStage = () => stage;
+export const onStage = () => wanted;
+/** Whether it draws on a graphics card. Null while there is no stage. */
+export const useCanDraw = () => useSyncExternalStore(subscribe, () => stage?.canDraw ?? null);
+/** Flies the stage's guest into this title. */
+export function leaveInto(m: Media, on: Parameters<Stage["leave"]>[1]) {
+  wanted = m;
+  void stage?.leave(shotFor(m), on);
+}
 export const prepareForStage = (m: Media) => void stage?.prepare(shotFor(m));
 export function placeWords(top: number, right: number) {
   words = [top, right];

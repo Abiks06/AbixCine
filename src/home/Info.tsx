@@ -13,10 +13,10 @@ import { TitleLogo } from "./TitleLogo";
 import { lengthOf, noteFor, playButton } from "./words";
 
 /** The picture and the lettering travel to the title page. One element at a time may carry a name. */
-export function carryOver() {
+export function carryOver(lettering = document.querySelector<HTMLElement>(".nh-title > :is(.nh-logo, .nh-name)")) {
   const names: [HTMLElement | null, string][] = [
     [document.querySelector<HTMLElement>(".stage"), "hero"],
-    [document.querySelector<HTMLElement>(".nh-title > :is(.nh-logo, .nh-name)"), "hero-title"],
+    [lettering, "hero-title"],
   ];
   names.forEach(([el, name]) => el && (el.style.viewTransitionName = name));
   setTimeout(() => names.forEach(([el]) => el && (el.style.viewTransitionName = "")), 700);
@@ -99,7 +99,7 @@ export function Info({ item, way, offline, onAway, awayLabel }: {
         >
           <Icon name={saved ? "check" : "plus"} size={22} />
         </button>
-        <Link className="nh-side word" to={`/title/${encodeKey(media.key)}`} state={{ ...seedState(media), morph: "title" }} viewTransition onClick={carryOver}>
+        <Link className="nh-side word" to={`/title/${encodeKey(media.key)}`} state={{ ...seedState(media), morph: "title" }} viewTransition onClick={() => carryOver()}>
           {more}
         </Link>
         {onAway && awayLabel && (

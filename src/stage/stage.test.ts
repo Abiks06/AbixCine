@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Picture } from "./pictures";
 
-const painter = { resize: vi.fn(), hang: vi.fn(), paint: vi.fn(), dispose: vi.fn() };
+const painter = { resize: vi.fn(), hang: vi.fn(), load: vi.fn(), keep: vi.fn(), lend: vi.fn(() => ({})), paint: vi.fn(), paintGuest: vi.fn(), dispose: vi.fn() };
 const make = vi.fn<() => typeof painter | null>(() => painter);
 vi.mock("./painter", () => ({ Painter: { make: () => make() } }));
 const openPicture = vi.fn();
@@ -148,5 +148,85 @@ describe("the stage", () => {
     expect(painter.dispose).toHaveBeenCalled();
     expect(host.childElementCount).toBe(0);
     expect(frames).toHaveLength(0);
+  });
+
+  describe("with a guest in the picture's place", () => {
+    const guest = () => ({ attach: vi.fn(() => true), detach: vi.fn(), step: vi.fn(() => false), draw: vi.fn(), arrival: 0 });
+    const enter = async () => {
+      const all = setup();
+      await all.stage.show(shot("a", "a.jpg"));
+      play(100);
+      const g = guest();
+      expect(all.stage.enter(g)).toBe(true);
+      return { ...all, g };
+    };
+
+    it("draws the guest until it rests, then nothing", async () => {
+      const { stage, g } = await enter();
+      painter.paint.mockClear();
+      expect(play(500)).toBeLessThan(200);
+      expect(painter.paintGuest).toHaveBeenCalled();
+      expect(painter.paint).not.toHaveBeenCalled();
+      expect(stage.moving).toBe(false);
+      await stage.show(shot("b", "b.jpg")); // Home behind it doesn't get to change the picture
+      expect(stage.showing).toBe("a");
+      g.detach.mockClear();
+      stage.dispose();
+      expect(g.detach).toHaveBeenCalled();
+    });
+
+    it("lets the guest fly into a title, whose picture then stays", async () => {
+      const { stage, g } = await enter();
+      const heard: string[] = [];
+      await stage.leave(shot("b", "b.jpg"), { near: () => heard.push("near"), landed: () => heard.push("landed"), gone: () => heard.push("gone") });
+      play(5);
+      expect(heard).toEqual([]);
+      g.arrival = 0.9;
+      play(5);
+      expect(heard).toEqual(["near"]);
+      g.arrival = 1;
+      play(300);
+      expect(heard).toEqual(["near", "landed", "gone"]);
+      expect(stage).toMatchObject({ showing: "b", hosting: false });
+      expect(painter.load).toHaveBeenCalledTimes(1);
+      expect(painter.paint).toHaveBeenCalled();
+      // It keeps its pictures for the next visit.
+      expect(g.detach).not.toHaveBeenCalled();
+      stage.enter(g);
+      expect(g.attach).toHaveBeenCalledTimes(1);
+    });
+
+    it("waits on arrival for a slow picture, and forgets one they turned away from", async () => {
+      const { stage, g } = await enter();
+      let slow!: (p: Picture) => void;
+      openPicture.mockImplementation(() => new Promise((r) => (slow = r)));
+      const gone = vi.fn();
+      const leaving = stage.leave(shot("b", "slow.jpg"), { gone });
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+      g.arrival = 1;
+      play(40);
+      expect(stage.hosting).toBe(true);
+      stage.stay();
+      g.arrival = 0;
+      slow(picture("slow.jpg"));
+      await leaving;
+      play(300);
+      expect(gone).not.toHaveBeenCalled();
+      expect(stage).toMatchObject({ showing: "a", hosting: true });
+    });
+
+    it("hands the graphics card back to it after a reset, and sends it away when resets don't stop", async () => {
+      const { stage, canvas, g } = await enter();
+      canvas()!.dispatchEvent(event("webglcontextlost"));
+      expect(g.detach).toHaveBeenCalledTimes(1);
+      canvas()!.dispatchEvent(event("webglcontextrestored"));
+      expect(g.attach).toHaveBeenCalledTimes(2);
+      expect(stage).toMatchObject({ hosting: true, canDraw: true });
+      for (let i = 0; i < 2; i++) {
+        canvas()?.dispatchEvent(event("webglcontextlost"));
+        canvas()?.dispatchEvent(event("webglcontextrestored"));
+      }
+      expect(stage).toMatchObject({ hosting: false, canDraw: false });
+    });
   });
 });
