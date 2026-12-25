@@ -263,6 +263,7 @@ export async function searchAnime(q: string): Promise<Media[]> {
       { q: q.trim() },
     );
     const list: AnilistMediaItem[] = d.Page?.media ?? [];
+    await whenAnimeMappingsHydrated();
     const parent = new Map<number, number>(list.map((m) => [m.id, m.id]));
     const find = (x: number): number => {
       const p = parent.get(x);
@@ -418,20 +419,41 @@ export async function animeFranchiseNodes(key: string): Promise<RawAnilistNode[]
 export interface AnilistAiringBatchNode {
   id: number;
   status?: string | null;
+  format?: string | null;
   episodes?: number | null;
   nextAiringEpisode?: { episode: number; airingAt: number } | null;
-  relations?: {
-    edges?: {
-      relationType?: string | null;
-      node?: {
-        id: number;
-        status?: string | null;
-        format?: string | null;
-        episodes?: number | null;
-        nextAiringEpisode?: { episode: number; airingAt: number } | null;
-      } | null;
-    }[] | null;
-  } | null;
+  relations?: { edges?: { relationType?: string | null; node?: AnilistAiringBatchNode | null }[] | null } | null;
+}
+
+/** The seasons that follow an entry. A film or special in between isn't one. */
+export function sequelsOf(n: AnilistAiringBatchNode): AnilistAiringBatchNode[] {
+  return (n.relations?.edges ?? []).flatMap((e) =>
+    e.relationType === "SEQUEL" && e.node && (!e.node.format || ["TV", "ONA", "TV_SHORT"].includes(e.node.format)) ? [e.node] : [],
+  );
+}
+
+/** One question reaches two seasons further; the longest shows need a few. */
+const SEQUEL_ROUNDS = 6;
+
+/**
+ * Like `fetchAnilistAiringBatch`, with every season that follows. Shows whose chain goes on past
+ * what one question returns are asked about again, together, from where it stopped.
+ */
+export async function fetchAnilistAiringChains(ids: number[]): Promise<AnilistAiringBatchNode[]> {
+  const roots = await fetchAnilistAiringBatch(ids);
+  const known = new Map(roots.map((n) => [n.id, n]));
+  /** Seasons not yet asked what follows them. */
+  const openEnds = (n: AnilistAiringBatchNode, path: number[] = []): AnilistAiringBatchNode[] =>
+    path.includes(n.id) ? [] : n.relations ? sequelsOf(n).flatMap((s) => openEnds(s, [...path, n.id])) : [n];
+  for (let round = 0; round < SEQUEL_ROUNDS; round++) {
+    const ends = roots.flatMap((r) => openEnds(r));
+    if (!ends.length) break;
+    // What the first question found still counts when a later one fails.
+    const more = await fetchAnilistAiringBatch(ends.map((n) => n.id).filter((id) => !known.has(id))).catch(() => []);
+    for (const n of more) known.set(n.id, n);
+    for (const end of ends) end.relations = known.get(end.id)?.relations ?? { edges: [] };
+  }
+  return roots;
 }
 
 /** Batch-fetch airing status & next episode timestamps for up to 50 AniList IDs per GraphQL call. */

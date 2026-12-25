@@ -421,6 +421,23 @@ export function normalizeTmdbSeasons(
 }
 
 /**
+ * Where one AniList entry sits in its show: which season it is, and how many episodes of that
+ * season come before it. One whose first episode is still to come gets the place it will have.
+ */
+export function placeInFranchise(nodes: RawAnilistNode[], id: number, showKey: string): { season: number; before: number } | undefined {
+  const out = nodes.map((n) =>
+    n.id === id && resolveAnilistEpisodeCount(n) <= 0
+      ? { ...n, status: "RELEASING", nextAiringEpisode: { episode: 2, airingAt: n.nextAiringEpisode?.airingAt ?? 0 } }
+      : n,
+  );
+  for (const s of reconcileAnimeSeasons(out, showKey).seasons) {
+    const cour = s.cours?.find((c) => c.anilistId === id);
+    if (cour) return { season: s.number, before: cour.startEpisode - 1 };
+  }
+  return undefined;
+}
+
+/**
  * Reconcile a franchise's AniList nodes (and optional TMDB season counts) into canonical
  * playable `seasons` (with split cours folded), `specials`, and `upcomingSeasons`.
  */

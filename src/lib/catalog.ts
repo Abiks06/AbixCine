@@ -1,4 +1,5 @@
 import { anilistDetail, animeEpisodes, animeFranchiseNodes, fetchAnilistAiringBatch } from "./anilist";
+import { whenAnimeMappingsHydrated } from "./animeMapping";
 import { findOfflineDetail, findOfflineSeasonEpisodes } from "./downloads";
 import {
   checkEpisodeAvailability,
@@ -13,6 +14,7 @@ import {
   normalizeEpisodes,
   normalizeTmdbSeasons,
   parseSeasonEpisodeParams,
+  placeInFranchise,
   reconcileAnimeSeasons,
   resolveAnilistEpisodeCount,
   resolveNextEpisode,
@@ -299,6 +301,8 @@ export function getDetail(key: string): Promise<MediaDetail> {
       };
 
       const nodes = franchiseNodes.length > 0 ? mergeFresherBaseNode(franchiseNodes, base) : [fallbackNode];
+      // Which parts make up one season comes from the id tables, still being read on a cold start.
+      await whenAnimeMappingsHydrated();
       const reconciled = reconcileAnimeSeasons(nodes, cleanKey);
       const totalMainlineEps = reconciled.seasons.reduce((sum, s) => sum + s.episodeCount, 0);
       const activeSeason = clampSeason(
@@ -318,20 +322,11 @@ export function getDetail(key: string): Promise<MediaDetail> {
       let propagatedNextAiring =
         base.nextAiring && isNextAiringInFuture(base.nextAiring, new Date(nowMs)) ? base.nextAiring : undefined;
       if (airingNode?.nextAiringEpisode && typeof airingNode.nextAiringEpisode.airingAt === "number") {
-        const mappedSeason = reconciled.seasons.find(
-          (s) =>
-            s.anilistId === airingNode.id ||
-            s.cours?.some((c) => c.anilistId === airingNode.id || c.key === `anilist:${airingNode.id}`),
-        );
-        const courMatch = mappedSeason?.cours?.find(
-          (c) => c.anilistId === airingNode.id || c.key === `anilist:${airingNode.id}`,
-        );
-        const epNum = courMatch
-          ? courMatch.startEpisode + airingNode.nextAiringEpisode.episode - 1
-          : airingNode.nextAiringEpisode.episode;
+        // Also for a season that hasn't started: "E1" alone would pass for an episode long seen.
+        const place = placeInFranchise(nodes, airingNode.id, cleanKey);
         propagatedNextAiring = {
-          episode: epNum,
-          ...(mappedSeason ? { season: mappedSeason.number } : {}),
+          episode: airingNode.nextAiringEpisode.episode + (place?.before ?? 0),
+          ...(place ? { season: place.season } : {}),
           at: airingNode.nextAiringEpisode.airingAt * 1000,
         };
       }

@@ -248,6 +248,23 @@ describe("animeMapping ID resolution, caching, and offline fallback", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("replaces last week's tables with the new ones, corrections included, and lists nothing twice", async () => {
+    const old = SAMPLE_FRIBB.map((e) => (e.anilist_id === 158927 ? { ...e, mal_id: 1 } : e));
+    seedAnimeMappings({ fribb: old, anibridge: SAMPLE_ANIBRIDGE, at: Date.now() - 8 * 24 * 3600_000 });
+    expect(resolveAnimeIdsSync({ anilistId: 158927 }).malId).toBe(1);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) =>
+        String(input) === FRIBB_MINI_URL ? new Response(JSON.stringify(SAMPLE_FRIBB)) : new Response(JSON.stringify(SAMPLE_ANIBRIDGE)),
+      ),
+    );
+    const idx = await loadAnimeMappings();
+    expect(resolveAnimeIdsSync({ anilistId: 158927 }).malId).toBe(53887);
+    expect(idx.fribbByTmdbTvSeason.get("120089:1")).toHaveLength(2);
+    expect(idx.fribbByImdb.get("tt13706018")).toHaveLength(3);
+    expect(idx.abBySource.get("tmdb_movie:128")).toHaveLength(3);
+  });
+
   it("falls back gracefully without throwing when offline, fetch fails, or localStorage quota throws", async () => {
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
       throw new DOMException("QuotaExceededError", "QuotaExceededError");

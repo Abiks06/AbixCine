@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
-import { courOffsetSync } from "./animeMapping";
-import { fetchAnilistAiringBatch, type AnilistAiringBatchNode } from "./anilist";
+import { courOffsetSync, whenAnimeMappingsHydrated } from "./animeMapping";
+import { animeFranchiseNodes, fetchAnilistAiringChains, sequelsOf, type AnilistAiringBatchNode } from "./anilist";
 import { fmtAirBadge, fmtCountdown, fmtEpCode, toAiringMs } from "./format";
-import { isNextAiringInFuture, resolveAnilistEpisodeCount } from "./normalizer";
+import { isNextAiringInFuture, placeInFranchise, resolveAnilistEpisodeCount } from "./normalizer";
 import { getEpisodesMap, isDone, isOngoingMedia, type ProgressEntry } from "./progress";
 import { hasTmdb, tmdbDetail } from "./tmdb";
 import { isFilm, type Media } from "./types";
@@ -143,21 +143,32 @@ function isFresh(snap: AiringSnapshot | undefined, key: string, nowMs = Date.now
 
 function pickActiveSequelNode(root: AnilistAiringBatchNode): AnilistAiringBatchNode {
   const candidates: AnilistAiringBatchNode[] = [root];
-  const walk = (n: AnilistAiringBatchNode, depth: number) => {
-    if (depth > 2) return;
-    for (const edge of n.relations?.edges ?? []) {
-      if (edge.relationType !== "SEQUEL" || !edge.node) continue;
-      if (edge.node.format && !["TV", "ONA", "TV_SHORT"].includes(edge.node.format)) continue;
-      candidates.push(edge.node);
-      walk(edge.node, depth + 1);
+  const walk = (n: AnilistAiringBatchNode) => {
+    for (const next of sequelsOf(n)) {
+      if (candidates.some((c) => c.id === next.id)) continue;
+      candidates.push(next);
+      walk(next);
     }
   };
-  walk(root, 0);
+  walk(root);
   const airing = candidates.find((c) => c.nextAiringEpisode && typeof c.nextAiringEpisode.airingAt === "number");
   if (airing) return airing;
   const releasing = candidates.find((c) => c.status === "RELEASING");
   if (releasing) return releasing;
   return candidates[candidates.length - 1] ?? root;
+}
+
+/**
+ * Which season of the show's page a later AniList entry is, and what comes before it in that season.
+ * AniList counts every entry from 1, so without this "episode 1" of a new season looks long seen.
+ */
+async function placeOf(showKey: string, rootId: number, activeId: number): Promise<{ season?: number; before: number }> {
+  if (activeId === rootId) return { before: 0 };
+  await whenAnimeMappingsHydrated();
+  const place = await animeFranchiseNodes(showKey)
+    .then((nodes) => placeInFranchise(nodes, activeId, showKey))
+    .catch(() => undefined);
+  return place ?? { before: courOffsetSync(rootId, activeId) };
 }
 
 function isCompareNewer(a: { season?: number; episode: number }, b: { season?: number; episode: number }): boolean {
@@ -225,6 +236,8 @@ export function getTrackingState(
     entry?.caughtUp &&
       snap?.airedCount &&
       maxWatchedCursor &&
+      // Counted within the season on the air, which needn't be the one last watched.
+      (snap.lastEpisode?.season == null || snap.lastEpisode.season === (maxWatchedCursor.season ?? 1)) &&
       snap.airedCount > maxWatchedCursor.episode &&
       !media.key.startsWith("tmdb:tv:"),
   );
@@ -341,14 +354,18 @@ export async function refreshTrackedAiring(items: Media[]): Promise<void> {
   if (anilistToFetch.length > 0) {
     anilistToFetch.forEach((x) => inflightKeys.add(x.key));
     try {
-      const nodes = await fetchAnilistAiringBatch(anilistToFetch.map((x) => x.id));
+      const nodes = await fetchAnilistAiringChains(anilistToFetch.map((x) => x.id));
       const byId = new Map(nodes.map((n) => [n.id, n]));
-      for (const req of anilistToFetch) {
-        const raw = byId.get(req.id);
-        if (!raw) continue;
-        const active = pickActiveSequelNode(raw);
-        // A later part counts from 1 again on AniList; the show's page goes on from the part before.
-        const before = active.id === req.id ? 0 : courOffsetSync(req.id, active.id);
+      const found = await Promise.all(
+        anilistToFetch.map(async (req) => {
+          const raw = byId.get(req.id);
+          if (!raw) return [];
+          const active = pickActiveSequelNode(raw);
+          return [{ req, raw, active, place: await placeOf(req.key, req.id, active.id) }];
+        }),
+      );
+      for (const { req, raw, active, place } of found.flat()) {
+        const { season, before } = place;
         const airedHere = resolveAnilistEpisodeCount({
           id: active.id,
           status: active.status,
@@ -358,7 +375,7 @@ export async function refreshTrackedAiring(items: Media[]): Promise<void> {
         const airedCount = airedHere > 0 ? airedHere + before : 0;
         const nextAiring =
           active.nextAiringEpisode && typeof active.nextAiringEpisode.airingAt === "number"
-            ? { episode: active.nextAiringEpisode.episode + before, at: active.nextAiringEpisode.airingAt * 1000 }
+            ? { episode: active.nextAiringEpisode.episode + before, ...(season != null ? { season } : {}), at: active.nextAiringEpisode.airingAt * 1000 }
             : undefined;
         store = {
           ...store,
@@ -367,6 +384,7 @@ export async function refreshTrackedAiring(items: Media[]): Promise<void> {
             status: active.status ?? raw.status ?? undefined,
             ongoing: Boolean(nextAiring || active.status === "RELEASING" || raw.status === "RELEASING"),
             ...(airedCount > 0 ? { airedCount } : {}),
+            ...(airedCount > 0 && season != null ? { lastEpisode: { season, episode: airedCount } } : {}),
             ...(nextAiring ? { nextAiring } : {}),
             checkedAt: Date.now(),
           },

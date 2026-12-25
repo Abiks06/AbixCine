@@ -276,8 +276,10 @@ export function compactAnibridgeMappings(raw: RawAnibridgeMappings): CompactAnib
   return out;
 }
 
+/** Fill the index with this copy of the table, in place of the one before (a weekly refresh corrects old entries too). */
 function addFribbRowsToIndex(idx: MappingIndex, rows: CompactFribbRow[], loadedAt: number): void {
   idx.fribbLoadedAt = loadedAt;
+  for (const map of [idx.fribbByTmdbTvSeason, idx.fribbByTmdbMovie, idx.fribbByAnilist, idx.fribbByMal, idx.fribbByImdb]) map.clear();
   for (const row of rows) {
     const [al, mal, tmdbSigned, rawSeason, offset, imdb] = row;
     const rec: FribbRecord = {
@@ -356,6 +358,7 @@ function recordTargetLink(
 
 function addAnibridgeToIndex(idx: MappingIndex, data: CompactAnibridgeData, loadedAt: number): void {
   idx.anibridgeLoadedAt = loadedAt;
+  for (const map of [idx.abBySource, idx.abByAnilist, idx.abByMal, idx.abByImdb]) map.clear();
 
   for (const [srcKey, targets] of Object.entries(data)) {
     const src = parseDescriptor(srcKey);
