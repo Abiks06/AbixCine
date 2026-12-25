@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import Fastify from "fastify";
 import { closeOnSignal } from "../src/shutdown.js";
+import { ownDatabase } from "./ownDatabase.js";
 
-process.env.PGLITE_DIR ??= join(tmpdir(), `abx-shutdown-${process.pid}`);
+after(ownDatabase());
 
 /** A stand-in for the process: `ended` is the code it would have exited with. */
 const fakeProcess = () => {

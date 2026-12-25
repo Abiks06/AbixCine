@@ -54,7 +54,7 @@ if (url) {
     },
     end: () => embedded.close(),
   };
-  console.log("[db] DATABASE_URL not set: using embedded Postgres in ./data/pglite");
+  console.log("[db] DATABASE_URL not set: using embedded Postgres in", dir);
 }
 export { pool };
 

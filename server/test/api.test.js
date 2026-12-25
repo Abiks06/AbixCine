@@ -1,7 +1,9 @@
 // Integration test against a real Postgres: DATABASE_URL=... JWT_SECRET=... npm test
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
+import { ownDatabase } from "./ownDatabase.js";
 
+const removeDatabase = ownDatabase();
 process.env.JWT_SECRET ??= "test-secret-test-secret-test-secret-123";
 process.env.NODE_ENV ??= "test";
 const { buildApp } = await import("../src/app.js");
@@ -19,6 +21,7 @@ after(async () => {
   await q(`DELETE FROM users WHERE email = $1`, [email]);
   await app.close();
   await pool.end();
+  removeDatabase();
 });
 
 const call = (method, url, body, token) =>
