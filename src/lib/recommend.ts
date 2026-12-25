@@ -415,7 +415,7 @@ interface CandidateMeta {
  * (AniList gives each its own entry), so recommendations never suggest "Season 2" of a show.
  * A rated title counts as watched: they have made up their mind about it.
  */
-function watchedFilter(progress: ProgressEntry[], signals: TasteSignals = NO_SIGNALS) {
+export function watchedFilter(progress: ProgressEntry[], signals: TasteSignals = NO_SIGNALS) {
   const finishedKeys = new Set<string>();
   const activeKeys = new Set<string>();
   const titles = new Set<string>();
@@ -473,6 +473,13 @@ const qualityOf = (rating: number | undefined) => {
   const r = rating ?? 6.8;
   return clamp01((r - 5.2) / 4.2) * 1.15 - (rating != null && r < 6 ? 0.8 : 0);
 };
+
+/** How well any title suits the viewer: its genres, how well it is rated, their usual language and years. */
+export function tasteFit(profile: TasteProfile): (m: Media) => number {
+  const genreWeightMap = new Map(profile.genres.map((g) => [g.genre, g.weight]));
+  const maxGenreWeight = profile.genres[0]?.weight || 1;
+  return (m) => genreFit(m, genreWeightMap, maxGenreWeight).affinity * 0.6 + qualityOf(m.rating) * 0.6 + familiarityBonus(m, profile);
+}
 
 /**
  * Curate personalized next-watch picks across watch history, My List, related titles,
@@ -905,8 +912,12 @@ export function buildRecommendationRows(opts: {
   seedGenres?: readonly string[];
   /** Already on screen elsewhere (top picks, Continue watching). */
   excludeKeys?: ReadonlySet<string>;
+  /** Leaves a title out for any other reason. */
+  skip?: (m: Media) => boolean;
   signals?: TasteSignals;
   maxRows?: number;
+  /** Only these kinds of row, at most this many of each. Without it, every kind the viewer has. */
+  only?: Partial<Record<RecommendationRowKind, number>>;
   now?: number;
 }): RecommendationRow[] {
   const {
@@ -920,8 +931,10 @@ export function buildRecommendationRows(opts: {
     gemsFallback = [],
     dismissed = new Set<string>(),
     excludeKeys = new Set<string>(),
+    skip,
     signals = NO_SIGNALS,
     maxRows = 6,
+    only,
     now = Date.now(),
   } = opts;
   if (!seedDetails.length && !personPools.length && !discoverPools.length) return [];
@@ -934,8 +947,7 @@ export function buildRecommendationRows(opts: {
     signals,
   });
   const lovedKeys = new Set(signals.loved.map((l) => l.media.key));
-  const genreWeightMap = new Map(profile.genres.map((g) => [g.genre, g.weight]));
-  const maxGenreWeight = profile.genres[0]?.weight || 1;
+  const fit = tasteFit(profile);
   const watched = watchedFilter(progress, signals);
   const used = new Set<string>(excludeKeys);
   const seedKeys = new Set(seedDetails.map((d) => d.key));
@@ -946,6 +958,7 @@ export function buildRecommendationRows(opts: {
     !dismissed.has(m.key) &&
     !isUnreleasedMedia(m) &&
     !watched(m) &&
+    !skip?.(m) &&
     Boolean(m.poster || m.backdrop) &&
     (lens === "all" || laneOf(m) === lens);
 
@@ -960,7 +973,7 @@ export function buildRecommendationRows(opts: {
       })
       .map((m, idx) => ({
         m,
-        s: -idx * keepOrder + genreFit(m, genreWeightMap, maxGenreWeight).affinity * 0.6 + qualityOf(m.rating) * 0.6 + familiarityBonus(m, profile),
+        s: -idx * keepOrder + fit(m),
       }))
       .sort((a, b) => b.s - a.s)
       .map((x) => x.m);
@@ -969,6 +982,7 @@ export function buildRecommendationRows(opts: {
   const rows: RecommendationRow[] = [];
   const commit = (row: Omit<RecommendationRow, "items">, items: Media[], min = ROW_MIN) => {
     if (rows.length >= maxRows) return false;
+    if (only && rows.filter((r) => r.kind === row.kind).length >= (only[row.kind] ?? 0)) return false;
     const picked = items.slice(0, ROW_MAX);
     if (picked.length < min) return false;
     picked.forEach((m) => used.add(m.key));

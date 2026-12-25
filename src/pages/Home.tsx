@@ -12,22 +12,18 @@ import { NextWatchDeck } from "../components/NextWatchDeck";
 import { RecRows } from "../components/RecRows";
 import { GenreShelf, LocalShelf, ProviderShelf } from "../components/DiscoverShelves";
 import { Row } from "../components/Row";
-import { useAuth } from "../lib/account";
-import { ANIME_FEEDS, loadAnimeFeed, loadHotAnime, peekAnimeFeed, peekHotAnime } from "../lib/anilist";
-import { dismissRecommendation, undismissRecommendation, useDismissed, useTasteSeeds } from "../lib/dismissed";
+import { dismissRecommendation, undismissRecommendation } from "../lib/dismissed";
 import { useHasDownloadedItems } from "../lib/downloads";
-import { useFreshness } from "../lib/fresh";
 import { useOnlineStatus } from "../lib/online";
-import { removeProgress, restoreProgress, useContinueWatching, type ProgressEntry } from "../lib/progress";
-import { buildRecommendationRows, buildRecommendations, type RecommendMode } from "../lib/recommend";
-import { laneOf, mixByTaste, useTaste, type Lane } from "../lib/taste";
+import { removeProgress, restoreProgress, type ProgressEntry } from "../lib/progress";
+import type { RecommendMode } from "../lib/recommend";
+import { laneOf, mixByTaste, type Lane } from "../lib/taste";
 import { toast } from "../lib/toast";
-import { useSettings } from "../lib/settings";
-import { hotTags, mergeHot, type HotEntry } from "../lib/hot";
-import { FEEDS, hasTmdb, loadFeed, loadHotTmdb, peekFeed, peekHotTmdb } from "../lib/tmdb";
+import { hotTags, mergeHot } from "../lib/hot";
+import { hasTmdb } from "../lib/tmdb";
 import { type Media } from "../lib/types";
-import { useAsync, useProgressiveFeeds } from "../lib/useAsync";
-import { useNearViewport, useRecommendations } from "../lib/useRecommendations";
+import { useHomePicks, useHomeTitles, usePersonalRows } from "../lib/useHome";
+import { useNearViewport } from "../lib/useRecommendations";
 
 function DeferredDrive({ limit }: { limit?: number }) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -53,57 +49,17 @@ function DeferredDrive({ limit }: { limit?: number }) {
 }
 
 export function Home() {
-  const s = useSettings();
-  const auth = useAuth();
   const isOnline = useOnlineStatus();
   const hasDownloads = useHasDownloadedItems();
-  const fresh = useFreshness();
   const [lens, setLens] = useState<HomeLens>("all");
   const [recMode, setRecMode] = useState<RecommendMode>("for-you");
   const [selectedSeedKey, setSelectedSeedKey] = useState<string | undefined>(undefined);
   const [shuffleOffset, setShuffleOffset] = useState(0);
-  const { keys: dismissedKeys, records: dismissedRecords } = useDismissed();
-  const tasteSeeds = useTasteSeeds();
-
-  const homeFeedsList = FEEDS.home;
-  const feeds = useProgressiveFeeds(
-    homeFeedsList.map((f, i) => () => loadFeed(f, i).catch(() => [] as Media[])),
-    [s.tmdbKey, auth.tmdbProxy, fresh],
-    {
-      keepPrevious: true,
-      initialItems: homeFeedsList.map((f) => peekFeed(f)),
-    },
-  );
-  const anime = useAsync(() => loadAnimeFeed(ANIME_FEEDS[1], 1), [fresh], {
-    keepPrevious: true,
-    initialData: peekAnimeFeed(ANIME_FEEDS[1]),
-  });
-  // "Hot right now" charts: trending today and this week, weighted toward what's new (lib/hot.ts).
-  const hotFilm = useAsync(() => loadHotTmdb("movie").catch(() => [] as HotEntry[]), [s.tmdbKey, auth.tmdbProxy, fresh], {
-    keepPrevious: true,
-    initialData: peekHotTmdb("movie"),
-  });
-  const hotSeries = useAsync(() => loadHotTmdb("tv").catch(() => [] as HotEntry[]), [s.tmdbKey, auth.tmdbProxy, fresh], {
-    keepPrevious: true,
-    initialData: peekHotTmdb("tv"),
-  });
-  const hotAnime = useAsync(() => loadHotAnime().catch(() => [] as HotEntry[]), [fresh], {
-    keepPrevious: true,
-    initialData: peekHotAnime(),
-  });
-  const hotFilms = useMemo(() => hotFilm.data?.map((e) => e.media), [hotFilm.data]);
-  const hotShows = useMemo(() => hotSeries.data?.map((e) => e.media), [hotSeries.data]);
-  const animeTrending = useMemo(() => ({ data: hotAnime.data?.map((e) => e.media), loading: hotAnime.loading }), [hotAnime.data, hotAnime.loading]);
-  const animeTop = useAsync(() => loadAnimeFeed(ANIME_FEEDS[3], 3), [fresh], {
-    keepPrevious: true,
-    initialData: peekAnimeFeed(ANIME_FEEDS[3]),
-  });
-  const cont = useContinueWatching();
-  const taste = useTaste();
   // Rows below the Top 10 (and the lookups only they need) wait until they're scrolled near.
   const [laterRowsRef, laterRowsNear] = useNearViewport<HTMLDivElement>();
-  const rec = useRecommendations(lens, laterRowsNear);
-  const { progress: progressList, watchlist, signals, seeds, seedRelated, seedDetails } = rec;
+  const titles = useHomeTitles(lens, laterRowsNear);
+  const { feeds, anime, animeTop, animeTrending, hotFilm, hotSeries, hotAnime, hotFilms, hotShows, cont, taste } = titles;
+  const { watchlist, seeds, seedRelated } = titles.rec;
 
   const d = feeds.items;
   const catalog = hasTmdb();
@@ -123,35 +79,7 @@ export function Home() {
         ? "for-you"
         : recMode;
 
-  const dismissedGenres = useMemo(() => dismissedRecords.flatMap((r) => r.genres), [dismissedRecords]);
-
-  const recs = useMemo(
-    () =>
-      buildRecommendations({
-        progress: progressList,
-        watchlist,
-        seedRelated,
-        catalogPools: [
-          { label: "fresh", items: [...(d[4] ?? []), ...(d[5] ?? [])] },
-          { label: "popular", items: [...(d[0] ?? []), ...(d[1] ?? []), ...(d[2] ?? [])] },
-          { label: "acclaimed", items: [...(d[3] ?? []), ...(animeTop.data ?? [])] },
-          { label: "popular", items: [...(hotFilms ?? []), ...(hotShows ?? [])] },
-          { label: "airing", items: [...(anime.data ?? []), ...(animeTrending.data ?? [])] },
-        ],
-        lens,
-        mode: effectiveRecMode,
-        dismissed: dismissedKeys,
-        dismissedGenres,
-        seedGenres: tasteSeeds,
-        seedKey: activeSeedKey,
-        shuffleOffset,
-        limit: 5,
-        seedDetails,
-        personPools: rec.eagerPersonPools,
-        signals,
-      }),
-    [progressList, watchlist, signals, seedRelated, seedDetails, rec.eagerPersonPools, d, hotFilms, hotShows, anime.data, animeTrending.data, animeTop.data, lens, effectiveRecMode, dismissedKeys, dismissedGenres, tasteSeeds, activeSeedKey, shuffleOffset],
-  );
+  const recs = useHomePicks(titles, { mode: effectiveRecMode, seedKey: activeSeedKey, shuffleOffset, limit: 5 });
 
   const pool = useMemo(() => {
     const raw = [
@@ -221,25 +149,11 @@ export function Home() {
   );
   const showLane = (l: Lane) => lens === "all" || lens === l;
 
-  const recRows = useMemo(() => {
-    const exclude = new Set([...recs.picks.map((p) => p.media.key), ...cont.map((c) => c.media.key)]);
-    return buildRecommendationRows({
-      progress: progressList,
-      watchlist,
-      lens,
-      seedDetails,
-      personPools: rec.personPools,
-      discoverPools: rec.discoverPools,
-      collection: rec.collection,
-      gemsFallback: [...(d[3] ?? []), ...(hotFilms ?? []), ...(hotShows ?? []), ...(animeTop.data ?? [])],
-      dismissed: dismissedKeys,
-      dismissedGenres,
-      seedGenres: tasteSeeds,
-      excludeKeys: exclude,
-      signals,
-      maxRows: 6,
-    });
-  }, [recs.picks, cont, progressList, watchlist, signals, lens, seedDetails, rec.personPools, rec.discoverPools, rec.collection, d, hotFilms, hotShows, animeTop.data, dismissedKeys, dismissedGenres, tasteSeeds]);
+  const personalRows = usePersonalRows(titles);
+  const recRows = useMemo(
+    () => personalRows({ excludeKeys: new Set([...recs.picks.map((p) => p.media.key), ...cont.map((c) => c.media.key)]), maxRows: 6 }),
+    [personalRows, recs.picks, cont],
+  );
 
   const handleRemoveReel = useCallback((p: ProgressEntry) => {
     const gone = removeProgress(p.media.key);
