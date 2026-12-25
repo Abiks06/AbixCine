@@ -105,6 +105,32 @@ describe("history that only this PC has", () => {
     expect(progress.getProgress("tmdb:movie:1")).toBeUndefined();
   });
 
+  it("goes up when an episode was watched later here than the server knows, though it knows as many", async () => {
+    signedInAs("a");
+    const show: Media = { ...media("tmdb:tv:5"), kind: "tv" };
+    const ep = (episode: number, position: number, updatedAt: number) => ({ season: 1, episode, position, duration: 2400, updatedAt });
+    const now = Date.now();
+    const entry = (updatedAt: number, one: number, oneAt: number) => ({
+      media: show, season: 1, episode: 2, position: 600, duration: 2400, updatedAt, schemaVersion: 2,
+      episodes: { "s1:e1": ep(1, one, oneAt), "s1:e2": ep(2, 600, now - 1000) },
+    });
+    // The other device was used last, but episode 1 went further here.
+    localStorage.setItem("abx.progress.v1", JSON.stringify({ [show.key]: entry(now - 5000, 2000, now - 5000) }));
+    sync = { progress: [entry(now - 1000, 100, now - 90_000)] };
+    const { account } = await load();
+    await account.signIn("a@x.y", "password");
+    await settleAll();
+    const sent = writes.find((w) => w.path === `/progress/${show.key}`);
+    expect(sent?.body.episodes["s1:e1"].position).toBe(2000);
+
+    // The same on both sides: nothing to send.
+    writes = [];
+    sync = { progress: [sent!.body] };
+    await account.signIn("a@x.y", "password");
+    await settleAll();
+    expect(uploaded()).toEqual([]);
+  });
+
   it("leaves out files that only exist on this PC, which the server refuses", async () => {
     guest();
     const { account, progress } = await load();

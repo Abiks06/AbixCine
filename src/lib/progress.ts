@@ -795,10 +795,10 @@ registerSync({
           const mine = next[r.media.key];
           const merged = mergeProgressEntry(mine, r);
           next[r.media.key] = merged;
-          // Push back to server if local held episodes missing from remote or had a newer timestamp.
-          const remoteEpCount = Object.keys(r.episodes ?? {}).length;
-          const mergedEpCount = Object.keys(merged.episodes ?? {}).length;
-          if (mine && (mine.updatedAt > r.updatedAt || mergedEpCount > remoteEpCount)) {
+          // Push back what the server lacks: episodes it doesn't have, or has an older state of.
+          const theirs = r.episodes ?? {};
+          const newerHere = Object.entries(merged.episodes ?? {}).some(([k, ep]) => !theirs[k] || ep.updatedAt > theirs[k].updatedAt);
+          if (mine && (mine.updatedAt > r.updatedAt || newerHere)) {
             push(`/progress/${encodeURIComponent(r.media.key)}`, "PUT", merged);
           }
         }
