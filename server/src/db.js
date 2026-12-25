@@ -4,6 +4,14 @@ const url = process.env.DATABASE_URL;
 const onLostConnection = (err) => console.error("[db] connection lost:", err?.message ?? err);
 
 /**
+ * The database gives up on a statement after this, so one stuck on a lock frees its connection.
+ * Asked for once connected: as a connection setting, some poolers refuse the whole connection over it.
+ */
+const STATEMENT_TIMEOUT_MS = 30_000;
+export const limitStatements = (client) =>
+  client.query(`SET statement_timeout = ${STATEMENT_TIMEOUT_MS}`).catch((err) => console.error("[db] no statement limit:", err?.message ?? err));
+
+/**
  * Production (Render): a real Postgres via DATABASE_URL.
  * Local dev with no DATABASE_URL: an embedded Postgres (PGlite) stored in ./data, so
  * `npm run dev` works on any machine with nothing else installed.
@@ -19,8 +27,15 @@ if (url) {
   const ssl = needsSsl
     ? { rejectUnauthorized: verify, ...(process.env.PGSSL_CA ? { ca: process.env.PGSSL_CA } : {}) }
     : undefined;
-  // Without a limit, a request waits for ever once every connection is stuck.
-  pool = new pg.Pool({ connectionString: url, ssl, max: Number(process.env.PG_POOL_MAX ?? 5), connectionTimeoutMillis: 15_000 });
+  pool = new pg.Pool({
+    connectionString: url,
+    ssl,
+    max: Number(process.env.PG_POOL_MAX ?? 5),
+    // Without a limit, a request waits for ever once every connection is stuck.
+    connectionTimeoutMillis: 15_000,
+    idleTimeoutMillis: 30_000,
+    onConnect: limitStatements,
+  });
   // The database restarting or dropping an idle connection is reported here. Unheard, the event
   // ends the whole server; the pool replaces the connection by itself.
   pool.on("error", onLostConnection);
