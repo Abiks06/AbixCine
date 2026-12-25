@@ -225,6 +225,24 @@ fn shield_resources() -> Vec<Resource> {
     ]
 }
 
+/// The downloaded list may name hosts to block (`||ads.example^`) and nothing else. Whoever controls
+/// it could otherwise lift our own blocks (`@@`, `$badfilter`), hide parts of pages or run scripts in them.
+fn host_blocks_only(list: &str) -> String {
+    let mut out = String::with_capacity(list.len());
+    for line in list.lines().map(str::trim) {
+        let Some(host) = line.strip_prefix("||").and_then(|l| l.strip_suffix('^')) else {
+            continue;
+        };
+        // A name without a dot would block a whole ending, such as every `.com`.
+        let named = host.split('.').count() > 1 && host.split('.').all(|part| !part.is_empty());
+        if named && host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')) {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
 pub(crate) fn build_engine(extra_rules: Option<&str>) -> Engine {
     let mut filter_set = FilterSet::new(false);
     filter_set.add_filter_list(CURATED_RULES.to_string(), ParseOptions::default());
@@ -243,9 +261,7 @@ pub(crate) fn build_engine(extra_rules: Option<&str>) -> Engine {
     filter_set.add_filter_list(host_rules, ParseOptions::default());
 
     if let Some(extra) = extra_rules {
-        if !extra.trim().is_empty() {
-            filter_set.add_filter_list(extra.to_string(), ParseOptions::default());
-        }
+        filter_set.add_filter_list(host_blocks_only(extra), ParseOptions::default());
     }
 
     let mut eng = Engine::new_with_filter_set(filter_set);

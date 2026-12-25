@@ -53,6 +53,21 @@ pub(crate) fn is_video_filename(name: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// The only files of a torrent the app reads: films, and the subtitles beside them. The rest
+/// (web pages, scripts, programs) is a stranger's, and is never handed out from this PC's address.
+#[cfg(any(feature = "torrent", test))]
+pub(crate) fn is_served_file(name: &str) -> bool {
+    const ALSO: &[&str] = &[
+        "m4v", "ts", "m2ts", "mpg", "mpeg", "wmv", "flv", "ogv", "3gp", // films only opened when asked for by number
+        "srt", "vtt", "ass", "ssa", "sub",
+    ];
+    is_video_filename(name)
+        || std::path::Path::new(name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| ALSO.contains(&ext.to_ascii_lowercase().as_str()))
+}
+
 #[cfg(any(feature = "torrent", test))]
 pub(crate) fn video_mime_type(name: &str) -> &'static str {
     let ext = std::path::Path::new(name)
@@ -153,7 +168,10 @@ pub(crate) fn pick_video_file_index(
         return Err("Torrent contains no files".into());
     }
     if let Some(idx) = requested {
-        if idx < files.len() {
+        if let Some((name, _)) = files.get(idx) {
+            if !is_served_file(name) {
+                return Err("The requested file is not a video or subtitle".into());
+            }
             return Ok(idx);
         }
         return Err(format!(
@@ -254,6 +272,7 @@ pub fn clear_leftovers(_app: &tauri::AppHandle) {
 #[cfg(feature = "torrent")]
 mod enabled {
     use super::*;
+    use crate::stream::{app_origin, is_allowed_app_origin};
     use librqbit::api::TorrentIdOrHash;
     use librqbit::{
         AddTorrent, AddTorrentOptions, AddTorrentResponse, DhtSessionConfig, Session,
@@ -326,16 +345,6 @@ mod enabled {
         }
         // Sender dropped without a stop: never resolve.
         std::future::pending::<()>().await
-    }
-
-    fn app_origin() -> &'static str {
-        if cfg!(debug_assertions) {
-            "http://localhost:1420"
-        } else if cfg!(windows) {
-            "http://tauri.localhost"
-        } else {
-            "tauri://localhost"
-        }
     }
 
     /// True once the client has hung up. Data instead (a pipelined request) means it is still there.
@@ -418,7 +427,8 @@ mod enabled {
 
     /// Who may read from the stream server. Other programs and web pages on this PC can reach the
     /// port, so an address needs this run's token, and the request has to name the server itself
-    /// (a web page whose own name was pointed at this PC doesn't).
+    /// (a web page whose own name was pointed at this PC doesn't). A page that says which site it
+    /// belongs to has to be the app's own.
     pub(super) struct Door {
         pub(super) host: String,
         pub(super) token: String,
@@ -426,8 +436,8 @@ mod enabled {
 
     impl Door {
         /// What follows the token, or None when the request isn't from the app.
-        pub(super) fn enter<'a>(&self, target: &'a str, host: Option<&str>) -> Option<&'a str> {
-            if host != Some(self.host.as_str()) {
+        pub(super) fn enter<'a>(&self, target: &'a str, host: Option<&str>, origin: Option<&str>) -> Option<&'a str> {
+            if host != Some(self.host.as_str()) || origin.is_some_and(|o| !is_allowed_app_origin(o)) {
                 return None;
             }
             target.strip_prefix('/')?.strip_prefix(self.token.as_str()).filter(|rest| rest.starts_with('/'))
@@ -469,6 +479,10 @@ mod enabled {
         Some((id, file_idx))
     }
 
+    /// On every answer: whatever a file holds, it is never opened as a page or run.
+    pub(super) const SAFE_HEADERS: &str = "X-Content-Type-Options: nosniff\r\n\
+        Content-Security-Policy: default-src 'none'; sandbox\r\n";
+
     async fn write_simple_response(
         socket: &mut TcpStream,
         status: &str,
@@ -483,6 +497,7 @@ mod enabled {
              Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n\
              Access-Control-Allow-Headers: Range, Content-Type\r\n\
              Cache-Control: no-store\r\n\
+             {SAFE_HEADERS}\
              {extra_headers}\r\n",
             body.len(),
             origin = app_origin()
@@ -536,6 +551,7 @@ mod enabled {
 
             let mut range_hdr: Option<String> = None;
             let mut host_hdr: Option<String> = None;
+            let mut origin_hdr: Option<String> = None;
             let mut close_conn = version.eq_ignore_ascii_case("HTTP/1.0");
             for line in lines {
                 if line.is_empty() {
@@ -547,6 +563,8 @@ mod enabled {
                         range_hdr = Some(val.trim().to_string());
                     } else if name_trim.eq_ignore_ascii_case("host") {
                         host_hdr = Some(val.trim().to_string());
+                    } else if name_trim.eq_ignore_ascii_case("origin") {
+                        origin_hdr = Some(val.trim().to_string());
                     } else if name_trim.eq_ignore_ascii_case("connection")
                         && val.trim().eq_ignore_ascii_case("close")
                     {
@@ -573,7 +591,10 @@ mod enabled {
                 continue;
             }
 
-            let Some((torrent_id, file_idx)) = door.enter(target, host_hdr.as_deref()).and_then(parse_stream_path) else {
+            let Some((torrent_id, file_idx)) = door
+                .enter(target, host_hdr.as_deref(), origin_hdr.as_deref())
+                .and_then(parse_stream_path)
+            else {
                 write_simple_response(&mut socket, "404 Not Found", "", b"not found").await?;
                 if close_conn {
                     return Ok(());
@@ -597,6 +618,7 @@ mod enabled {
                 })
                 .ok()
                 .flatten()
+                .filter(|(name, _)| is_served_file(name))
             else {
                 write_simple_response(&mut socket, "404 Not Found", "", b"no such file").await?;
                 if close_conn {
@@ -708,6 +730,7 @@ mod enabled {
                  Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n\
                  Access-Control-Allow-Headers: Range, Content-Type\r\n\
                  Cache-Control: no-store\r\n\
+                 {SAFE_HEADERS}\
                  {conn_hdr}\r\n",
                 origin = app_origin()
             );
@@ -980,8 +1003,18 @@ mod tests {
 
         let non_video = vec![("archive.zip".to_string(), 500), ("notes.txt".to_string(), 100)];
         assert!(pick_video_file_index(&non_video, None).is_err());
-        assert_eq!(pick_video_file_index(&non_video, Some(0)).unwrap(), 0);
+        assert!(pick_video_file_index(&non_video, Some(0)).is_err());
         assert!(pick_video_file_index(&[], None).is_err());
+    }
+
+    #[test]
+    fn serves_only_films_and_subtitles() {
+        for name in ["a.mkv", "Season 1/b.M4V", "c.ts", "Subs/en.SRT", "d.ass", "e.vtt"] {
+            assert!(is_served_file(name), "{name}");
+        }
+        for name in ["a.html", "b.svg", "c.js", "d.exe", "film.mkv.exe", "film.mkv.lnk", "noext", ".mkv", ""] {
+            assert!(!is_served_file(name), "{name}");
+        }
     }
 
     #[test]
@@ -1033,11 +1066,17 @@ mod tests {
     fn stream_server_lets_only_the_app_in() {
         let door = enabled::Door { host: "127.0.0.1:5000".into(), token: "abc123".into() };
         let host = Some("127.0.0.1:5000");
-        assert_eq!(door.enter("/abc123/torrents/1/stream/0", host), Some("/torrents/1/stream/0"));
-        assert_eq!(door.enter("/torrents/1/stream/0", host), None);
-        assert_eq!(door.enter("/abc123x/torrents/1/stream/0", host), None);
-        assert_eq!(door.enter("/abc123/torrents/1/stream/0", Some("evil.example:5000")), None);
-        assert_eq!(door.enter("/abc123/torrents/1/stream/0", None), None);
+        let path = "/abc123/torrents/1/stream/0";
+        assert_eq!(door.enter(path, host, None), Some("/torrents/1/stream/0"));
+        assert_eq!(door.enter("/torrents/1/stream/0", host, None), None);
+        assert_eq!(door.enter("/abc123x/torrents/1/stream/0", host, None), None);
+        assert_eq!(door.enter(path, Some("evil.example:5000"), None), None);
+        assert_eq!(door.enter(path, None, None), None);
+        assert_eq!(door.enter(path, host, Some(crate::stream::app_origin())), Some("/torrents/1/stream/0"));
+        for origin in ["https://evil.example", "null", "http://127.0.0.1:5000", ""] {
+            assert_eq!(door.enter(path, host, Some(origin)), None, "{origin:?}");
+        }
+        assert!(enabled::SAFE_HEADERS.ends_with("\r\n") && !enabled::SAFE_HEADERS.contains("\r\n "));
     }
 
     #[cfg(feature = "torrent")]

@@ -356,6 +356,20 @@ fn custom_supplementary_rules_can_extend_engine() {
 }
 
 #[test]
+fn the_downloaded_list_can_only_block_hosts() {
+    let list = "[Adblock Plus 1.1]\r\n! note\r\n||new-ads.example^\r\n  ||more-ads.example^  \n\
+        @@||doubleclick.net^\n||doubleclick.net^$badfilter\n||com^\n||.com^\n||cdn.example^$redirect=noop.js\n\
+        ##video\nvidsrc.example##+js(nowoif)\n#@#.ad-overlay\n*\n/movie/\n";
+    assert_eq!(host_blocks_only(list), "||new-ads.example^\n||more-ads.example^\n");
+
+    let engine = build_engine(Some(list));
+    let blocked = |url: &str| check_network_request_with_engine(&engine, url, "https://vidsrc.example/embed/1", "script", "get");
+    assert!(blocked("https://x.new-ads.example/a.js"));
+    assert!(blocked("https://ad.doubleclick.net/a.js"), "our own blocks stay");
+    assert!(!blocked("https://cdn.site.com/movie/player.js"));
+}
+
+#[test]
 fn primary_media_candidate_check_ignores_ads_and_previews() {
     let ad = Sniffed {
         url: "https://cdn.example.com/preroll/promo/master.m3u8".into(),
