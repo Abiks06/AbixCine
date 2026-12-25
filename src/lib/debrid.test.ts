@@ -439,6 +439,35 @@ describe("resolution hygiene", () => {
     expect(urls).toContainEqual(["https://api.real-debrid.com/rest/1.0/torrents/delete/TOR9", "DELETE"]);
   });
 
+  it.each([
+    ["realdebrid", { id: "LATE" }, "/torrents/delete/LATE"],
+    ["torbox", { success: true, data: { torrent_id: 77 } }, "/torrents/controltorrent"],
+    ["alldebrid", { status: "success", data: { magnets: [{ id: 88, ready: true }] } }, "/magnet/delete"],
+  ] as const)("deletes the torrent %s adds after the viewer has already left", async (service, answer, removal) => {
+    let arrive!: (v: { status: number; url: string; body: string }) => void;
+    mockHttpFetch.mockImplementationOnce(() => new Promise((resolve) => (arrive = resolve))).mockResolvedValue(ok({}));
+    const ctl = new AbortController();
+    const run = resolveDebridStream(service, "key", HASH_A, 0, ctl.signal);
+    ctl.abort();
+    await expect(run).rejects.toMatchObject({ name: "AbortError" });
+    expect(mockHttpFetch).toHaveBeenCalledTimes(1);
+    arrive(ok(answer));
+    await vi.waitFor(() => expect(mockHttpFetch).toHaveBeenCalledTimes(2));
+    expect(mockHttpFetch.mock.calls[1][0]).toContain(removal);
+  });
+
+  it("deletes a torrent whose answer came too late to use", async () => {
+    vi.useFakeTimers();
+    mockHttpFetch
+      .mockImplementationOnce(() => new Promise((resolve) => setTimeout(() => resolve(ok({ id: "SLOW" }, 201)), 20_000)))
+      .mockResolvedValue(ok({}, 204));
+    const run = expect(resolveDebridStream("realdebrid", "key", HASH_A)).rejects.toMatchObject({ code: "TIMEOUT" });
+    await vi.advanceTimersByTimeAsync(12_000);
+    await run;
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(mockHttpFetch.mock.calls.at(-1)?.[0]).toContain("/torrents/delete/SLOW");
+  });
+
   it("plays the requested episode from an already-downloaded Real-Debrid torrent, not link 0", async () => {
     const files = [
       { id: 1, path: "/Show/S01E01.mkv", bytes: 900, selected: 1 },

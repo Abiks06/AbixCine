@@ -993,6 +993,106 @@ describe("source session: lookup timing", () => {
   });
 });
 
+describe("source session: streams that cost something to unlock", () => {
+  const locked = (n: number, quality: number): StreamCandidate => ({
+    ...direct("stremio", n),
+    url: `debrid:${n}`,
+    lockKey: `debrid:${n}`,
+    locked: true,
+    kind: "file",
+    quality,
+  });
+
+  /** A Debrid-like provider: `fails` can't be unlocked. Records what was. */
+  function debrid(found: StreamCandidate[], fails: Record<string, string> = {}) {
+    const unlocked: string[] = [];
+    const stremio: SourceProvider = {
+      ...provider("stremio", "external", found, 22),
+      unlock: async (c, _s, signal) => {
+        unlocked.push(c.lockKey!);
+        await sleep(20, signal);
+        const error = fails[c.lockKey!];
+        if (error) throw Object.assign(new Error(error), { dependencyOutage: true });
+        return { ...c, locked: false, url: `https://rd.example/${c.lockKey!.slice(7)}.mkv` };
+      },
+    };
+    return { stremio, unlocked };
+  }
+  /** Checks a file in the size it says it has. */
+  const honest = async (c: StreamCandidate): Promise<StreamCandidate> => ({ ...c, probe: { ok: true, latencyMs: 10, quality: c.quality } });
+
+  it("unlocks one, and leaves the backups alone while it works", async () => {
+    const { stremio, unlocked } = debrid([locked(1, 720), locked(2, 1080), locked(3, 1080)]);
+    const { session } = make([stremio], {}, { probe: honest });
+    session.start(3);
+    await tick(500);
+    expect(unlocked).toEqual(["debrid:2"]);
+    const snap = session.getSnapshot();
+    expect(snap.pick?.url).toBe("https://rd.example/2.mkv");
+    expect(snap.busy).toBe(false);
+    expect(snap.waiting).toBe(2);
+  });
+
+  it("moves on to the next only when one fails, without blaming the server for it", async () => {
+    const { stremio, unlocked } = debrid([locked(1, 1080), locked(2, 1080), locked(3, 720)], { "debrid:1": "Not stored on your Debrid service", "debrid:2": "Not stored on your Debrid service" });
+    const { session } = make([stremio], {}, { probe: honest });
+    session.start(3);
+    await tick(500);
+    expect(unlocked).toEqual(["debrid:1", "debrid:2", "debrid:3"]);
+    expect(session.getSnapshot().pick?.quality).toBe(720);
+    expect(getHealth("stremio").fail).toBe(0);
+  });
+
+  it("unlocks the next one when the one playing dies", async () => {
+    const { stremio, unlocked } = debrid([locked(1, 1080), locked(2, 1080)]);
+    const { session } = make([stremio], {}, { probe: honest });
+    session.start(3);
+    await tick(500);
+    session.report("debrid:1", true);
+    session.report("debrid:1", false, { error: "network error" });
+    const next = session.failover("debrid:1");
+    await tick(500);
+    expect((await next)?.url).toBe("https://rd.example/2.mkv");
+    expect(unlocked).toEqual(["debrid:1", "debrid:2"]);
+  });
+
+  it("adds one in the download quality when every server is checked, and one the viewer picks", async () => {
+    const { stremio, unlocked } = debrid([locked(1, 2160), locked(2, 2160), locked(3, 1080), locked(4, 1080)]);
+    const { session } = make([stremio], {}, { probe: honest, settings: { ...getSettings(), preferredQuality: 2160, downloadQuality: 1080 } });
+    session.start(3);
+    await tick(500);
+    expect(unlocked).toEqual(["debrid:1"]);
+    session.checkAll();
+    await tick(500);
+    expect(unlocked).toEqual(["debrid:1", "debrid:3"]);
+    expect(session.getSnapshot().busy).toBe(false);
+    const chosen = session.verify("debrid:4");
+    await tick(100);
+    expect((await chosen)?.probe?.ok).toBe(true);
+    expect(unlocked).toEqual(["debrid:1", "debrid:3", "debrid:4"]);
+  });
+
+  it("doesn't unlock the same stream twice when its check was stopped halfway", async () => {
+    const { stremio, unlocked } = debrid([locked(1, 1080)]);
+    let checks = 0;
+    const probe = async (c: StreamCandidate, signal: AbortSignal): Promise<StreamCandidate> => {
+      checks++;
+      await sleep(200, signal).catch(() => {});
+      return signal.aborted ? { ...c, probe: { ok: false, latencyMs: 0, error: "AbortError" } } : honest(c);
+    };
+    const { session } = make([stremio], {}, { probe });
+    session.start(3);
+    await tick(100);
+    session.stopBackground();
+    await tick(100);
+    session.want(3);
+    await tick(500);
+    expect(checks).toBe(2);
+    expect(unlocked).toEqual(["debrid:1"]);
+    expect(session.getSnapshot().pick?.url).toBe("https://rd.example/1.mkv");
+  });
+});
+
 describe("source session: audit fixes", () => {
   it("previews side-effect providers in warm mode and asks them again for real on play", async () => {
     const seen: (boolean | undefined)[] = [];

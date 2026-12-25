@@ -643,6 +643,14 @@ export interface StreamCandidate {
    * "unknown" is an embed that can't be told which one to play.
    */
   audio?: "sub" | "dub" | "dual" | "unknown";
+  /**
+   * Getting its address leaves something behind in the viewer's own account (a Debrid torrent), so
+   * that waits until the stream is really needed. While true, `url` is only a placeholder;
+   * `SourceProvider.unlock` fetches the real one.
+   */
+  locked?: boolean;
+  /** Identifies a stream that is or was `locked`: its `url` changes when it is unlocked. */
+  lockKey?: string;
   /** Embeds only: query parameter for a start time (see VideoSource.startParam). */
   startParam?: string;
   /**
@@ -734,6 +742,8 @@ export interface SourceProvider {
    * being previewed, and asked again for real once playback is requested.
    */
   sideEffectsOnLookup?(s: Settings): boolean;
+  /** Get the real address of a `locked` stream. Throws when there is none. */
+  unlock?(c: StreamCandidate, s: Settings, signal: AbortSignal): Promise<StreamCandidate>;
 }
 
 export interface LookupContext {

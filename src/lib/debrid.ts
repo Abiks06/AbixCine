@@ -186,8 +186,9 @@ async function requestJson<T>(
   headers?: Record<string, string>,
   init?: { method?: string; body?: string },
   signal?: AbortSignal,
+  timeoutMs?: number,
 ): Promise<T> {
-  const res = await fetchDebrid(provider, url, headers, init, signal);
+  const res = await fetchDebrid(provider, url, headers, init, signal, timeoutMs);
   if (res.status < 200 || res.status >= 300) {
     const parsedErr = parseJsonSafe<{ error?: string | { message?: string; code?: string }; detail?: string }>(res.body);
     const detail =
@@ -406,13 +407,62 @@ interface RdTorrentInfo {
   links?: string[];
 }
 
+type Cleanup = () => Promise<unknown>;
+type Track = (cleanup: Cleanup) => void;
+
+/** How long the answer to a request that creates something is waited for, so it can still be undone. */
+const CREATE_ANSWER_MS = 60_000;
+
+/**
+ * Send the request that creates something, and know what it created whatever happens: a request on
+ * its way can't be called back, so when the caller stops waiting (cancelled, or too slow) the
+ * answer is still listened for, and what it created is deleted then.
+ */
+function create<T>(
+  provider: DebridProvider,
+  send: (timeoutMs: number) => Promise<T>,
+  cleanupFor: (answer: T) => Cleanup | undefined,
+  signal: AbortSignal | undefined,
+  track: Track,
+): Promise<T> {
+  throwIfAborted(signal);
+  return new Promise<T>((resolve, reject) => {
+    let left = false;
+    const leave = (why: Error) => {
+      left = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      reject(why);
+    };
+    const onAbort = () => leave(makeAbortError(signal));
+    const timer = setTimeout(
+      () => leave(new DebridError("TIMEOUT", provider, `${provider} request timed out after ${REQUEST_TIMEOUT_MS}ms`)),
+      REQUEST_TIMEOUT_MS,
+    );
+    signal?.addEventListener("abort", onAbort, { once: true });
+    send(CREATE_ANSWER_MS).then(
+      (answer) => {
+        const cleanup = cleanupFor(answer);
+        if (left) return void cleanup?.().catch(() => {});
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        if (cleanup) track(cleanup);
+        resolve(answer);
+      },
+      (err: unknown) => {
+        if (!left) leave(err instanceof Error ? err : new Error(String(err)));
+      },
+    );
+  });
+}
+
 /**
  * Run a resolution that created something on the provider's side. If it ends without a stream
  * (not cached, cancelled, failed), delete what it created: otherwise every miss left a torrent
  * in the account, and TorBox's three active slots filled up after three tries.
  */
-async function withCleanup<T>(work: (track: (cleanup: () => Promise<unknown>) => void) => Promise<T>): Promise<T> {
-  let cleanup: (() => Promise<unknown>) | undefined;
+async function withCleanup<T>(work: (track: Track) => Promise<T>): Promise<T> {
+  let cleanup: Cleanup | undefined;
   try {
     return await work((c) => (cleanup = c));
   } catch (err) {
@@ -436,20 +486,29 @@ async function rdResolve(
   magnetUri: string,
   target: FileTarget,
   signal: AbortSignal | undefined,
-  track: (cleanup: () => Promise<unknown>) => void,
+  track: Track,
 ): Promise<ResolvedDebridStream> {
-  const added = await requestJson<{ id?: string }>(
+  const added = await create(
     "realdebrid",
-    `${RD_BASE}/torrents/addMagnet`,
-    bearerHeaders(apiKey, { "Content-Type": "application/x-www-form-urlencoded" }),
-    { method: "POST", body: formBody({ magnet: magnetUri }) },
+    (timeoutMs) =>
+      requestJson<{ id?: string }>(
+        "realdebrid",
+        `${RD_BASE}/torrents/addMagnet`,
+        bearerHeaders(apiKey, { "Content-Type": "application/x-www-form-urlencoded" }),
+        { method: "POST", body: formBody({ magnet: magnetUri }) },
+        undefined,
+        timeoutMs,
+      ),
+    ({ id }) =>
+      id
+        ? () => fetchDebrid("realdebrid", `${RD_BASE}/torrents/delete/${encodeURIComponent(id)}`, bearerHeaders(apiKey), { method: "DELETE" })
+        : undefined,
     signal,
+    track,
   );
   if (!added.id) {
     throw new DebridError("HTTP_ERROR", "realdebrid", "Real-Debrid did not return a torrent ID");
   }
-  const rdId = added.id;
-  track(() => fetchDebrid("realdebrid", `${RD_BASE}/torrents/delete/${encodeURIComponent(rdId)}`, bearerHeaders(apiKey), { method: "DELETE" }));
 
   let info = await requestJson<RdTorrentInfo>(
     "realdebrid",
@@ -659,26 +718,37 @@ async function tbResolve(
   magnetUri: string,
   target: FileTarget,
   signal: AbortSignal | undefined,
-  track: (cleanup: () => Promise<unknown>) => void,
+  track: Track,
 ): Promise<ResolvedDebridStream> {
-  const createdEnv = await requestJson<TorBoxEnvelope<{ torrent_id?: number; id?: number }>>(
+  const torrentId = await create(
     "torbox",
-    `${TB_BASE}/torrents/createtorrent`,
-    bearerHeaders(apiKey, { "Content-Type": "application/x-www-form-urlencoded" }),
-    { method: "POST", body: formBody({ magnet: magnetUri, allow_zip: "false" }) },
+    async (timeoutMs) => {
+      const created = assertTorBoxOk(
+        await requestJson<TorBoxEnvelope<{ torrent_id?: number; id?: number }>>(
+          "torbox",
+          `${TB_BASE}/torrents/createtorrent`,
+          bearerHeaders(apiKey, { "Content-Type": "application/x-www-form-urlencoded" }),
+          { method: "POST", body: formBody({ magnet: magnetUri, allow_zip: "false" }) },
+          undefined,
+          timeoutMs,
+        ),
+      );
+      return created?.torrent_id ?? created?.id;
+    },
+    (id) =>
+      id == null
+        ? undefined
+        : () =>
+            fetchDebrid("torbox", `${TB_BASE}/torrents/controltorrent`, bearerHeaders(apiKey, { "Content-Type": "application/json" }), {
+              method: "POST",
+              body: JSON.stringify({ torrent_id: id, operation: "delete" }),
+            }),
     signal,
+    track,
   );
-  const created = assertTorBoxOk(createdEnv);
-  const torrentId = created?.torrent_id ?? created?.id;
   if (torrentId == null) {
     throw new DebridError("HTTP_ERROR", "torbox", "TorBox did not return a torrent ID");
   }
-  track(() =>
-    fetchDebrid("torbox", `${TB_BASE}/torrents/controltorrent`, bearerHeaders(apiKey, { "Content-Type": "application/json" }), {
-      method: "POST",
-      body: JSON.stringify({ torrent_id: torrentId, operation: "delete" }),
-    }),
-  );
 
   const listEnv = await requestJson<TorBoxEnvelope<TorBoxTorrentItem | TorBoxTorrentItem[]>>(
     "torbox",
@@ -788,21 +858,36 @@ async function adResolve(
   magnetUri: string,
   target: FileTarget,
   signal: AbortSignal | undefined,
-  track: (cleanup: () => Promise<unknown>) => void,
+  track: Track,
 ): Promise<ResolvedDebridStream> {
-  const uploadEnv = await requestJson<
-    AllDebridEnvelope<{
-      magnets?: Array<{ id?: number; ready?: boolean; error?: { code?: string; message?: string } }>;
-    }>
-  >(
+  const uploaded = await create(
     "alldebrid",
-    `${AD_BASE}/magnet/upload?agent=${encodeURIComponent(AD_AGENT)}`,
-    bearerHeaders(apiKey, { "Content-Type": "application/x-www-form-urlencoded" }),
-    { method: "POST", body: `magnets[]=${encodeURIComponent(magnetUri)}` },
+    async (timeoutMs) =>
+      assertAllDebridOk(
+        await requestJson<
+          AllDebridEnvelope<{
+            magnets?: Array<{ id?: number; ready?: boolean; error?: { code?: string; message?: string } }>;
+          }>
+        >(
+          "alldebrid",
+          `${AD_BASE}/magnet/upload?agent=${encodeURIComponent(AD_AGENT)}`,
+          bearerHeaders(apiKey, { "Content-Type": "application/x-www-form-urlencoded" }),
+          { method: "POST", body: `magnets[]=${encodeURIComponent(magnetUri)}` },
+          undefined,
+          timeoutMs,
+        ),
+      ).magnets?.[0],
+    (made) =>
+      made?.id == null
+        ? undefined
+        : () =>
+            fetchDebrid("alldebrid", `${AD_BASE}/magnet/delete`, bearerHeaders(apiKey, { "Content-Type": "application/x-www-form-urlencoded" }), {
+              method: "POST",
+              body: formBody({ id: String(made.id) }),
+            }),
     signal,
+    track,
   );
-  const uploadData = assertAllDebridOk(uploadEnv);
-  const uploaded = uploadData.magnets?.[0];
   if (uploaded?.error) {
     const code = (uploaded.error.code ?? "").toUpperCase();
     const msg = uploaded.error.message || "AllDebrid upload failed";
@@ -821,12 +906,6 @@ async function adResolve(
       { method: "POST", body },
       signal,
     ).then(assertAllDebridOk);
-  track(() =>
-    fetchDebrid("alldebrid", `${AD_BASE}/magnet/delete`, bearerHeaders(apiKey, { "Content-Type": "application/x-www-form-urlencoded" }), {
-      method: "POST",
-      body: formBody({ id: String(adId) }),
-    }),
-  );
   if (uploaded.ready === false) {
     throw new DebridError("UNCACHED", "alldebrid", "Torrent is not cached on AllDebrid");
   }

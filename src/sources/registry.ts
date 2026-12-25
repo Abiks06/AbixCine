@@ -81,8 +81,8 @@ export {
  * stream is identified by its own URL: several direct extractors stamp every server and quality
  * with the same site address as `pageUrl`, and keying on that silently dropped all but the first.
  */
-export const candKey = (c: { url: string; pageUrl?: string; kind?: string; via?: string }): string =>
-  c.kind === "embed" || c.via === "embed" || c.via === "sniffed" || (c.via == null && c.kind == null) ? (c.pageUrl ?? c.url) : c.url;
+export const candKey = (c: { url: string; pageUrl?: string; kind?: string; via?: string; lockKey?: string }): string =>
+  c.lockKey ?? (c.kind === "embed" || c.via === "embed" || c.via === "sniffed" || (c.via == null && c.kind == null) ? (c.pageUrl ?? c.url) : c.url);
 
 export const PROVIDER_TIMEOUT = 8000;
 const PROBE_TIMEOUT = 6000;

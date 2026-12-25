@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getSettings } from "../lib/settings";
 import type { MediaDetail, PlaybackRequest } from "../lib/types";
 import { httpFetch, unwrapProxyUrl } from "./native";
+import { candKey } from "./registry";
 import {
   addStremioAddon,
   fetchStremioManifest,
@@ -13,7 +14,9 @@ import {
   STREMIO_STORAGE_KEY,
   stremioProvider,
   toggleStremioAddon,
+  unlockDebridStream,
   type StremioAddonConfig,
+  type StremioStreamCandidate,
 } from "./stremio";
 
 vi.mock("./native", async (importOriginal) => {
@@ -299,8 +302,15 @@ describe("stremioProvider & resolveStremioStreams", () => {
       debrid: { provider: "realdebrid", apiKey: "rd-secret" },
     });
 
+    // Looking it up leaves the account alone: the torrent is added when the stream is needed.
     expect(out).toHaveLength(1);
-    expect(out[0]).toMatchObject({
+    expect(out[0]).toMatchObject({ locked: true, quality: 1080, debridProvider: "realdebrid", infoHash: HASH_CACHED });
+    expect(mockHttpFetch.mock.calls.some(([url]) => url.endsWith("/addMagnet"))).toBe(false);
+
+    const open = await unlockDebridStream(out[0], { provider: "realdebrid", apiKey: "rd-secret" });
+    expect(candKey(open)).toBe(candKey(out[0]));
+    expect(open).toMatchObject({
+      locked: false,
       providerId: "stremio",
       providerName: "Torrentio",
       url: "https://s2.real-debrid.com/d/PLAY/Show.S01E02.1080p.WEB-DL.mkv",
@@ -345,29 +355,62 @@ describe("stremioProvider & resolveStremioStreams", () => {
     });
   });
 
-  it("resolves more cached torrents when 4K is preferred, and no more than before otherwise", async () => {
+  describe("unlocking a Debrid stream", () => {
+    const locked = (n: number, torrent = false): StremioStreamCandidate => ({
+      providerId: "stremio",
+      providerName: "One",
+      label: `One ${n}`,
+      url: `debrid:${n}`,
+      lockKey: `debrid:${n}`,
+      locked: true,
+      kind: "file",
+      via: "direct",
+      debridTarget: { magnetUri: `magnet:?xt=urn:btih:${String(n).repeat(40)}`, ...(torrent ? { torrent: true } : {}) },
+    });
+
+    it("stops asking for a while after the service refused, but not with another key", async () => {
+      mockHttpFetch.mockImplementation(async (url) => ({ status: 429, url, body: "{}" }));
+      const debrid = { provider: "realdebrid" as const, apiKey: "limited" };
+      await expect(unlockDebridStream(locked(1), debrid)).rejects.toMatchObject({ message: expect.stringMatching(/limiting requests/), dependencyOutage: true });
+      const asked = mockHttpFetch.mock.calls.length;
+      await expect(unlockDebridStream(locked(2), debrid)).rejects.toThrow(/limiting requests/);
+      expect(mockHttpFetch.mock.calls).toHaveLength(asked);
+      await expect(unlockDebridStream(locked(2), { ...debrid, apiKey: "other" })).rejects.toThrow(/limiting requests/);
+      expect(mockHttpFetch.mock.calls.length).toBeGreaterThan(asked);
+    });
+
+    it("falls back to the torrent itself only in torrent mode", async () => {
+      mockHttpFetch.mockImplementation(async (url) => ({ status: 200, url, body: JSON.stringify({ id: "T", status: "downloading" }) }));
+      const debrid = { provider: "realdebrid" as const, apiKey: "k" };
+      await expect(unlockDebridStream(locked(3), debrid)).rejects.toThrow("Not stored on your Debrid service");
+      const torrent = await unlockDebridStream(locked(3, true), debrid);
+      expect(torrent).toMatchObject({ locked: false, url: `magnet:?xt=urn:btih:${"3".repeat(40)}`, notWebReady: true });
+      expect(torrent.debridProvider).toBeUndefined();
+    });
+  });
+
+  it("offers more cached torrents when 4K is preferred, and adds none of them by itself", async () => {
     const hashes = [1, 2, 3, 4, 5, 6].map((n) => String(n).repeat(40));
-    const added = async (preferredQuality: number) => {
-      let count = 0;
+    const offered = async (preferredQuality: number) => {
       mockHttpFetch.mockImplementation(async (url) => {
         const ok = (body: unknown) => ({ status: 200, url, body: JSON.stringify(body) });
         if (url.includes("/stream/")) {
           return ok({ streams: hashes.map((infoHash, i) => ({ name: i ? "T 2160p" : "T 1080p", title: `Film.${i ? 2160 : 1080}p.${i}.mkv`, infoHash, fileIdx: 0 })) });
         }
         if (url.includes("/instantAvailability/")) return ok(Object.fromEntries(hashes.map((h) => [h, { rd: [{ "1": { filename: "a.mkv", filesize: 1 } }] }])));
-        if (url.endsWith("/addMagnet")) return { ...ok({ id: `RD${++count}` }), status: 201 };
-        return ok({ id: "x", status: "error", links: [] });
+        throw new Error(`Unexpected URL: ${url}`);
       });
       const settings = { ...getSettings(), preferredQuality, downloadQuality: preferredQuality };
-      await resolveStremioStreams(makeReq({ key: "tmdb:movie:9", kind: "movie", title: "Film", imdbId: "tt0000009" }), {
+      return resolveStremioStreams(makeReq({ key: "tmdb:movie:9", kind: "movie", title: "Film", imdbId: "tt0000009" }), {
         addons: [makeAddon({ id: "one", name: "One", baseUrl: "https://one.example", manifestUrl: "https://one.example/manifest.json" })],
         debrid: { provider: "realdebrid", apiKey: "rd-secret" },
         settings,
       } as Parameters<typeof resolveStremioStreams>[1]);
-      return count;
     };
-    expect(await added(1080)).toBe(3);
-    expect(await added(2160)).toBe(5);
+    expect(await offered(1080)).toHaveLength(3);
+    const uhd = await offered(2160);
+    expect(uhd).toHaveLength(5);
+    expect(uhd.every((c) => c.locked)).toBe(true);
   });
 
   it("emits magnet metadata cleanly when torrentMode is enabled without Debrid", async () => {

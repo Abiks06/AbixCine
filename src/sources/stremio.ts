@@ -26,10 +26,11 @@ import {
 export const STREMIO_STORAGE_KEY = "abx.stremio.v1";
 
 const DEFAULT_TIMEOUT_MS = 8_000;
-const DEBRID_RESOLVE_CONCURRENCY = 4;
-/** When the Debrid part ends, counted from the start of the lookup (which itself gets 14 s). */
+/** When the Debrid cache check ends, counted from the start of the lookup (which itself gets 14 s). */
 const DEBRID_DONE_BY_MS = 12_500;
-/** Each resolution adds a torrent to the account: a pick plus two backups is plenty. */
+/** After the service turned a request down (bad key, too many), it isn't asked again for this long. */
+const DEBRID_REFUSED_MS = 60_000;
+/** Trying one adds a torrent to the account: a pick plus two backups is plenty. */
 const DEBRID_MAX_CANDIDATES = 3;
 /** 4K releases fail more often (size, format), so someone who prefers 4K gets more of them to fall back on. */
 const DEBRID_MAX_CANDIDATES_UHD = 5;
@@ -120,6 +121,15 @@ export interface StremioStreamCandidate extends StreamCandidate {
   sizeBytes?: number;
   notWebReady?: boolean;
   debridProvider?: DebridProvider;
+  /** What the Debrid service needs to unlock it. `torrent`: without the service, the torrent itself will do. */
+  debridTarget?: {
+    magnetUri: string;
+    filename?: string;
+    season?: number;
+    episode?: number;
+    notWebReady?: boolean;
+    torrent?: boolean;
+  };
 }
 
 export interface StremioSubtitleQuery {
@@ -730,23 +740,6 @@ interface PendingTorrentStream {
   subtitles?: SubtitleTrack[];
 }
 
-async function mapWithConcurrency<T, R>(
-  items: T[],
-  limit: number,
-  worker: (item: T) => Promise<R>,
-): Promise<R[]> {
-  if (!items.length) return [];
-  const results = new Array<R>(items.length);
-  let cursor = 0;
-  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (cursor < items.length) {
-      const idx = cursor++;
-      results[idx] = await worker(items[idx]);
-    }
-  });
-  await Promise.all(runners);
-  return results;
-}
 
 /* ------------------------------------------------------------------ */
 /* Main Stremio Source Resolution                                     */
@@ -865,8 +858,10 @@ async function queryAddonStreams(
 }
 
 /**
- * Query enabled Stremio addons in parallel for streams matching `req`, resolving direct HTTP(S)
- * URLs (with `proxyHeaders` -> `abxs:` proxy) and torrent `infoHash` streams (via Debrid or torrent mode).
+ * Query enabled Stremio addons in parallel for streams matching `req`: direct HTTP(S) URLs (with
+ * `proxyHeaders` -> `abxs:` proxy), and torrent `infoHash` streams through Debrid or torrent mode.
+ * Debrid streams come back `locked`: nothing is added to the account until one is needed
+ * (`unlockDebridStream`).
  */
 export async function resolveStremioStreams(
   req: PlaybackRequest,
@@ -965,11 +960,11 @@ export async function resolveStremioStreams(
   }
 
   const debridActive = Boolean(debrid && debrid.enabled !== false && debrid.apiKey.trim());
-  const resolvedHashes = new Set<string>();
+  const viaDebrid = new Set<string>();
   let refusal: string | undefined;
 
-  // A preview (Title page) never adds magnets: each resolution creates a torrent in the user's
-  // Debrid account. The session asks again, for real, once playback is requested.
+  // A preview (Title page) leaves the account alone. The session asks again, for real, once
+  // playback is requested.
   if (debridActive && debrid && !options?.warm) {
     const uniqueHashes = [...new Set(pendingTorrents.map((t) => t.infoHash))];
     // One slow torrent must not cost the streams already found: stop here in time to return them.
@@ -1008,59 +1003,36 @@ export async function resolveStremioStreams(
         pickedCached.push(it);
         pickedHashes.add(it.infoHash);
       }
-      const cachedItems = pickedCached.slice(0, limit);
 
-      // A bad key or a rate limit applies to every remaining item: stop asking instead of
-      // spending each one on the same refusal (and deepening the rate limit).
-      const resolved = await mapWithConcurrency(cachedItems, DEBRID_RESOLVE_CONCURRENCY, async (item) => {
-        if (late.signal.aborted || refusal) return null;
-        try {
-          const res = await resolveDebridStream(
-            debrid.provider,
-            debrid.apiKey,
-            item.magnetUri,
-            item.stream.fileIdx,
-            late.signal,
-            {
-              filename: item.stream.behaviorHints?.filename,
-              ...(numbered.season != null ? { season: numbered.season } : {}),
-              ...(numbered.episode != null ? { episode: numbered.episode } : {}),
-            },
-          );
-          return { item, res };
-        } catch (err) {
-          if (signal?.aborted) throw err;
-          refusal ??= debridRefusal(err);
-          return null;
-        }
-      });
-
-      if (signal?.aborted) return candidates;
-
-      for (const entry of resolved) {
-        if (!entry) continue;
-        const { item, res } = entry;
-        resolvedHashes.add(`${item.infoHash}:${item.stream.fileIdx ?? ""}`);
-        const filename = res.filename ?? item.stream.behaviorHints?.filename;
-        const quality = item.quality ?? normalizeQuality(filename);
-        const kind = inferStremioStreamKind(res.url, filename, item.stream.behaviorHints?.notWebReady);
-
+      for (const item of pickedCached.slice(0, limit)) {
+        const id = `${item.infoHash}:${item.stream.fileIdx ?? ""}`;
+        viaDebrid.add(id);
+        const hints = item.stream.behaviorHints;
         candidates.push({
           providerId: "stremio",
           providerName: item.addon.name,
           addonId: item.addon.id,
-          label: formatStreamLabel(item.addon.name, item.stream, filename, DEBRID_BADGES[debrid.provider]),
-          url: addonStreamUrl(res.url),
-          kind,
+          label: formatStreamLabel(item.addon.name, item.stream, hints?.filename, DEBRID_BADGES[debrid.provider]),
+          url: `debrid:${id}`,
+          lockKey: `debrid:${id}`,
+          locked: true,
+          debridTarget: {
+            magnetUri: item.magnetUri,
+            ...(hints?.filename ? { filename: hints.filename } : {}),
+            ...(numbered.season != null ? { season: numbered.season } : {}),
+            ...(numbered.episode != null ? { episode: numbered.episode } : {}),
+            ...(hints?.notWebReady ? { notWebReady: true } : {}),
+            ...(torrentMode ? { torrent: true } : {}),
+          },
+          kind: "file",
           via: "direct",
           debridProvider: debrid.provider,
           infoHash: item.infoHash,
-          ...(namesHevc(item.stream.name, item.stream.title, item.stream.description, filename) ? { hevc: true } : {}),
+          ...(item.trackers.length ? { trackers: item.trackers } : {}),
+          ...(namesHevc(item.stream.name, item.stream.title, item.stream.description, hints?.filename) ? { hevc: true } : {}),
           ...(item.stream.fileIdx != null ? { fileIdx: item.stream.fileIdx } : {}),
-          ...(quality ? { quality } : {}),
-          ...(res.sizeBytes ?? item.stream.behaviorHints?.videoSize
-            ? { sizeBytes: res.sizeBytes ?? item.stream.behaviorHints?.videoSize }
-            : {}),
+          ...(item.quality ? { quality: item.quality } : {}),
+          ...(hints?.videoSize ? { sizeBytes: hints.videoSize } : {}),
           ...(item.subtitles ? { subtitles: item.subtitles } : {}),
         });
       }
@@ -1077,7 +1049,7 @@ export async function resolveStremioStreams(
   if (torrentMode) {
     for (const item of pendingTorrents) {
       const key = `${item.infoHash}:${item.stream.fileIdx ?? ""}`;
-      if (resolvedHashes.has(key)) continue;
+      if (viaDebrid.has(key)) continue;
       const hintFilename = item.stream.behaviorHints?.filename;
       candidates.push({
         providerId: "stremio",
@@ -1105,6 +1077,59 @@ export async function resolveStremioStreams(
   return candidates;
 }
 
+/** The last refusal, so the streams still waiting don't each spend a request on hearing it again. */
+let refused: { key: string; until: number; message: string } | undefined;
+
+/**
+ * Get the address of one Debrid stream, which adds its torrent to the account. With torrent mode on,
+ * a stream the service can't deliver becomes the torrent itself.
+ */
+export async function unlockDebridStream(
+  c: StremioStreamCandidate,
+  debrid: DebridConfig | null | undefined,
+  signal?: AbortSignal,
+): Promise<StremioStreamCandidate> {
+  const target = c.debridTarget;
+  if (!c.locked || !target) return c;
+  try {
+    if (!debrid || debrid.enabled === false || !debrid.apiKey.trim()) throw new Error("Your Debrid service is switched off");
+    const key = `${debrid.provider}:${debrid.apiKey}`;
+    const refusal = (message: string) => Object.assign(new Error(message), { dependencyOutage: true });
+    if (refused?.key === key && Date.now() < refused.until) throw refusal(refused.message);
+    let res: Awaited<ReturnType<typeof resolveDebridStream>>;
+    try {
+      res = await resolveDebridStream(debrid.provider, debrid.apiKey, target.magnetUri, c.fileIdx, signal, {
+        filename: target.filename,
+        season: target.season,
+        episode: target.episode,
+      });
+    } catch (err) {
+      const message = debridRefusal(err);
+      const code = (err as { code?: string } | null)?.code;
+      if (!message && code === "UNCACHED") throw new Error("Not stored on your Debrid service", { cause: err });
+      if (!message && (code === "TIMEOUT" || code === "NETWORK_ERROR")) throw new Error("Your Debrid service didn't answer", { cause: err });
+      if (!message) throw err;
+      refused = { key, until: Date.now() + DEBRID_REFUSED_MS, message };
+      throw refusal(message);
+    }
+    const filename = res.filename ?? target.filename;
+    const quality = c.quality ?? normalizeQuality(filename);
+    return {
+      ...c,
+      locked: false,
+      url: addonStreamUrl(res.url),
+      kind: inferStremioStreamKind(res.url, filename, target.notWebReady),
+      ...(c.hevc || namesHevc(filename) ? { hevc: true } : {}),
+      ...(quality ? { quality } : {}),
+      ...(res.sizeBytes ? { sizeBytes: res.sizeBytes } : {}),
+    };
+  } catch (err) {
+    if (signal?.aborted || !target.torrent) throw err;
+    const { via: _via, debridProvider: _provider, ...rest } = c;
+    return { ...rest, locked: false, url: target.magnetUri, magnet: target.magnetUri, notWebReady: true };
+  }
+}
+
 /** What to tell the viewer when the Debrid service turns every request down. */
 function debridRefusal(err: unknown): string | undefined {
   const code = (err as { code?: string } | null)?.code;
@@ -1125,6 +1150,7 @@ export const stremioProvider: SourceProvider = {
   },
   find: (req, s, signal, ctx) =>
     resolveStremioStreams(req, { settings: s as Partial<Settings> & StremioSettingsOverride, warm: ctx?.warm }, signal),
+  unlock: (c, s, signal) => unlockDebridStream(c, getStremioConfig(s as Partial<Settings> & StremioSettingsOverride).debrid, signal),
   sideEffectsOnLookup: (s) => {
     const debrid = getStremioConfig(s as Partial<Settings> & StremioSettingsOverride).debrid;
     return Boolean(debrid && debrid.enabled !== false && debrid.apiKey.trim());

@@ -1,4 +1,4 @@
-import { getSettings, type Settings } from "../lib/settings";
+import { getDownloadQuality, getSettings, type Settings } from "../lib/settings";
 import { findDownloadedEntries, onDownloadsChanged } from "../lib/downloads";
 import { checkReachable, isKnownOffline } from "../lib/connectivity";
 import { reqKey, type PlaybackRequest } from "../lib/types";
@@ -264,6 +264,8 @@ export class SourceSession {
   private inflight = new Map<string, Inflight>();
   private directQueue: string[] = [];
   private captureQueue: string[] = [];
+  /** `locked` streams, which cost something to check: queued one at a time, as they are needed. */
+  private heldQueue: string[] = [];
   private autoDirect = 0;
   /** Providers looked up in warm (preview) mode, to be asked again for real when play is requested. */
   private warmLookups = new Set<string>();
@@ -834,8 +836,10 @@ export class SourceSession {
         added++;
         const c = this.put({ ...raw, lookupMs });
         if (isEmbed(c)) this.captureQueue.push(key);
+        else if (c.locked) this.heldQueue.push(key);
         else this.directQueue.push(key);
       }
+      this.queueHeld();
       return added > before;
     };
     const early = (streams: StreamCandidate[]) => {
@@ -960,6 +964,33 @@ export class SourceSession {
     return bi >= 0 ? queue.splice(bi, 1)[0] : undefined;
   }
 
+  /**
+   * Queue the locked streams that are needed now: the best one, and the next only once that one has
+   * failed. Checking every server (to download) also needs one in the download quality.
+   */
+  private queueHeld(): boolean {
+    if (!this.heldQueue.length || this.disposed || this.backgroundStopped) return false;
+    const wants = new Set([this.s.preferredQuality]);
+    if (this.target >= Number.MAX_SAFE_INTEGER) wants.add(getDownloadQuality(this.s));
+    const sizeOf = (c: StreamCandidate) => c.probe?.quality ?? c.quality;
+    let queued = false;
+    for (const want of wants) {
+      const held = this.heldQueue.flatMap((k) => this.cands.get(k) ?? []);
+      const exact = held.filter((c) => sizeOf(c) === want);
+      const live = [...this.cands.entries()].filter(([k, c]) => c.lockKey && c.probe?.ok !== false && !this.heldQueue.includes(k));
+      if (live.some(([, c]) => !exact.length || sizeOf(c) === want)) continue;
+      // One that doesn't say its size goes after those that do.
+      const hope = (c: StreamCandidate) => this.hopeOf(c) - (c.quality ? 0 : 1000);
+      const next = (exact.length ? exact : held).reduce<StreamCandidate | undefined>((best, c) => (best && hope(best) >= hope(c) ? best : c), undefined);
+      if (!next) continue;
+      const key = candKey(next);
+      this.heldQueue = this.heldQueue.filter((k) => k !== key);
+      this.directQueue.push(key);
+      queued = true;
+    }
+    return queued;
+  }
+
   private running(capture: boolean) {
     let n = 0;
     for (const f of this.inflight.values()) if (f.capture === capture) n++;
@@ -968,6 +999,7 @@ export class SourceSession {
 
   private pump() {
     if (this.disposed || !this.started || this.backgroundStopped) return;
+    this.queueHeld();
     // Once a downloaded/local file is locked in as the pick, stop background probing of remote
     // servers unless the user explicitly requested all servers (checkAll / DownloadMenu).
     if (this.pickKey && isLocalProvider(this.cands.get(this.pickKey)?.providerId) && this.target < 6) return;
@@ -1049,6 +1081,21 @@ export class SourceSession {
     }, HEDGE_DELAY_MS);
   }
 
+  /** Get a locked stream's address, then check it like any other. */
+  private async unlockAndCheck(c: StreamCandidate, signal: AbortSignal): Promise<StreamCandidate> {
+    let open: StreamCandidate;
+    try {
+      const unlock = this.providers.find((p) => p.id === c.providerId)?.unlock;
+      if (!unlock) throw new Error("no stream");
+      open = await unlock(c, this.s, signal);
+    } catch (e: unknown) {
+      return { ...c, probe: { ok: false, latencyMs: 0, error: signal.aborted ? "AbortError" : e instanceof Error ? e.message : "check failed" } };
+    }
+    // Kept even if the check is stopped now: unlocking it again would add it again.
+    if (!this.disposed) this.put(open);
+    return this.deps.probe(open, signal);
+  }
+
   /**
    * Check one candidate. `recapture` is for a stream that came from a page and has gone bad:
    * its page is captured again instead of re-fetching the dead link.
@@ -1057,7 +1104,7 @@ export class SourceSession {
     const c = this.cands.get(key)!;
     const capture = isEmbed(c) || recapture;
     const { ctl, cleanup } = linkSignal(this.root.signal);
-    const run = recapture ? this.deps.capture(c, ctl.signal) : this.deps.probe(c, ctl.signal);
+    const run = recapture ? this.deps.capture(c, ctl.signal) : c.locked ? this.unlockAndCheck(c, ctl.signal) : this.deps.probe(c, ctl.signal);
     // A check that never settles (a hung native call) is a timed-out check, not one to retry.
     let timedOut = false;
     let capTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1066,7 +1113,7 @@ export class SourceSession {
       capTimer = setTimeout(() => {
         timedOut = true;
         ctl.abort();
-        resolve({ ...c, probe: { ok: false, latencyMs: capMs, error: "timeout" } });
+        resolve({ ...(this.cands.get(key) ?? c), probe: { ok: false, latencyMs: capMs, error: "timeout" } });
       }, capMs);
     });
     const promise = Promise.race([
@@ -1139,6 +1186,8 @@ export class SourceSession {
 
   private learn(r: StreamCandidate) {
     if (!r.probe || r.providerId === "manual" || isAbortedProbe(r, this.root.signal)) return;
+    // It never got as far as a stream: that is the Debrid service's answer, not the server's.
+    if (r.locked) return;
     const { ok } = r.probe;
     const record = (fn: () => void) => (ok ? fn() : this.blame(fn));
     record(() => recordWin(r.providerId, this.req.media.kind, ok));
@@ -1153,7 +1202,7 @@ export class SourceSession {
 
   private hasPendingFor(providerId: string, exceptKey: string) {
     const pending = (k: string) => k !== exceptKey && this.cands.get(k)?.providerId === providerId;
-    if (this.directQueue.some(pending) || this.captureQueue.some(pending)) return true;
+    if (this.directQueue.some(pending) || this.captureQueue.some(pending) || this.heldQueue.some(pending)) return true;
     for (const k of this.inflight.keys()) if (pending(k)) return true;
     return false;
   }
@@ -1372,6 +1421,7 @@ export class SourceSession {
   }
 
   private evaluate() {
+    if (this.queueHeld()) this.pump();
     // Nobody else has it: better to ask the resting servers than to say no server does. A bad
     // connection can have put all of them to rest.
     if (this.skippedCircuit.size && !this.disposed && !this.backgroundStopped && this.nothingLeft() && ![...this.cands.values()].some(isUsable)) {
@@ -1648,7 +1698,7 @@ export class SourceSession {
     let f = this.inflight.get(key);
     if (f) f.user = true;
     else {
-      for (const q of [this.captureQueue, this.directQueue]) {
+      for (const q of [this.captureQueue, this.directQueue, this.heldQueue]) {
         const i = q.indexOf(key);
         if (i >= 0) q.splice(i, 1);
       }
