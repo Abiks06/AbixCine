@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { markLook, newLook, say, setNewLook } from "./look";
 
 afterEach(() => setNewLook(false));
@@ -10,6 +10,31 @@ describe("the new look's switch", () => {
     expect(newLook()).toBe(true);
     expect(localStorage.getItem("abx.newLook.v1")).toBe("1");
     expect(localStorage.getItem("abx.settings.v1") ?? "").not.toMatch(/newLook/i);
+  });
+});
+
+describe("a copy made for trying it out", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    localStorage.clear();
+  });
+  const opened = async () => {
+    vi.resetModules();
+    return import("./look");
+  };
+
+  it("starts with the new look, and stays as someone leaves it", async () => {
+    vi.stubEnv("VITE_NEW_LOOK", "1");
+    const first = await opened();
+    expect(first.newLook()).toBe(true);
+    first.setNewLook(false);
+    const second = await opened();
+    expect(second.newLook()).toBe(false);
+    second.setNewLook(true);
+    expect((await opened()).newLook()).toBe(true);
+  });
+  it("leaves every other copy as it was", async () => {
+    expect((await opened()).newLook()).toBe(false);
   });
 });
 
