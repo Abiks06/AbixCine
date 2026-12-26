@@ -48,6 +48,7 @@ import { openQualityReviewModal } from "./DownloadQualityModal";
 import { Icon } from "./Icon";
 import { SectionHead } from "./SectionHead";
 import { loadVaultSort, saveVaultSort, sortForBinge, VAULT_SHELF_LABEL, vaultShelf, vaultWatchState, type VaultShelf } from "../lib/vaultOrder";
+import { say } from "../stage/look";
 
 type KindFilter = "all" | "movie" | "tv" | "anime";
 type FormatFilter = "all" | "mp4" | "mkv";
@@ -162,11 +163,11 @@ export function DownloadsVault({ compact = false, limit, showSetupWhenEmpty = fa
       if (!res) return;
       if (res.movedFiles > 0 || res.adoptedFiles > 0) {
         toast(
-          `Vault organized · ${res.movedFiles} file${res.movedFiles === 1 ? "" : "s"} sorted, ${res.adoptedFiles} new adopted`,
+          `${say("Vault organized", "Folders tidied")} · ${res.movedFiles} file${res.movedFiles === 1 ? "" : "s"} sorted, ${res.adoptedFiles} new adopted`,
           { icon: "check" },
         );
       } else {
-        toast("Vault folders are already neatly sorted", { icon: "check" });
+        toast(say("Vault folders are already neatly sorted", "Your folders are already tidy"), { icon: "check" });
       }
     } finally {
       setTidying(false);
@@ -228,11 +229,11 @@ export function DownloadsVault({ compact = false, limit, showSetupWhenEmpty = fa
             <Icon name="download" size={22} />
           </span>
           <div className="dlv-setup-copy">
-            <strong>{s.downloadsPath ? "Downloads vault ready" : "Set up your Offline Downloads Vault"}</strong>
+            <strong>{s.downloadsPath ? say("Downloads vault ready", "Ready to download") : say("Set up your Offline Downloads Vault", "Choose where downloads go")}</strong>
             <span>
               {s.downloadsPath
                 ? `Saved films and episodes will auto-sort under ${s.downloadsPath} into Movies, Series, and Anime folders.`
-                : "Download episodes or movies from any downloadable server—automatically sorted into subfolders and played first offline."}
+                : say("Download episodes or movies from any downloadable server—automatically sorted into subfolders and played first offline.", "Films and episodes are sorted into folders there, and play without internet.")}
             </span>
           </div>
           {s.downloadsPath ? (
@@ -634,7 +635,7 @@ export function DownloadsVault({ compact = false, limit, showSetupWhenEmpty = fa
                         type="button"
                         className="icon-btn dlv-del-btn"
                         aria-label={`Delete downloaded files for ${g.media.title}`}
-                        title="Delete from Downloads vault"
+                        title={say("Delete from Downloads vault", "Delete this download")}
                         onClick={() => setConfirmGroup(g.canonicalKey)}
                       >
                         <Icon name="x" size={14} />
@@ -820,7 +821,7 @@ function Transfers({ items }: { items: DownloadedEntry[] }) {
     <div className="dlv-queue glass" aria-label="Active and failed transfers">
       <div className="dlv-queue-head">
         <span>
-          TRANSFERS · {liveJobs.length}
+          {say("TRANSFERS", "Downloading")} · {liveJobs.length}
           {awaitingCount > 0 ? ` (${awaitingCount} need a choice)` : ""}
           {failedCount > 0 ? ` (${failedCount} failed)` : ""}
         </span>
@@ -1050,7 +1051,7 @@ function Transfers({ items }: { items: DownloadedEntry[] }) {
                 <small>
                   {[
                     j.providerName,
-                    j.error || j.stage || j.status,
+                    j.error || j.stage || (j.status === "awaitingQuality" ? "needs a choice" : j.status),
                     j.segmentsDone != null && j.segmentsTotal ? `${j.segmentsDone}/${j.segmentsTotal} segs` : null,
                     sizeStr,
                     spd || null,

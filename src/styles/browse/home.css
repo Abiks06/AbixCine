@@ -611,9 +611,9 @@
 .card-hit:focus-visible .art-wrap { box-shadow: 0 0 0 3px var(--bg), 0 0 0 5px var(--tone-ink), var(--lift); }
 
 .card-info { display: flex; flex-direction: column; gap: 4px; padding: 0 1px; min-width: 0; transition: transform 420ms var(--ease-out); }
-.card-name { display: flex; align-items: baseline; gap: 7px; font: var(--t-head); font-size: 14px; letter-spacing: -0.01em; }
+.card-name { display: flex; align-items: baseline; gap: 7px; font: var(--t-head); font-size: var(--fs-4, 14px); letter-spacing: -0.01em; }
 .card-name-tx { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.card-name .star, .card-name .move { font-size: 11px; flex: none; }
+.card-name .star, .card-name .move { font-size: var(--fs-1, 11px); flex: none; }
 .card-sub {
   display: flex;
   align-items: center;
@@ -622,7 +622,7 @@
   overflow: hidden;
   min-height: 18px;
   font: var(--t-cap);
-  font-size: 11.5px;
+  font-size: var(--fs-1, 11.5px);
   color: var(--fg3);
 }
 .card-genre { overflow: hidden; text-overflow: ellipsis; }

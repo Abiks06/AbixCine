@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { newLook, setNewLook } from "./look";
+import { markLook, newLook, say, setNewLook } from "./look";
 
 afterEach(() => setNewLook(false));
 
@@ -10,5 +10,31 @@ describe("the new look's switch", () => {
     expect(newLook()).toBe(true);
     expect(localStorage.getItem("abx.newLook.v1")).toBe("1");
     expect(localStorage.getItem("abx.settings.v1") ?? "").not.toMatch(/newLook/i);
+  });
+});
+
+describe("the look's mark on the page", () => {
+  const marks = () => ["new-look", "over-picture"].filter((c) => document.documentElement.classList.contains(c));
+  afterEach(() => markLook(false, "/"));
+
+  it("says when a picture fills the window, so pop-ups take its colours", () => {
+    for (const path of ["/", "/movies", "/search", "/title/tmdb:movie:1"]) {
+      markLook(true, path);
+      expect(marks(), path).toEqual(["new-look", "over-picture"]);
+    }
+    markLook(true, "/library");
+    expect(marks()).toEqual(["new-look"]);
+  });
+  it("is off in the old look, and while something plays", () => {
+    markLook(true, "/");
+    markLook(true, "/watch/tmdb:movie:1");
+    expect(marks()).toEqual([]);
+    markLook(false, "/");
+    expect(marks()).toEqual([]);
+  });
+  it("keeps the old look's words with the old look", () => {
+    expect(say("TRANSFERS", "Downloading")).toBe("TRANSFERS");
+    setNewLook(true);
+    expect(say("TRANSFERS", "Downloading")).toBe("Downloading");
   });
 });

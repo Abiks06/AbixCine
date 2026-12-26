@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { useDownloadSetupPrompt } from "../lib/downloads";
 import { useModalFocusTrap } from "../lib/useModalFocusTrap";
 import { Icon } from "./Icon";
+import { say } from "../stage/look";
 
 /**
  * First-time Downloads folder chooser modal:
@@ -43,7 +44,7 @@ export function DownloadFolderModal() {
             <Icon name="folder" size={20} />
           </span>
           <div>
-            <p className="overline">Offline vault setup</p>
+            <p className="overline">{say("Offline vault setup", "Downloads")}</p>
             <h2 id="dl-folder-title">Choose a Downloads folder</h2>
           </div>
           <button

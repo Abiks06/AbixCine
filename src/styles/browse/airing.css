@@ -39,7 +39,7 @@
   transition: background var(--fast), color var(--fast), border-color var(--fast);
   height: 30px;
   padding: 0 12px;
-  font: 600 12px/1 var(--f-ui);
+  font: 600 var(--fs-2, 12px)/1 var(--f-ui);
   letter-spacing: 0;
   background: var(--mat-thin);
   border: 0;
@@ -73,7 +73,7 @@
   box-shadow: inset 0 1px 0 var(--ink-08);
 }
 .hw-seeds-lbl {
-  font: 600 11px var(--f-mono);
+  font: 600 var(--fs-1, 11px) var(--f-mono);
   letter-spacing: 0.01em;
   color: var(--fg3);
 }
@@ -118,7 +118,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font: 600 11px var(--f-mono);
+  font: 600 var(--fs-1, 11px) var(--f-mono);
   letter-spacing: 0.01em;
   color: var(--ok);
   flex: none;
@@ -163,7 +163,7 @@
   gap: 1px;
 }
 .reel-caught-tx strong {
-  font-size: 12px;
+  font-size: var(--fs-2, 12px);
   font-weight: 600;
   color: var(--fg);
   overflow: hidden;
@@ -171,7 +171,7 @@
   white-space: nowrap;
 }
 .reel-caught-tx small {
-  font: 500 11px var(--f-mono);
+  font: 500 var(--fs-1, 11px) var(--f-mono);
   color: var(--fg2);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -225,7 +225,7 @@
   gap: 3px;
 }
 .airing-copy strong {
-  font-size: 13px;
+  font-size: var(--fs-3, 13px);
   font-weight: 600;
   color: var(--fg);
   overflow: hidden;
@@ -233,7 +233,7 @@
   white-space: nowrap;
 }
 .airing-copy small {
-  font: 500 11px var(--f-mono);
+  font: 500 var(--fs-1, 11px) var(--f-mono);
   color: var(--fg3);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -243,7 +243,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font: 500 11px var(--f-mono);
+  font: 500 var(--fs-1, 11px) var(--f-mono);
   color: var(--fg3);
 }
 .airing-pill {
@@ -252,7 +252,7 @@
   gap: 4px;
   padding: 2px 6px;
   border-radius: var(--r-xs);
-  font: 700 11px/1.1 var(--f-mono);
+  font: 700 var(--fs-1, 11px)/1.1 var(--f-mono);
   background: var(--s2);
   color: var(--fg2);
 }

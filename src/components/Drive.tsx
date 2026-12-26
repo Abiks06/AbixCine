@@ -11,6 +11,7 @@ import { DriveMatchDialog } from "./DriveMatchDialog";
 import { Icon } from "./Icon";
 import { SectionHead } from "./SectionHead";
 import { folderLabel } from "./TitleBar";
+import { say } from "../stage/look";
 
 const ago = (t?: number) => {
   if (!t) return "";
@@ -36,7 +37,7 @@ export function DriveTile({ t, i = 0, onMatch }: { t: DriveTitle; i?: number; on
         <div className="m">{meta}</div>
         <div className="file-tags">
           <span className={`q ${qualityBadge(t.quality) === "4K" ? "" : "hd"}`}>{qualityBadge(t.quality)}</span>
-          <span className="badge">LOCAL</span>
+          <span className="badge">{say("LOCAL", "On this PC")}</span>
         </div>
       </div>
     </>
@@ -61,7 +62,7 @@ export function DriveTile({ t, i = 0, onMatch }: { t: DriveTitle; i?: number; on
       <button
         type="button"
         className="file-pass"
-        title="Quick screening pass"
+        title={say("Quick screening pass", "Quick view")}
         aria-label={`Quick inspect ${matchedMedia.title}`}
         onClick={() => openDossier(matchedMedia)}
       >
@@ -110,7 +111,7 @@ export function DriveSection({ limit, rescan = 0, bare = false }: { limit?: numb
   return (
     <section className="shelf vault-bay" id="drive">
       {bare ? (
-        drive.files ? <p className="shelf-note drive-note">LOCAL FIRST · ZERO LATENCY · {drive.files.toLocaleString()} FILES · SCANNED {ago(drive.at)}</p> : null
+        drive.files ? <p className="shelf-note drive-note">{say("LOCAL FIRST · ZERO LATENCY · ", "")}{drive.files.toLocaleString()} {say("FILES · SCANNED", drive.files === 1 ? "file in your folders, checked" : "files in your folders, checked")} {ago(drive.at)}</p> : null
       ) : (
         <SectionHead
           title="Vault:"

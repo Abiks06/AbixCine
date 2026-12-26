@@ -34,6 +34,12 @@ describe("styles", () => {
     for (const file of files) expect(existsSync(join(STYLES, file)), file).toBe(true);
   });
 
+  it("keep the new look's shared sheets to the new look", () => {
+    const own = /\.new-look|^\.over-picture|^\.(screen-mark|launch-screen|auth-|nt-sheet)/;
+    const stray = declarations.filter((d) => /^look-(base|pages|popups)\.css$/.test(d.file)).flatMap((d) => d.selectors.filter((s) => !own.test(s)).map((s) => `${d.file}:${d.line} ${s}`));
+    expect([...new Set(stray)]).toEqual([]);
+  });
+
   it("set each property of a selector in one file only", () => {
     // A shorthand clashes with its parts too: `background` in one file, `background-color` in another.
     const overlap = (a: string, b: string) => a === b || (/^(background|border|font|padding|margin|inset|transition|animation|flex|grid|overflow)$/.test(a) && b.startsWith(`${a}-`) && b !== "border-radius");

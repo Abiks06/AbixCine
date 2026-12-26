@@ -11,7 +11,8 @@
 /* Under a full-window picture the room's light is never seen. */
 .app.look:has(.stage) .light { display: none; }
 
-.nh, .topbar.lb.on-picture, .nt-over {
+.nh, .topbar.lb.on-picture, .nt-over,
+.over-picture :is(.qd-scrim, .person-scrim, .trailer-scrim, .palette-scrim, .dl-modal-scrim, .hover-preview, .toast, .update-toast) {
   --bg: var(--stage-shade, #0a0908);
   --s0: color-mix(in oklab, var(--stage-shade, #0a0908) 94%, #fff);
   --s1: color-mix(in oklab, var(--stage-shade, #0a0908) 90%, #fff);
@@ -39,6 +40,7 @@
   --ok: oklch(0.84 0.17 155);
   --warn: oklch(0.84 0.14 82);
   --bad: oklch(0.76 0.16 22);
+  --gold: oklch(0.87 0.13 88);
   color: #fff;
 }
 

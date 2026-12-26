@@ -40,3 +40,34 @@ test("a deleted collection comes back in its place", async ({ page, world }) => 
   await expect(page.getByRole("link", { name: new RegExp(FILM.title) }).first()).toBeVisible();
   expect(world.errors).toEqual([]);
 });
+
+test("Library, Settings and what opens over a picture wear the new look, and the old look has none of it", async ({ page, world }) => {
+  const type = (s: string) => page.locator(s).first().evaluate((e) => getComputedStyle(e).fontFamily);
+  await page.goto("/#/library");
+  await expect(page.locator("main .page-title, main h1").first()).toBeVisible();
+  expect(await type("main .btn, main button")).not.toMatch(/Host Grotesk/);
+  await expect(page.locator("html.new-look")).toHaveCount(0);
+
+  await page.addInitScript(() => localStorage.setItem("abx.newLook.v1", "1"));
+  await page.reload();
+  await expect(page.locator("html.new-look")).toHaveCount(1);
+  expect(await type("main .btn, main button")).toMatch(/Host Grotesk/);
+  await page.getByRole("link", { name: "Settings" }).click();
+  await expect(page.locator("html.over-picture")).toHaveCount(0);
+
+  await page.goto(title(0));
+  await expect(page.locator("html.over-picture")).toHaveCount(1);
+  await page.keyboard.press("Control+k");
+  const palette = page.locator(".palette");
+  await expect(palette).toBeVisible();
+  await expect(palette.locator("input")).toBeFocused();
+  expect(await type(".palette")).toMatch(/Host Grotesk/);
+  await page.keyboard.press("Escape");
+  await expect(palette).toHaveCount(0);
+
+  // An address no page answers to stands outside the app, and still wears the look.
+  await page.goto("/#/no/such/page");
+  await expect(page.getByRole("button", { name: "Back to Home" })).toBeVisible();
+  await expect(page.locator("html.new-look:not(.over-picture)")).toHaveCount(1);
+  expect(world.errors.filter((e) => !/404/.test(String(e)))).toEqual([]);
+});

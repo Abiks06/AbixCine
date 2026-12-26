@@ -77,6 +77,16 @@ export function LogoMark({ size = 26 }: { size?: number }) {
   );
 }
 
+/** The new look's mark: a small screen, and the name. The screen shows `picture`, or the theme's colour. */
+export function ScreenMark({ picture, className = "" }: { picture?: string; className?: string }) {
+  return (
+    <span className={`screen-mark ${className}`}>
+      <i style={picture ? { backgroundImage: `url(${picture})` } : undefined} aria-hidden />
+      <span>AbixCine</span>
+    </span>
+  );
+}
+
 export function Wordmark({ className = "" }: { className?: string }) {
   return (
     <span className={`wordmark ${className}`} aria-label="AbixCine">

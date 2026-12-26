@@ -68,7 +68,8 @@
   .panel, .facts, .file, .notice, .source-block, .source-tile, .preset-card, .dlv-card, .theme-card, .race-grid-wrap {
     background-image: none;
   }
-  .navtabs, .topbar-search, .topbar-theme, .topbar-dl, .btn.glass, .chip, .hero-pause { backdrop-filter: none; -webkit-backdrop-filter: none; background-color: var(--s2); }
+  /* Not in the new look: its buttons are plain fills already, with nothing to see through. */
+  :where(:root:not(.new-look)) .navtabs, :where(:root:not(.new-look)) .topbar-search, :where(:root:not(.new-look)) .topbar-theme, :where(:root:not(.new-look)) .topbar-dl, :where(:root:not(.new-look)) .btn.glass, :where(:root:not(.new-look)) .chip, :where(:root:not(.new-look)) .hero-pause { backdrop-filter: none; -webkit-backdrop-filter: none; background-color: var(--s2); }
   .app[data-scrolled] .topbar::before, :root[data-mode="light"] .topbar::before, .menu, .theme-popover, .dl-queue-pop, .col-pick-pop, .palette, .qd-drawer, .auth-card, .person-modal, .still-watching, .upnext { backdrop-filter: none; -webkit-backdrop-filter: none; background-color: var(--s1); }
 }
 
@@ -160,7 +161,7 @@
    16-40px backdrop blurs are what makes scrolling stutter. */
 :root.safe-gpu *, :root.safe-gpu *::before, :root.safe-gpu *::after { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
 
-:root.safe-gpu :is(.navtabs, .topbar-search, .topbar-theme, .topbar-dl, .btn.glass, .chip, .hero-pause, .reel-item) { background-color: var(--s2); }
+:root.safe-gpu:where(:not(.new-look)) :is(.navtabs, .topbar-search, .topbar-theme, .topbar-dl, .btn.glass, .chip, .hero-pause, .reel-item) { background-color: var(--s2); }
 
 :root.safe-gpu :is(.menu, .theme-popover, .dl-queue-pop, .col-pick-pop, .palette, .qd-drawer, .auth-card, .person-modal, .still-watching, .upnext, .dl-prefs-pop, .ep-dl-pop) { background-color: var(--s1); }
 

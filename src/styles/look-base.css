@@ -1,0 +1,126 @@
+/* =========================================================
+   AbixCine — the new look on everything the old look shares with it: type, buttons, surfaces. The
+   class is on <html> (stage/look.ts), so it reaches the pop-ups drawn outside the app, and it is off
+   while something plays: the player keeps its own look.
+   `:where(.new-look)` adds no weight: a rule here ties with the one it replaces and wins by coming
+   later, and the viewing modes, which come last, still win over both.
+   Library and Settings keep the colours of the chosen theme.
+   ========================================================= */
+
+:root.new-look {
+  --f-ui: "Host Grotesk Variable", "Geist Variable", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  /* The steps that small text is written in; the old look has its own size beside each use. */
+  --fs-1: 14px;
+  --fs-2: 14px;
+  --fs-3: 15px;
+  --fs-4: 16px;
+  --fs-5: 17px;
+  --t-large: 700 clamp(30px, 3vw, 42px)/1.08 var(--f-ui);
+  --t-title: 600 clamp(20px, 1.7vw, 24px)/1.2 var(--f-ui);
+  --t-head: 600 16px/1.3 var(--f-ui);
+  --t-cap: 500 14px/1.4 var(--f-ui);
+  --t-micro: 600 14px/1.2 var(--f-ui);
+  --r-xs: 8px;
+  --r-sm: 10px;
+  --r-lg: 14px;
+  --r-xl: 18px;
+  --r-card: 12px;
+  /* Surfaces are flat and solid: no glass, bevel, glow or gradient. */
+  --mat-thin: color-mix(in oklab, var(--fg) 11%, transparent);
+  --mat-thin-hi: color-mix(in oklab, var(--fg) 19%, transparent);
+  --mat-regular: var(--bg);
+  --mat-thick: var(--s1);
+  --blur-thin: none;
+  --blur-regular: none;
+  --blur-thick: none;
+  --edge-hi: 0 0 transparent;
+  --edge-hi-strong: 0 0 transparent;
+  --card-shadow: 0 0 transparent;
+  --card-hover-shadow: 0 0 transparent;
+  --glow: transparent;
+  --grad-brand: linear-gradient(var(--tone-ink), var(--tone-ink));
+  --glass-bg: var(--s1);
+  --glass-bg-strong: var(--s1);
+  --glass-bg-subtle: var(--mat-thin);
+  --glass-bg-pane: var(--s0);
+  --glass-blur: none;
+  --glass-blur-sm: none;
+  --glass-blur-lg: none;
+  --glass-sheen: none;
+  --glass-edge: none;
+  --glass-spot: transparent;
+  --glass-rim: 0 0 transparent;
+  --glass-rim-hi: 0 0 transparent;
+  --glass-shadow: 0 24px 70px rgb(0 0 0 / 0.5);
+}
+:where(.new-look) body { letter-spacing: 0; }
+:where(.new-look) small { font-size: 14px; }
+:where(.new-look) :focus-visible { outline: 3px solid var(--fg); outline-offset: 3px; }
+:where(.new-look) :is(.btn, .chip):focus-visible { outline: 3px solid var(--fg); outline-offset: 3px; }
+:where(.new-look) .app::after { display: none; }
+/* One quiet wash of the theme's colour from above, in place of the lit room. */
+:where(.new-look) .light { background: linear-gradient(180deg, color-mix(in oklab, var(--tone) 9%, var(--bg)), var(--bg) 46vh); }
+:where(.new-look) .light[data-art]::before, :where(.new-look) .light[data-art]::after { opacity: 0; }
+
+/* ---------- buttons ---------- */
+:where(.new-look) .btn { height: auto; min-height: 48px; padding: 0 20px; border-radius: 12px; font-weight: 600; letter-spacing: 0; }
+:where(.new-look) .btn.sm { height: auto; min-height: 44px; padding: 0 16px; }
+:where(.new-look) .btn.xs { height: auto; min-height: 40px; padding: 0 12px; border-radius: 10px; }
+:where(.new-look) .btn.icon { width: 48px; padding: 0; }
+:where(.new-look) .btn.sm.icon { width: 44px; padding: 0; }
+:where(.new-look) :is(.btn.play, .btn-ion) { background: var(--tone-ink); color: var(--on-fg); font-weight: 700; box-shadow: none; }
+:where(.new-look) :is(.btn.play, .btn-ion):hover:not(:disabled) { background: var(--tone-ink); box-shadow: none; transform: none; filter: brightness(1.08); }
+:where(.new-look) .btn.danger, :where(.new-look) .btn.glass.danger { background-color: color-mix(in oklab, var(--bad) 14%, transparent); box-shadow: none; }
+:where(.new-look) .btn.danger:hover:not(:disabled), :where(.new-look) .btn.glass.danger:hover:not(:disabled) { background-color: color-mix(in oklab, var(--bad) 24%, transparent); }
+:where(.new-look) .btn.glass.on { background-color: var(--mat-thin-hi); box-shadow: none; }
+:where(.new-look) .icon-btn { width: 44px; height: 44px; border-radius: 12px; }
+:where(.new-look) .link-btn { min-height: 32px; font-size: var(--fs-3); font-weight: 600; text-decoration: underline; text-decoration-color: var(--line-3); text-underline-offset: 4px; }
+
+:where(.new-look) :is(.btn.play, .btn-ion) .mini-spin { border-color: color-mix(in oklab, var(--on-fg) 30%, transparent); border-top-color: var(--on-fg); }
+
+/* ---------- choices ---------- */
+:where(.new-look) .chip { height: auto; min-height: 36px; padding: 0 14px; border-radius: 10px; font-weight: 600; }
+:where(.new-look) button.chip { height: auto; min-height: 44px; padding: 0 16px; font-size: var(--fs-3); }
+:where(.new-look) button.chip:hover:not(.on):not(:disabled) { background-color: var(--mat-thin-hi); box-shadow: none; }
+:where(.new-look) .chip:is(.hi, .score) { box-shadow: none; }
+:where(.new-look) .chip.cert { min-height: 26px; padding: 0 8px; }
+:where(.new-look) :is(.seg-pills, .seg3, .sub-seg) { --ind-r: 9px; padding: 3px; border-radius: 12px; }
+:where(.new-look) :is(.seg-pills, .seg3, .sub-seg) button { height: auto; min-height: 40px; padding: 0 16px; border-radius: 9px; font-size: var(--fs-3); }
+:where(.new-look) .seg { border-radius: 12px; }
+:where(.new-look) .seg button { height: 44px; }
+:where(.new-look) :is(.seg button, .seg-thumb) { border-radius: 9px; }
+:where(.new-look) .sd, :where(.new-look) .sd .th2, :where(.new-look) .sd button { border-radius: 10px; }
+:where(.new-look) .sd .th2 { box-shadow: none; }
+:where(.new-look) .switch { width: 52px; height: 30px; background: color-mix(in oklab, var(--fg) 26%, transparent); box-shadow: none; }
+:where(.new-look) .switch::after { width: 24px; height: 24px; box-shadow: none; }
+:where(.new-look) .switch:checked { background: var(--tone-ink); }
+:where(.new-look) .switch:checked::after { transform: translateX(22px); background: var(--on-fg); }
+:where(.new-look) select { min-height: 44px; padding: 0 12px; border: 0; border-radius: 12px; background: var(--mat-thin); color: var(--fg); font-size: var(--fs-3); font-weight: 600; }
+:where(.new-look) select option { background: var(--s1); color: var(--fg); }
+:where(.new-look) .badge.dim { color: var(--fg2); }
+:where(.new-look) .badge { padding: 5px 8px; border-radius: 8px; font-weight: 600; letter-spacing: 0; }
+:where(.new-look) .q { padding: 4px 7px; border-radius: 8px; letter-spacing: 0; }
+:root.new-look .q.hd { color: var(--fg); }
+:where(.new-look) kbd { box-shadow: none; }
+
+/* ---------- headings ---------- */
+:where(.new-look) :is(.page-title, .browse-title, .panel h2, .dl-modal-head h2, .pm-identity h2, .auth-card h1, .auth-pitch h2, .empty h3) { font-weight: 700; letter-spacing: -0.03em; }
+:where(.new-look) :is(.shelf-title h2, .page-title, .browse-title, .auth-pitch h2) em { background: none; color: inherit; }
+:where(.new-look) .overline, :where(.new-look) h5 { font-weight: 600; letter-spacing: 0; }
+:where(.new-look) .overline::before, :where(.new-look) h5::before { display: none; }
+
+/* ---------- surfaces ---------- */
+:where(.new-look) :is(.panel, .facts, .file, .source-block, .source-tile, .preset-card, .dlv-card, .theme-card, .smart, .dlv-setup, .dlv-queue, .ml-stats, .ep-season-prog, .top-hit) { background-color: var(--s1); border-color: transparent; border-radius: 14px; box-shadow: none; }
+:where(.new-look) .panel :is(.source-block, .source-tile, .preset-card, .theme-card, .facts, .file) { background-color: var(--s2); border-radius: 12px; }
+:where(.new-look) :is(a.file, .preset-card, .theme-card, .dlv-card):hover { background-color: var(--s3); border-color: transparent; box-shadow: none; }
+:where(.new-look) :is(.palette, .qd-drawer, .auth-card, .person-modal, .trailer-pane, .dl-modal, .hover-preview) { border-radius: 18px; background-color: var(--s1); box-shadow: var(--glass-shadow); }
+:where(.new-look) :is(.menu, .theme-popover, .dl-queue-pop, .col-pick-pop, .dl-pop, .dl-prefs-pop, .ep-dl-pop, .update-toast) { padding: 10px; background-color: var(--s1); border: 0; border-radius: 14px; box-shadow: 0 20px 60px rgb(0 0 0 / 0.45); }
+:where(.new-look) :is(.palette, .qd-drawer, .person-modal, .trailer-pane, .theme-popover, .dl-pop, .dl-prefs-pop, .ep-dl-pop, .col-pick-pop, .auth-card, .hover-preview)::after { display: none; }
+:where(.new-look) .notice { background: var(--s1); }
+:where(.new-look) .empty { font-size: var(--fs-4); }
+:where(.new-look) .empty-ic { border-radius: 14px; background: var(--mat-thin); box-shadow: none; }
+:where(.new-look) :is(.dl-bar, .srv-meter) { height: 5px; background: var(--mat-thin-hi); }
+:where(.new-look) :is(.dl-bar, .prog) i { background: var(--tone-ink); }
+
+/* Mixed here and not taken from the root, so over a picture it is the picture's colour. */
+:where(.new-look) .navtab-badge:not(.warn) { background: var(--tone-ink); color: var(--on-fg); }

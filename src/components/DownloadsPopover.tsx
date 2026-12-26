@@ -28,6 +28,7 @@ import {
 import { fmtSize } from "../lib/library";
 import { openQualityReviewModal } from "./DownloadQualityModal";
 import { Icon } from "./Icon";
+import { say } from "../stage/look";
 
 const isJobActive = (j: DownloadJob) =>
   j.status === "queued" || j.status === "downloading" || j.status === "remuxing";
@@ -179,7 +180,7 @@ function DownloadsPopoverBody({ onClose }: { onClose: () => void }) {
           <div className="dl-queue-pop" role="dialog" aria-label="Downloads queue">
             <div className="tp-pop-head">
               <span>
-                DOWNLOADS{" "}
+                {say("DOWNLOADS", "Downloads")}{" "}
                 {activeJobs.length > 0
                   ? `· ${activeJobs.length} active`
                   : awaitingJobs.length > 0
@@ -202,7 +203,7 @@ function DownloadsPopoverBody({ onClose }: { onClose: () => void }) {
                   </button>
                 )}
                 <Link to="/library?tab=offline" className="link-btn" onClick={() => setOpen(false)} viewTransition>
-                  Vault
+                  {say("Vault", "On this PC")}
                 </Link>
               </span>
             </div>
@@ -549,7 +550,7 @@ function DownloadsPopoverBody({ onClose }: { onClose: () => void }) {
                             .join(" · ")}
                         </small>
                       </span>
-                      <span className="badge on">PLAY</span>
+                      <span className="badge on">{say("PLAY", "Play")}</span>
                     </Link>
                   );
                 })}

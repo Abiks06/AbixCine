@@ -28,7 +28,7 @@ import { getLogPath, installErrorLog, isChunkLoadError, logFrontendError, reload
 import { installTvMode, setTvMode } from "./lib/tvMode";
 import { Auth } from "./pages/Auth";
 import { Home } from "./pages/Home";
-import { newLook, useNewLook } from "./stage/look";
+import { markLook, newLook, useNewLook } from "./stage/look";
 
 /**
  * Every screen but Home is its own chunk. The router's `lazy` waits for the chunk before it
@@ -116,9 +116,19 @@ function CrashWindowBar() {
   );
 }
 
+/** An error screen stands outside every page, over the player too: it wears the look that is on. */
+function useErrorScreenLook(alone: boolean) {
+  useLayoutEffect(() => {
+    if (!alone) return;
+    markLook(newLook(), "/error");
+    return () => markLook(newLook(), window.location.hash.slice(1).split("?")[0] || "/");
+  }, [alone]);
+}
+
 function Crash({ error, onRetry, framed }: { error: unknown; onRetry?: () => void; framed?: boolean }) {
   const msg = error instanceof Error ? error.message : typeof error === "string" ? error : "unexpected error";
   const logPath = getLogPath();
+  useErrorScreenLook(!!framed);
   const body = (
     <div className="page empty">
       <h3>This screen hit a snag</h3>
@@ -152,6 +162,7 @@ function Crash({ error, onRetry, framed }: { error: unknown; onRetry?: () => voi
 function RouteCrash() {
   const error = useRouteError();
   const logged = useRef(false);
+  useErrorScreenLook(true);
   useEffect(() => {
     if (logged.current || (isRouteErrorResponse(error) && error.status === 404)) return;
     logged.current = true;
@@ -196,6 +207,8 @@ function Shell() {
   const { user, guest } = useAuth();
   const inApp = !!user || !!guest;
   const watching = loc.pathname.startsWith("/watch/");
+  // Signed out there is no picture, only the sign-in screen.
+  useLayoutEffect(() => markLook(isNew, inApp ? loc.pathname : "/sign-in"), [isNew, inApp, loc.pathname]);
   useEffect(() => {
     if (!watching) keepSleepTimer(null);
   }, [watching]);

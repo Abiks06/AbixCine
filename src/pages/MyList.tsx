@@ -15,6 +15,7 @@ import { useAsync } from "../lib/useAsync";
 import { useGrowingList } from "../lib/useGrowingList";
 import { useSlidingIndicator } from "../lib/useSlidingIndicator";
 import { toggleList, useWatchlist } from "../lib/watchlist";
+import { say } from "../stage/look";
 
 export type ListTab = "list" | "history";
 type Kind = "all" | MediaKind;
@@ -262,7 +263,7 @@ export function MyListPanel({ tab: mainTab }: { tab: ListTab }) {
             <small>Across your history</small>
           </div>
           <div className="ml-stat">
-            <span>Ongoing radar</span>
+            <span>{say("Ongoing radar", "Still airing")}</span>
             <strong>{stats.caughtUpShows} caught up</strong>
             <small>{stats.activeShows} active in queue</small>
           </div>

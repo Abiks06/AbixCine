@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "../components/Icon";
-import { LogoMark, Wordmark } from "../components/Logo";
+import { LogoMark, ScreenMark, Wordmark } from "../components/Logo";
+import { useNewLook } from "../stage/look";
 import { WindowButtons } from "../components/TitleBar";
 import { ApiError, continueAsGuest, errorMessage, getApiBase, hadAccount, isWaking, setApiBase, signIn, signUp, wakeServer } from "../lib/account";
 import { ANIME_FEEDS, loadAnimeFeed } from "../lib/anilist";
@@ -9,6 +10,7 @@ import type { Media } from "../lib/types";
 
 /** Split Editorial Theater Lobby: single curated cinema frame on the left, matte check-in console on the right. */
 export function Auth() {
+  const isNew = useNewLook();
   const [mode, setMode] = useState<"in" | "up">(() => (hadAccount() ? "in" : "up"));
   const [waking, setWaking] = useState<number | null>(null);
   const [name, setName] = useState("");
@@ -108,21 +110,30 @@ export function Auth() {
         <span className="gate-brackets" aria-hidden><i /></span>
 
         <div className="auth-pitch">
-          <div className="kicker">
-            <b>AbixCine</b>
-            <i />
-            <em>Private Screening Room</em>
-          </div>
-          <h2>Every screen.<br />One <em>cinema.</em></h2>
-          <ul>
-            <li>Films · Series · Anime</li>
-            <li>Local vault first</li>
-            <li>Sub &amp; Dub in one tap</li>
-            <li>Zero ads, ever</li>
-          </ul>
+          {isNew ? (
+            <>
+              <h2>Films, series and anime in one place.</h2>
+              <p>Your own files too. No ads.</p>
+            </>
+          ) : (
+            <>
+              <div className="kicker">
+                <b>AbixCine</b>
+                <i />
+                <em>Private Screening Room</em>
+              </div>
+              <h2>Every screen.<br />One <em>cinema.</em></h2>
+              <ul>
+                <li>Films · Series · Anime</li>
+                <li>Local vault first</li>
+                <li>Sub &amp; Dub in one tap</li>
+                <li>Zero ads, ever</li>
+              </ul>
+            </>
+          )}
           {currentStill && (
             <div className="auth-caption">
-              <span>STILL № {String((slide % stills.length) + 1).padStart(2, "0")}</span>
+              {!isNew && <span>STILL № {String((slide % stills.length) + 1).padStart(2, "0")}</span>}
               <b>{currentStill.title}</b>
               {currentStill.year && <span>{currentStill.year}</span>}
             </div>
@@ -134,8 +145,7 @@ export function Auth() {
         <form className="auth-card" onSubmit={submit}>
           <div className="auth-scroll">
             <div className="auth-brand">
-              <LogoMark size={36} />
-              <Wordmark />
+              {isNew ? <ScreenMark picture={currentStill?.backdrop ?? currentStill?.poster ?? undefined} /> : <><LogoMark size={36} /><Wordmark /></>}
             </div>
             <h1>{mode === "up" ? "Create account" : "Welcome back"}</h1>
             <p className="muted">{mode === "up" ? "Your watchlist, playback progress, and settings follow you across devices." : "Pick up right where you left off."}</p>

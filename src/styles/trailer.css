@@ -46,7 +46,7 @@
   gap: 9px;
   min-width: 0;
   color: var(--fg2);
-  font: 600 13.5px var(--f-mono);
+  font: 600 var(--fs-3, 13.5px) var(--f-mono);
   letter-spacing: 0.04em;
 }
 .trailer-title > svg {
@@ -113,7 +113,7 @@
   margin: 0;
   padding: 0 4px 2px;
   color: var(--fg3);
-  font-size: 13px;
+  font-size: var(--fs-3, 13px);
 }
 .trailer-link {
   color: var(--fg);

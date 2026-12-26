@@ -19,6 +19,7 @@ import {
 } from "../lib/settings";
 import { useModalFocusTrap } from "../lib/useModalFocusTrap";
 import { Icon } from "./Icon";
+import { say } from "../stage/look";
 
 const POLICY_OPTIONS: { id: DownloadQualityPolicy; label: string; hint: string }[] = [
   { id: "ask", label: "Ask me", hint: "Hold the download and ask before using another resolution" },
@@ -139,7 +140,7 @@ export function DownloadQualityModal() {
               <Icon name="info" size={20} />
             </span>
             <div>
-              <p className="overline">Quality consistency check</p>
+              <p className="overline">{say("Quality consistency check", "Before you download")}</p>
               <h2 id="dl-qp-title">{targetStr} unavailable for Season {batchPrompt.season}</h2>
             </div>
             <button

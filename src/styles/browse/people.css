@@ -17,8 +17,8 @@
 .people-chip:active { transform: scale(0.98); }
 .people-av { width: 48px; height: 48px; flex: none; border-radius: 50%; background: var(--s2) center 20% / cover; }
 .people-txt { display: grid; gap: 3px; min-width: 0; }
-.people-txt strong { font-size: 14px; font-weight: 600; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.people-txt small { font-size: 12px; color: var(--fg3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.people-txt strong { font-size: var(--fs-4, 14px); font-weight: 600; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.people-txt small { font-size: var(--fs-2, 12px); color: var(--fg3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pal-thumb.round { height: 32px; border-radius: 50%; background-position: center 20%; }
 
 .pm-ctrls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -27,7 +27,7 @@
 .kicker .genre-link { color: inherit; border-radius: 4px; transition: color var(--fast); }
 .kicker .genre-link:hover { color: var(--fg); text-decoration: underline; text-underline-offset: 3px; }
 
-.dl-size { font: 500 11px/1.4 var(--f-ui); font-variant-numeric: tabular-nums; color: var(--fg2); }
+.dl-size { font: 500 var(--fs-1, 11px)/1.4 var(--f-ui); font-variant-numeric: tabular-nums; color: var(--fg2); }
 .dl-size.warn { color: var(--warn); }
 .pm-bio-wrap .pm-bio-toggle { align-self: flex-start; }
 .rate-pair { display: inline-flex; gap: inherit; }

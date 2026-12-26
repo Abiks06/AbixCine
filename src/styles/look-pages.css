@@ -1,0 +1,105 @@
+/* =========================================================
+   AbixCine — the new look on Library, Settings, sign-in, the launch screen and the error screens.
+   Their layouts are the old ones on purpose: these are for managing things, not for choosing.
+   ========================================================= */
+
+/* ---------- Library ---------- */
+:where(.new-look) .page { padding-inline: var(--gut, var(--pad)); }
+:where(.new-look) .card-acts .act { width: 36px; height: 36px; border-radius: 10px; background: rgb(0 0 0 / 0.62); box-shadow: none; }
+:where(.new-look) .card-acts .act:hover, :where(.new-look) .card-acts .act.play { background: #fff; color: #0d0c0b; }
+:where(.new-look) .card-acts .act.save.on { background: rgb(0 0 0 / 0.62); color: #fff; }
+:where(.new-look) .card .art-wrap { box-shadow: none; transform: none; transition: transform 0.4s var(--ease-out), box-shadow 0.3s; }
+:where(.new-look) .card .art-wrap::after { display: none; }
+:where(.new-look) .card:focus-within .art-wrap { transform: scale(1.035); box-shadow: none; }
+@media (hover: hover) and (pointer: fine) {
+  :where(.new-look) .card:hover .art-wrap { transform: scale(1.035); box-shadow: none; }
+}
+:where(.new-look) .card-hit:focus-visible .art-wrap { box-shadow: 0 0 0 4px var(--fg); }
+:where(.new-look) .prog { left: 0; right: 0; bottom: 0; height: 5px; border-radius: 0; box-shadow: none; }
+:where(.new-look) .prog i { border-radius: 0; }
+:where(.new-look) .ml-col-del { width: 36px; height: 44px; border-radius: 10px; }
+:where(.new-look) .ml-col-form input { height: 44px; border: 0; border-radius: 12px; background: var(--mat-thin); }
+:where(.new-look) :is(.dlv-search, .ml-col-form, .col-pick-form) input { font: 500 15px var(--f-ui); }
+:where(.new-look) :is(.dlv-search, .ml-col-form, .col-pick-form) input:focus { background: var(--mat-thin); box-shadow: 0 0 0 3px var(--fg); }
+:where(.new-look) .dlv-search input { height: 44px; padding: 0 44px 0 40px; border: 0; border-radius: 12px; background: var(--mat-thin); }
+:where(.new-look) :is(.dlv-sort, .ep-q-pick) { height: 44px; border: 0; border-radius: 12px; background: var(--mat-thin); }
+:where(.new-look) .drive-note { margin: 6px 0 18px; }
+:where(.new-look) .file .th { border: 0; }
+:where(.new-look) .dl-prefs-pill { height: 44px; padding: 0 14px; border: 0; border-radius: 12px; background: var(--mat-thin); }
+:where(.new-look) .dlv-qrow { border-color: transparent; background: var(--s2); }
+:where(.new-look) .dlv-qrow.failed { border-color: transparent; background: color-mix(in oklab, var(--bad) 14%, var(--s2)); }
+:where(.new-look) .dlv-ov-stat { border-color: transparent; background: var(--s1); border-radius: 14px; }
+:where(.new-look) .dlq-badge-q { border: 0; }
+:where(.new-look) .dlq-badge-dim { color: var(--fg2); }
+:where(.new-look) .dlv-qrow.failed .chip:not(.danger) { color: var(--fg); }
+/* On a light panel a tint of green under green letters is too faint: the letters go darker. */
+:root.new-look[data-mode="light"]:not(.over-picture) :is(.dlq-badge-q.verified, .badge.on) { color: color-mix(in oklab, var(--ok) 72%, #000); }
+:where(.new-look) .dlv-title { padding: 3px 0; }
+
+/* ---------- Settings ---------- */
+/* The list beside it is headed with the same word. */
+:where(.new-look) .set-head .overline { display: none; }
+@media (min-width: 1081px) { :where(.new-look) .settings { grid-template-columns: 236px minmax(0, 860px); } }
+:where(.new-look) .set-search-box { height: 48px; box-shadow: none; }
+:where(.new-look) .set-search-box:focus-within { box-shadow: 0 0 0 3px var(--fg); }
+:where(.new-look) .set-search-box button { width: 40px; height: 40px; border-radius: 10px; }
+:where(.new-look) .set-nav button { height: 44px; }
+:where(.new-look) .set-nav-lbl { font-weight: 600; }
+:where(.new-look) .panel { --field-bg: var(--mat-thin); --field-rim: 0 0 transparent; padding: 26px; }
+:where(.new-look) .panel input:not([type]), :where(.new-look) .panel input[type="text"], :where(.new-look) .panel input[type="password"], :where(.new-look) .panel input[type="url"] { height: 48px; padding: 0 14px; border-radius: 12px; }
+:where(.new-look) .panel textarea { border-radius: 12px; }
+:where(.new-look) .panel input:not([type="checkbox"], [type="range"]):focus, :where(.new-look) .panel textarea:focus { box-shadow: 0 0 0 3px var(--fg); }
+:where(.new-look) .setting-line { min-height: 60px; }
+:where(.new-look) .setting-line > div:first-child { flex: 1 1 240px; }
+:where(.new-look) .setting-line > :is(.seg-pills, .seg3, .sub-seg, .tabs, .field-row, .btn-row):last-child { flex: 0 0 auto; max-width: 100%; }
+/* Controls that do not fit beside their words go below them, whole. */
+:where(.new-look) .setting-line { flex-wrap: wrap; }
+:where(.new-look) .panel .sub-select { height: 44px; }
+:where(.new-look) .sub-select { font: 500 14px var(--f-ui); border: 0; border-radius: 12px; background-color: var(--mat-thin); }
+:where(.new-look) .sd.compact button, :where(.new-look) .sd.compact .th2 { width: 56px; height: 40px; font-size: 14px; }
+:where(.new-look) .sd.compact.dub .th2 { transform: translateX(56px); }
+:where(.new-look) .source-block :is(.preset-card, .source-tile, .facts, .file) { background-color: var(--ink-08); }
+:where(.new-look) .sub-preview-badge { font: 500 14px var(--f-ui); letter-spacing: 0; border: 0; background: rgb(0 0 0 / 0.62); }
+:where(.new-look) .source-block.primary { background-color: color-mix(in oklab, var(--tone) 14%, var(--s2)); box-shadow: none; }
+:where(.new-look) .theme-card.on { background-color: var(--s3); border-color: transparent; box-shadow: 0 0 0 3px var(--tone-ink); }
+:where(.new-look) .theme-card:hover { transform: none; }
+:where(.new-look) :is(.path-row code, .dl-migrate-dest, .tracker-pin) { border-color: transparent; background: var(--mat-thin); }
+:where(.new-look) .srv-flag, :where(.new-look) .srv-tag { letter-spacing: 0; }
+
+/* ---------- sign-in ---------- */
+:root.new-look .auth, :root.new-look[data-mode="light"] .auth { --mat-thin: color-mix(in oklab, var(--fg) 11%, transparent); --mat-regular: var(--bg); --edge-hi: 0 0 transparent; --edge-hi-strong: 0 0 transparent; --glass-shadow: 0 0 transparent; }
+:where(.new-look) .auth-stage { border-right: 0; }
+:where(.new-look) .auth-pitch { gap: 14px; }
+:where(.new-look) .auth-pitch h2 { font-size: clamp(38px, 4.6vw, 72px); line-height: 1.02; letter-spacing: -0.035em; max-width: 11ch; }
+:where(.new-look) .auth-pitch p { font-size: 19px; line-height: 1.45; color: var(--art-ink); }
+:where(.new-look) .auth-caption { padding-top: 0; border-top: 0; font-size: 15px; color: var(--fg2); }
+:where(.new-look) .auth-card { background: none; box-shadow: none; }
+:where(.new-look) .auth-card .link-btn { font-size: 14px; }
+:where(.new-look) .auth-brand { margin-bottom: 14px; }
+:where(.new-look) .in-field { height: 52px; border-color: transparent; border-radius: 12px; background: var(--mat-thin); color: var(--fg2); }
+:where(.new-look) .in-field:focus-within { border-color: transparent; color: var(--fg); box-shadow: 0 0 0 3px var(--fg); }
+:where(.new-look) .in-field input { font-size: 16px; }
+:where(.new-look) :is(.auth-err, .auth-wake) { border-color: transparent; border-radius: 12px; }
+
+/* ---------- the mark and the launch screen ---------- */
+.screen-mark { display: inline-flex; align-items: center; gap: 12px; font: 700 24px/1 var(--f-ui); letter-spacing: -0.03em; color: var(--fg); }
+.screen-mark i { width: 48px; height: 33px; border-radius: 9px; background: linear-gradient(140deg, var(--tone), var(--tone-deep)) center / cover; box-shadow: 0 0 0 2px var(--tone); }
+.launch-screen { font-size: 40px; gap: 20px; }
+.launch-screen i { width: 84px; height: 58px; border-radius: 15px; box-shadow: 0 0 0 3px var(--tone); }
+.launch-screen > * { opacity: 0; transform: translateY(8px); animation: wmIn 460ms var(--ease-out) 60ms forwards; }
+.launch-screen > :last-child { animation-delay: 160ms; }
+
+/* ---------- the error screens ---------- */
+:where(.new-look) .crash-shell { background: var(--bg); }
+:where(.new-look) .crash-bar { border-bottom: 0; }
+:where(.new-look) .crash-bar-name { color: var(--fg); }
+
+/* ---------- the subtitle sample ---------- */
+/* The two buttons are taller here, so the sample's own lines start below them. */
+:where(.new-look) .sub-preview-stage { max-height: 300px; border: 0; border-radius: 12px; }
+:where(.new-look) .sub-overlay.is-preview .sub-zone.sub-signs-band, :where(.new-look) .sub-overlay.is-preview .sub-zone.sub-songs-band, :where(.new-look) .sub-overlay.is-preview .sub-dual-zone.at-top { top: 66px; }
+/* The sample is dark in every theme. */
+:where(.new-look) .sub-preview-bar button.chip:not(.on) { color: #fff; background: rgb(255 255 255 / 0.2); }
+:where(.new-look) .sub-preview-bar button.chip:not(.on):hover:not(:disabled) { color: #fff; background: rgb(255 255 255 / 0.34); }
+:where(.new-look) .sub-preview-bar button.chip.on { color: #0d0c0b; background: #fff; }
+:where(.new-look) .sub-swatch { width: 40px; height: 40px; border-radius: 10px; }

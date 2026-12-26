@@ -1,5 +1,5 @@
 import { isTauri } from "@tauri-apps/api/core";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import { burst } from "../lib/burst";
@@ -16,8 +16,10 @@ import {
   closeHoverPreviewNow,
   computePreviewPosition,
   keepHoverPreviewOpen,
+  liftToFit,
   useHoverPreview,
 } from "../lib/hoverPreview";
+import { newLook } from "../stage/look";
 import { previewLight } from "../lib/light";
 import { playHref } from "../lib/play";
 import { isFilm, type Media, type MediaDetail } from "../lib/types";
@@ -119,14 +121,30 @@ function PreviewCard({
         : `(${d.voteCount})`
       : null;
 
+  // Its place is worked out from a guessed height. In the new look the text is larger, and the
+  // buttons are the last thing on it, so it is lifted by what would hang below the window.
+  const card = useRef<HTMLDivElement>(null);
+  const [lift, setLift] = useState(0);
+  useLayoutEffect(() => {
+    const el = card.current;
+    if (!newLook() || !el) return;
+    const fit = () => setLift(liftToFit(pos.top, el.offsetHeight, vpHeight));
+    fit();
+    // The credits and the plot can arrive while it is open.
+    const grew = new ResizeObserver(fit);
+    grew.observe(el);
+    return () => grew.disconnect();
+  }, [pos.top, vpHeight]);
+
   return (
     <div
+      ref={card}
       className="hover-preview"
       role="dialog"
       aria-label={`${d.title} preview`}
       style={{
         left: pos.left,
-        top: pos.top,
+        top: pos.top - lift,
         width: pos.width,
         transformOrigin: `${pos.originX} ${pos.originY}`,
       }}

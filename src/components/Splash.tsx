@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { MarkGlyph, Wordmark } from "./Logo";
+import { newLook } from "../stage/look";
+import { MarkGlyph, ScreenMark, Wordmark } from "./Logo";
 
 /**
  * Launch: the projector gate. The lamp warms behind the mark, the play prism ignites, a line of
@@ -24,13 +25,13 @@ export function Splash({ skip }: { skip: boolean }) {
   if (gone) return null;
   return (
     <div className="launch" aria-hidden>
-      <div className="launch-stack">
+      {newLook() ? <ScreenMark className="launch-screen" /> : <div className="launch-stack">
         <div className="launch-mk">
           <MarkGlyph slotClass="launch-slot" />
         </div>
         <Wordmark className="launch-wm" />
         <span className="launch-gate" />
-      </div>
+      </div>}
     </div>
   );
 }

@@ -1,0 +1,105 @@
+/* =========================================================
+   AbixCine — the new look on what opens over a page: quick view, person cards, previews, search,
+   menus, download panels, dialogs and messages. Over a picture they take its colours (look.css),
+   over Library and Settings the theme's.
+   ========================================================= */
+
+/* ---------- quick view ---------- */
+:where(.new-look) .qd-head { padding: 12px 12px 12px 20px; border-bottom: 0; background: none; }
+:where(.new-look) .qd-pass-id b { font-size: 17px; font-weight: 600; letter-spacing: 0; color: var(--fg); }
+:where(.new-look) .qd-frame { border-bottom: 0; }
+/* A title's lettering is usually white: on a light panel it is drawn in ink. */
+.new-look[data-mode="light"]:not(.over-picture) .qd-body .title-logo { filter: brightness(0); }
+:where(.new-look) .qd-overview { font-size: 16px; }
+:where(.new-look) .qd-credits { border: 0; padding: 0; }
+:where(.new-look) :is(.qd-credits, .hp-credits) b { color: var(--fg3); }
+:where(.new-look) .qd-acts { gap: 10px; }
+:where(.new-look) .qd-srv-toggle { min-height: 48px; padding: 0 14px; border: 0; border-radius: 12px; background: var(--mat-thin); }
+
+/* ---------- person cards ---------- */
+:where(.new-look) .pm-head { border-bottom: 0; padding-bottom: 8px; }
+:where(.new-look) .pm-avatar { border: 0; border-radius: 12px; }
+:where(.new-look) .pm-bio { font-size: 16px; }
+:where(.new-look) .pm-upcoming { border-top: 0; }
+
+/* ---------- the preview a card opens ---------- */
+:where(.new-look) .hp-pill { height: 26px; border: 0; border-radius: 8px; background: rgb(0 0 0 / 0.62); }
+:where(.new-look) .hp-status { border: 0; border-radius: 8px; letter-spacing: 0; background: rgb(0 0 0 / 0.62); }
+:where(.new-look) .hp-genre { padding: 6px 10px; border: 0; border-radius: 8px; }
+:where(.new-look) .hp-tagline { font-style: normal; }
+/* A short window keeps the buttons: the picture and the credits give up the room. */
+@media (max-height: 700px) {
+  :where(.new-look) .hp-media { aspect-ratio: 5 / 2; }
+  :where(.new-look) .hp-media > .art { width: 100%; }
+  :where(.new-look) :is(.hp-tagline, .hp-credits) { display: none; }
+}
+:where(.new-look) .hp-credits { padding-top: 0; border-top: 0; }
+
+/* ---------- search and commands ---------- */
+:where(.new-look) .pal-input { height: 68px; border-bottom-color: transparent; }
+:where(.new-look) .pal-input input { font-size: 20px; }
+:where(.new-look) .pal-list { --ind-bg: var(--mat-thin-hi); --ind-shadow: none; }
+:where(.new-look) .pal-item { min-height: 52px; }
+:where(.new-look) .pal-icon { background: var(--mat-thin); }
+:where(.new-look) .pal-item.on .pal-icon { background: var(--tone-ink); color: var(--on-fg); }
+:where(.new-look) .pal-preview { border-left-color: transparent; background: var(--ink-04); }
+:where(.new-look) .pal-foot { border-top-color: transparent; background: none; }
+:where(.new-look) .pp-art { border-bottom: 0; }
+:where(.new-look) .pp-idle .pp-glyph { background-color: var(--mat-thin); box-shadow: none; color: var(--fg); }
+
+/* ---------- menus ---------- */
+:where(.new-look) .menu > button { min-height: 48px; padding: 0 12px; border-radius: 10px; font-weight: 600; color: var(--fg); }
+:where(.new-look) .menu > button:hover { background: var(--mat-thin); }
+:where(.new-look) .menu-head { border-bottom: 0; }
+:where(.new-look) .topbar .menu { top: 52px; }
+
+/* ---------- downloads ---------- */
+:where(.new-look) .topbar-dl { height: 44px; border-radius: 12px; }
+:where(.new-look) .topbar-dl.active { background-color: var(--mat-thin); color: var(--fg); }
+:where(.new-look) .topbar-dl:hover, :where(.new-look) .topbar-dl.on { box-shadow: none; background-color: var(--mat-thin-hi); }
+:where(.new-look) .topbar-dl.has-failed { box-shadow: none; }
+:where(.new-look) .dl-queue-pop { width: min(500px, calc(100vw - 24px)); }
+:where(.new-look) .dl-pop-head { border-bottom: 0; padding: 4px 4px 0; }
+:where(.new-look) .dl-pop-head .link-btn { font-size: 14px; }
+:where(.new-look) :is(.dlq-row, .dlq-saved-row, .dl-opt, .dl-qbar, .dl-active-card, .dlq-batch, .dlq-season-bar, .dl-fmt-opt, .col-pick-item, .dl-tree, .dl-default-box, .dl-qmodal-list, .dl-qmodal-policy, .dl-quick-cta, .dl-saved-card) { border-color: transparent; border-radius: 12px; background: var(--mat-thin); }
+:where(.new-look) .dlq-row.failed, :where(.new-look) .dl-active-card.failed { border-color: transparent; background: color-mix(in oklab, var(--bad) 16%, transparent); }
+:where(.new-look) :is(.dl-opt, .dl-quick-cta):hover:not(:disabled) { background: var(--mat-thin-hi); border-color: transparent; }
+:where(.new-look) :is(.dl-fmt-opt, .col-pick-item).on { background: var(--mat-thin-hi); border-color: transparent; }
+:where(.new-look) :is(.dlq-sb-stop, .ep-sp-stop) { height: auto; min-height: 36px; }
+:where(.new-look) .dlq-sb-ic { width: 36px; height: 36px; }
+:where(.new-look) .col-pick-form input { height: 44px; border: 0; border-radius: 12px; background: var(--mat-thin); }
+:where(.new-look) .col-pick-item { min-height: 44px; }
+
+/* ---------- dialogs ---------- */
+:where(.new-look) .dl-modal { padding: 26px; border: 0; }
+:where(.new-look) .dl-modal-ic { background: var(--mat-thin); border: 0; border-radius: 12px; }
+:where(.new-look) .dl-modal-copy { font-size: 16px; }
+
+/* ---------- messages ---------- */
+:where(.new-look) .toast { min-height: 52px; background-color: var(--s1); padding: 6px 8px 6px 18px; border-radius: 14px; box-shadow: 0 16px 44px rgb(0 0 0 / 0.45); }
+:where(.new-look) .toast > button { height: 40px; padding: 0 16px; border-radius: 10px; font-weight: 700; color: var(--on-fg); background: var(--tone-ink); }
+:where(.new-look) .toast > button.toast-close { width: 40px; height: 40px; }
+:where(.new-look) .update-toast { width: 400px; padding: 18px; }
+:where(.new-look) .update-toast .ut-h i { background: var(--tone-ink); box-shadow: none; }
+
+/* ---------- the trailer window ---------- */
+:where(.new-look) .trailer-title { font-size: 17px; letter-spacing: 0; color: var(--fg); }
+:where(.new-look) .trailer-frame { border: 0; }
+
+/* In a collection already: said by the count beside it, in plain ink on a lifted fill. */
+.nt-sheet .col-pick-btn.on, :where(.new-look) .btn.glass.col-pick-btn.on { color: var(--fg); }
+:where(.new-look) .col-pick-btn small { color: var(--fg); background: var(--ink-08); }
+
+/* ---------- short windows ---------- */
+@media (max-height: 760px) {
+  :where(.new-look) .pp-art { height: 36%; }
+  :where(.new-look) .pp-body { gap: 7px; padding-bottom: 12px; }
+  :where(.new-look) .pp-title { flex: none; font-size: 18px; }
+  :where(.new-look) .pp-body p { flex: 0 1 auto; -webkit-line-clamp: 3; }
+  :where(.new-look) .qd-frame { aspect-ratio: auto; height: 34vh; }
+}
+
+/* The panels the shared list for this setting does not name. */
+@media (prefers-contrast: more) {
+  :where(.new-look) :is(.person-modal, .trailer-pane, .col-pick-pop, .dl-prefs-pop, .ep-dl-pop) { border: 1px solid var(--fg); }
+}

@@ -79,6 +79,11 @@ export function computePreviewPosition(
   return { left, top, width, originX, originY };
 }
 
+/** How far a card of this height must move up to end inside the window, never past its top. */
+export function liftToFit(top: number, height: number, vh: number): number {
+  return Math.max(0, Math.min(top - EDGE, top + height + EDGE - vh));
+}
+
 function clearTimers() {
   if (openTimer) {
     clearTimeout(openTimer);
