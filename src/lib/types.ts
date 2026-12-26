@@ -121,7 +121,7 @@ export interface MediaDetail extends Media {
   /** Absolute episode count (anime). */
   episodeCount?: number;
   trailerYouTubeId?: string;
-  cast: { id?: number; source?: "tmdb" | "anilist"; name: string; character?: string; photo?: string; /** Anime: the voice actor. */ actor?: string }[];
+  cast: { id?: number; source?: "tmdb" | "anilist"; name: string; character?: string; photo?: string; /** Anime: the voice actor. */ actor?: string; actorPhoto?: string }[];
   /** Key people behind it: directors, writers, creators, composers, studios' staff. */
   crew: {
     id?: number;

@@ -76,7 +76,7 @@ interface AnilistDetailItem extends AnilistMediaItem {
     edges?: {
       role?: string | null;
       node?: { name?: { full?: string | null } | null; image?: { medium?: string | null } | null } | null;
-      voiceActors?: { id?: number | null; name?: { full?: string | null } | null }[] | null;
+      voiceActors?: { id?: number | null; name?: { full?: string | null } | null; image?: { medium?: string | null } | null }[] | null;
     }[] | null;
   } | null;
   recommendations?: { nodes?: { rating?: number | null; mediaRecommendation?: AnilistMediaItem | null }[] | null } | null;
@@ -531,7 +531,7 @@ export async function anilistDetail(key: string): Promise<MediaDetail> {
         studios(isMain:true){ nodes { id name } }
         tags { id name rank isMediaSpoiler isGeneralSpoiler }
         staff(perPage:25,sort:[RELEVANCE,ROLE]){ edges { role node { id name { full } image { medium } } } }
-        characters(perPage:16,sort:[ROLE,RELEVANCE]){ edges { role node { name { full } image { medium } } voiceActors(language:JAPANESE,sort:RELEVANCE){ id name { full } } } }
+        characters(perPage:16,sort:[ROLE,RELEVANCE]){ edges { role node { name { full } image { medium } } voiceActors(language:JAPANESE,sort:RELEVANCE){ id name { full } image { medium } } } }
         recommendations(perPage:18,sort:RATING_DESC){ nodes { rating mediaRecommendation { ${FIELDS} } } } } }`,
         { id },
       );
@@ -571,6 +571,7 @@ export async function anilistDetail(key: string): Promise<MediaDetail> {
             character: e.role ? e.role[0] + e.role.slice(1).toLowerCase() : undefined,
             photo: e.node.image?.medium ?? undefined,
             actor: e.voiceActors?.[0]?.name?.full ?? undefined,
+            actorPhoto: e.voiceActors?.[0]?.image?.medium ?? undefined,
           })),
         crew: buildAnilistCrew(m.staff?.edges),
         companies: (m.studios?.nodes ?? []).map((n) => n.name).filter((n): n is string => Boolean(n)),

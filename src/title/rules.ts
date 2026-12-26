@@ -78,7 +78,7 @@ export function airingNote(d: MediaDetail, tracking: TrackingState | undefined, 
 }
 
 type Source = "tmdb" | "anilist";
-const sourceOf = (c: { source?: Source }, anime: boolean): Source => c.source ?? (anime ? "anilist" : "tmdb");
+export const sourceOf = (c: { source?: Source }, anime: boolean): Source => c.source ?? (anime ? "anilist" : "tmdb");
 
 export function castPerson(c: CastMember, anime: boolean): PersonTarget {
   const source = sourceOf(c, anime);
