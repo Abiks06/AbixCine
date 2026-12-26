@@ -10,7 +10,7 @@ const same = (a: readonly HomeItem[], b: readonly HomeItem[]) => a.length === b.
 
 /**
  * The rows change while someone reads them: suggestions arrive, and a title they just saved belongs
- * under My list now. The row they are on doesn't move for that. What was there stays where it was,
+ * under My List now. The row they are on doesn't move for that. What was there stays where it was,
  * anything new joins at the end, and only a title they turned away themselves (`gone`) leaves.
  * `kept` is that row as it was, with what left, so Undo puts a title back in its old place. `order`
  * is the page's rows from top to bottom.
@@ -34,6 +34,21 @@ export function holdRow<R extends TitleRow>(was: R, fresh: readonly R[], gone: R
   return { rows, kept: row };
 }
 
+/**
+ * A row that arrives late joins under the ones on screen (`inSight`), never between them: whoever goes
+ * down finds it next. The others keep the order they had (`had`), and one that went away its place in it,
+ * for when Undo brings it back.
+ */
+export function joinBelow(rows: readonly TitleRow[], had: readonly string[], inSight: readonly string[]): string[] {
+  const ids = [...had];
+  rows.forEach((row, i) => {
+    if (ids.includes(row.id)) return;
+    const above = [rows[i - 1]?.id, ...inSight].map((id) => ids.indexOf(id));
+    ids.splice(Math.max(...above) + 1, 0, row.id);
+  });
+  return ids;
+}
+
 /** The row and title a place points at. A title that has left gives way to the one that took its spot. */
 export function find(rows: readonly TitleRow[], place: Place, order: readonly string[]): { r: number; at: number[] } {
   const at = rows.map((row) => {
@@ -46,6 +61,41 @@ export function find(rows: readonly TitleRow[], place: Place, order: readonly st
   // The row they were on is empty now: the one after it, which took its place on screen.
   if (r < 0 && place.row) r = rows.findIndex((row) => order.indexOf(row.id) > order.indexOf(place.row!));
   return { r: r < 0 ? (place.row && rows.length ? rows.length - 1 : 0) : r, at };
+}
+
+/**
+ * What can be shown while the rest is on its way: the titles they started, which are kept on this PC.
+ * Everything else waits, since a better title could still take its place.
+ */
+export function earlyRows<R extends TitleRow>(rows: readonly R[]): R[] {
+  return rows.flatMap((r) => {
+    const items = r.id === "next" ? r.items.filter((it) => it.entry || it.play) : [];
+    return items.length ? [{ ...r, items }] : [];
+  });
+}
+
+/**
+ * Whether a mouse that left `from` and is now at `to` is on its way to `box`: carried on in a line,
+ * it gets there. Hands curve, so near is enough.
+ */
+export function headedFor(from: readonly [number, number], to: readonly [number, number], box: Pick<DOMRect, "left" | "top" | "right" | "bottom">, slack = 56): boolean {
+  const d = [to[0] - from[0], to[1] - from[1]];
+  if (Math.hypot(d[0], d[1]) < 12) return false;
+  const min = [box.left - slack, box.top - slack];
+  const max = [box.right + slack, box.bottom + slack];
+  let near = 0;
+  let far = Infinity;
+  for (const k of [0, 1]) {
+    if (Math.abs(d[k]) < 1e-6) {
+      if (from[k] < min[k] || from[k] > max[k]) return false;
+      continue;
+    }
+    const a = (min[k] - from[k]) / d[k];
+    const b = (max[k] - from[k]) / d[k];
+    near = Math.max(near, Math.min(a, b));
+    far = Math.min(far, Math.max(a, b));
+  }
+  return near <= far;
 }
 
 /** One row per turn of the wheel, however far a trackpad glides on by itself afterwards. */

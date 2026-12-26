@@ -671,6 +671,44 @@ describe("Beyond the old pages", () => {
     await settle(130);
     expect(document.querySelector(".nh-row.on")!.getAttribute("data-r")).toBe("3");
   });
+  it("replaces nothing on screen when more arrives, and shows the top rows together", async () => {
+    let answers = () => {};
+    world.wait = new Promise((ok) => (answers = ok));
+    await open("/movies");
+    expect(cards()).toEqual([]);
+    expect(document.querySelector(".nh-wait")).toBeTruthy();
+    await act(async () => answers());
+    await settle();
+    const first = rows().slice(0, 2);
+    const shown = first.map((n) => cards(rowOf(n)));
+    expect(first[0]).toBe("Hot right now");
+    // Their history changes what is suggested; what they are looking at stays.
+    await watchedArrival();
+    await settle(80);
+    expect(rows().slice(0, 2)).toEqual(first);
+    first.forEach((n, i) => expect(cards(rowOf(n)).slice(0, shown[i].length)).toEqual(shown[i]));
+  });
+  it("keeps the title they chose while the mouse is on its way to Play", async () => {
+    await open("/movies");
+    await key("ArrowRight");
+    await key("ArrowRight");
+    const card = (i: number) => document.querySelector(`.nh-row.on [data-i="${i}"]`)!;
+    document.querySelector(".nh-info .nh-acts")!.getBoundingClientRect = () => new DOMRect(50, 400, 300, 56);
+    let n = 0;
+    const move = (i: number, x: number, y: number) => act(async () => void card(i).dispatchEvent(new PointerEvent("pointermove", { pointerType: "mouse", bubbles: true, clientX: x, clientY: y, screenX: x, screenY: ++n })));
+    await move(2, 700, 700);
+    // Up and to the left, over the title before it, and a stop there.
+    await move(1, 540, 610);
+    await settle(330);
+    await settle();
+    expect(inWindow()).toBe("Hot 3x");
+    // Straight along the row, it is that title they want.
+    await move(2, 700, 700);
+    await move(1, 500, 705);
+    await settle(330);
+    await settle();
+    expect(inWindow()).toBe("Hot 2x");
+  });
   it("can be left with the keys when nothing could be loaded", async () => {
     world.down = true;
     await open("/movies");

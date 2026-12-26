@@ -13,61 +13,94 @@ import { prepareForStage, showOnStage, useStagePage } from "../stage/StageHost";
 import { useKnown, wantDetails } from "./details";
 import { useFinger } from "./finger";
 import { carryOver, Info, PersonInfo } from "./Info";
-import { find, holdRow, type Place, WheelSteps } from "./place";
+import { earlyRows, find, headedFor, holdRow, joinBelow, type Place, WheelSteps } from "./place";
 import { Preview, somethingOpen } from "./Preview";
 import { RowLine } from "./Rows";
 
-/** Until then a page may still put a better row or title first; after it, nothing moves by itself. */
-const SETTLE_MS = 1500;
+/** The top rows show together, once they have answered or this long after opening. From then on nothing on screen is replaced. */
+const READY_MS = 2500;
+/** As many titles of a row as a wide window shows. */
+const IN_SIGHT = 8;
+/** A mouse resting this long on a card chooses it, and one that stops on its way to the buttons only after this much longer. */
+const REST_MS = 170;
+const AIM_MS = 900;
 /** Passing over titles with a key held down draws none of them. */
 export const PASSING_MS = 45;
 const NONE: ReadonlySet<string> = new Set();
 
 /** Coming back from a title or a film lands where they were, in the row as it was. One for each page, the latest last. */
-const remembered = new Map<string, { place: Place; row: TitleRow | null }>();
+const remembered = new Map<string, { place: Place; kept: readonly TitleRow[]; ids: readonly string[] }>();
 const REMEMBERED_MAX = 24;
 const START: Place = { at: {} };
 
-/** The rows, and where they are in them. The row in use holds still (see `holdRow`). */
-function usePlace(scope: string, fresh: TitleRow[], order: readonly string[], holds: boolean, offered: ReadonlySet<string>) {
+/** The rows, and where they are in them. What is on screen holds still (see `holdRow`). */
+function usePlace(scope: string, fresh: TitleRow[], order: readonly string[], holds: boolean, offered: ReadonlySet<string>, ready: boolean) {
   const { keys: turnedAway } = useDismissed();
   const back = useNavigationType() === NavigationType.Pop;
+  const before = back ? remembered.get(scope) : undefined;
   const [was, setWas] = useState(scope);
-  const [place, setPlace] = useState<Place>(() => (back && remembered.get(scope)?.place) || START);
+  const [place, setPlace] = useState<Place>(before?.place ?? START);
   const [gone, setGone] = useState(NONE);
-  const kept = useRef<TitleRow | null>((back && remembered.get(scope)?.row) || null);
+  const [open, setOpen] = useState(ready || Boolean(before));
+  /** The rows on screen as they were, and every row's place among the others. */
+  const kept = useRef<readonly TitleRow[]>(before?.kept ?? []);
+  const ids = useRef<readonly string[]>(before?.ids ?? []);
+  const wasOpen = useRef(open);
   if (was !== scope) {
     // Other titles altogether (another genre, another search): from the start, or on Back where they were.
     setWas(scope);
-    setPlace((back && remembered.get(scope)?.place) || START);
+    setPlace(before?.place ?? START);
     setGone(NONE);
-    kept.current = (back && remembered.get(scope)?.row) || null;
+    setOpen(ready || Boolean(before));
+    kept.current = before?.kept ?? [];
+    ids.current = before?.ids ?? [];
+    wasOpen.current = ready || Boolean(before);
   }
-
-  const { rows, held } = useMemo(() => {
-    const was = holds && place.row && (kept.current?.id === place.row ? kept.current : fresh.find((r) => r.id === place.row));
-    if (!was) return { rows: fresh, held: null };
-    // Turned away on another page while this row was remembered.
-    const now = fresh.find((r) => r.id === was.id);
-    const elsewhere = !offered.has(was.id) ? [] : was.items.filter((it) => !it.entry && turnedAway.has(it.media.key) && !now?.items.some((x) => x.media.key === it.media.key));
-    const h = holdRow(was, fresh, elsewhere.length ? new Set([...gone, ...elsewhere.map((it) => it.media.key)]) : gone, order);
-    return { rows: h.rows, held: h.kept };
-  }, [fresh, place.row, gone, holds, order, offered, turnedAway]);
   useLayoutEffect(() => {
-    kept.current = held;
-    remembered.delete(scope);
-    remembered.set(scope, { place, row: (held && rows.find((r) => r.id === held.id)) ?? null });
-    if (remembered.size > REMEMBERED_MAX) remembered.delete(remembered.keys().next().value!);
-  }, [held, rows, place, scope]);
+    if (open) return;
+    if (ready) return setOpen(true);
+    const t = setTimeout(() => setOpen(true), READY_MS);
+    return () => clearTimeout(t);
+  }, [open, ready, scope]);
+
+  const { rows, held, all } = useMemo(() => {
+    let rows = open ? fresh : earlyRows(fresh);
+    if (!holds) return { rows, held: [], all: [] };
+    const held: TitleRow[] = [];
+    for (let row of kept.current) {
+      // The rest arrives: it joins right after what can be seen, not behind everything they started.
+      if (open && !wasOpen.current) row = { ...row, items: row.items.slice(0, IN_SIGHT) };
+      // Turned away on another page while this row was remembered.
+      const now = rows.find((r) => r.id === row.id);
+      const elsewhere = !offered.has(row.id) ? [] : row.items.filter((it) => !it.entry && turnedAway.has(it.media.key) && !now?.items.some((x) => x.media.key === it.media.key));
+      const h = holdRow(row, rows, elsewhere.length ? new Set([...gone, ...elsewhere.map((it) => it.media.key)]) : gone, order);
+      rows = h.rows;
+      held.push(h.kept);
+    }
+    const all = joinBelow(rows, ids.current, held.map((h) => h.id));
+    return { rows: [...rows].sort((a, b) => all.indexOf(a.id) - all.indexOf(b.id)), held, all };
+  }, [fresh, open, place.row, gone, holds, order, offered, turnedAway]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const { r, at } = find(rows, place, order);
+  useLayoutEffect(() => {
+    // The row they are on and the one under it. Under it, My List still shows at once what they save.
+    const inSight = rows.slice(r, r + 2).filter((x, i) => i === 0 || x.id !== "list");
+    wasOpen.current = open;
+    kept.current = !holds ? [] : inSight.map((x) => held.find((h) => h.id === x.id) ?? x);
+    ids.current = all;
+    if (!open) return;
+    remembered.delete(scope);
+    remembered.set(scope, { place, kept: holds ? inSight : [], ids: ids.current });
+    if (remembered.size > REMEMBERED_MAX) remembered.delete(remembered.keys().next().value!);
+  }, [held, rows, all, r, place, scope, open, holds]);
+
   const go = useCallback((row: TitleRow, i: number) => {
     const item = row.items[i];
     if (item) setPlace((p) => ({ row: row.id, at: { ...p.at, [row.id]: { key: item.media.key, i, of: row.of } } }));
   }, []);
   const leave = useCallback((key: string) => setGone((g) => new Set(g).add(key)), []);
   const comeBack = useCallback((key: string) => setGone((g) => new Set([...g].filter((k) => k !== key))), []);
-  return { rows, r, at, settled: Boolean(place.row), go, leave, comeBack };
+  return { rows, r, at, open, placed: Boolean(place.row), go, leave, comeBack };
 }
 
 /** `value`, once it has stopped changing. The first one comes through at once. */
@@ -101,6 +134,8 @@ interface Props {
   /** The page's rows from top to bottom, also those that aren't there now. */
   order: readonly string[];
   loading: boolean;
+  /** What the top rows are made from has answered. */
+  ready?: boolean;
   online: boolean;
   /** The row in use holds still while others arrive (see `holdRow`). */
   holds: boolean;
@@ -128,10 +163,12 @@ interface Props {
  * keys, a finger or a controller moves through the rows; resting on a title is enough to see what it
  * is. Home, Films, Series, Anime and Search are all this.
  */
-export function PictureRows({ name, scope, rows: fresh, order, loading, online, holds, single, offered, over, tools, notice, none, end, quiet, onOpen, onSettled }: Props) {
+export function PictureRows({ name, scope, rows: fresh, order, loading, ready = true, online, holds, single, offered, over, tools, notice, none, end, quiet, onOpen, onSettled }: Props) {
   useStagePage();
   // Without internet only what plays from this PC may stay, so nothing is held.
-  const { rows, r, at, settled, go, leave, comeBack } = usePlace(scope, fresh, order, holds && online, offered);
+  const { rows, r, at, open, placed, go, leave, comeBack } = usePlace(scope, fresh, order, holds && online, offered, ready);
+  const settled = open && placed;
+  const waiting = loading || !open;
   const downloaded = useDownloadedItems();
   const onDisk = useMemo(() => new Set(downloaded.flatMap((d) => [d.mediaKey, d.canonicalKey])), [downloaded]);
 
@@ -170,12 +207,10 @@ export function PictureRows({ name, scope, rows: fresh, order, loading, online, 
     return true;
   }, [rows, r, at, go, finger]);
 
-  // Once there is something to look at, it stops rearranging itself.
-  useEffect(() => {
-    if (settled || !row) return;
-    const t = setTimeout(() => go(row, at[r]), SETTLE_MS);
-    return () => clearTimeout(t);
-  }, [settled, row?.id, scope]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Once there is something to look at, that is where they are.
+  useLayoutEffect(() => {
+    if (!placed && row) go(row, at[r]);
+  }, [placed, row?.id, scope]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /* ---------------------------------------------------------- moving to it */
   const cardAt = (nr: number, ni: number) => box.current?.querySelector<HTMLElement>(`[data-r="${nr}"] [data-i="${ni}"]`);
@@ -368,9 +403,11 @@ export function PictureRows({ name, scope, rows: fresh, order, loading, online, 
     };
   }, []);
 
-  // Mouse and finger. A card in another row, or under a finger, is chosen first and opened second.
+  // Mouse and finger. A mouse opens what it clicks; a finger chooses first and opens second.
   const hover = useRef<ReturnType<typeof setTimeout>>();
   const mouse = useRef([-1, -1]);
+  /** Where the mouse last was on the title they chose. */
+  const from = useRef<[number, number]>();
   const pressed = useRef<string | null>(null);
   const down = useRef(false);
   useEffect(() => () => clearTimeout(hover.current), []);
@@ -390,7 +427,7 @@ export function PictureRows({ name, scope, rows: fresh, order, loading, online, 
   const known = useKnown(shownKey ?? "");
 
   return (
-    <div className={`nh ${aside ? "aside" : ""} ${!single && (rows.length > 1 || loading) ? "pair" : ""}`} ref={root} data-own-arrows>
+    <div className={`nh ${aside ? "aside" : ""} ${!single && (rows.length > 1 || waiting) ? "pair" : ""}`} ref={root} data-own-arrows>
       <h1 className="sr">{name}</h1>
       {shown && <Preview id={walled || quiet ? undefined : known?.trailer} title={shown.media.title} />}
       {walled && over && <Suspense>{over.draw({ current: current?.media, onNear, onGone })}</Suspense>}
@@ -401,9 +438,9 @@ export function PictureRows({ name, scope, rows: fresh, order, loading, online, 
       ) : shown ? (
         <Info key={shownKey} item={shown} way={way.current} offline={!online} onAway={away ? onAway : undefined} awayLabel={away} onOpen={onOpen} />
       ) : (
-        !loading && <section className="nh-none">{none}</section>
+        !waiting && <section className="nh-none">{none}</section>
       )}
-      {loading && !rows.length && (
+      {waiting && !rows.length && (
         <div className="nh-wait" role="status" aria-label="Loading">
           {Array.from({ length: 6 }, (_, i) => <i key={i} />)}
         </div>
@@ -418,19 +455,21 @@ export function PictureRows({ name, scope, rows: fresh, order, loading, online, 
           mouse.current = [e.screenX, e.screenY];
           const hit = under(e.target);
           clearTimeout(hover.current);
+          if (hit && hit.r === r && hit.i === at[r]) from.current = [e.clientX, e.clientY];
           if (!hit || hit.r !== r || hit.i === at[r]) return;
+          // On the way to Play the mouse crosses other titles. Stopping on one shouldn't change what plays.
+          const acts = from.current && root.current?.querySelector(".nh-info .nh-acts")?.getBoundingClientRect();
+          const aiming = acts && headedFor(from.current!, [e.clientX, e.clientY], acts);
           hover.current = setTimeout(() => {
             still.current = true;
             now.current.select(hit.r, hit.i);
-          }, 170);
+          }, aiming ? AIM_MS : REST_MS);
         }}
         onPointerLeave={() => clearTimeout(hover.current)}
         onPointerDownCapture={(e) => {
           down.current = true;
           finger.down(e);
-          pressed.current = e.pointerType === "mouse" ? null : key ?? null;
-          const hit = under(e.target);
-          if (hit && hit.r !== r) pressed.current = key ?? "";
+          pressed.current = e.pointerType === "mouse" ? null : key ?? "";
         }}
         onPointerUpCapture={() => setTimeout(() => (down.current = false))}
         onPointerCancelCapture={() => (down.current = false)}
@@ -455,7 +494,7 @@ export function PictureRows({ name, scope, rows: fresh, order, loading, online, 
           } else {
             select(hit.r, hit.i);
             const item = rows[hit.r].items[hit.i];
-            if (hit.i === at[r] && !item.person) carryOver();
+            if (hit.r === r && hit.i === at[r] && !item.person) carryOver();
             onOpen?.(item);
           }
         }}

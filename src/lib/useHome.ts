@@ -160,9 +160,10 @@ export const showable = (m: Media) => Boolean(m.backdrop || m.poster) && !isUnre
 
 /**
  * The rows of the new Home (see `buildHomeRows`). `loading` while there is nothing to show yet. `all`
- * is every title loaded to make them, the ones closest to the viewer first, for "See all".
+ * is every title loaded to make them, the ones closest to the viewer first, for "See all". `ready`
+ * once what the top rows are made from has answered.
  */
-export function useHomeRows(): { rows: HomeRow[]; all: Media[]; turnedAway: ReadonlySet<string>; loading: boolean } {
+export function useHomeRows(): { rows: HomeRow[]; all: Media[]; turnedAway: ReadonlySet<string>; loading: boolean; ready: boolean } {
   const online = useOnlineStatus();
   // One row is on screen at a time, so every row has to be ready before it is reached.
   const t = useHomeTitles("all", online);
@@ -223,5 +224,6 @@ export function useHomeRows(): { rows: HomeRow[]; all: Media[]; turnedAway: Read
   }, [rows, online, watchlist, rec.seedRelated, rec.personPools, rec.discoverPools, hotFilm.data, hotSeries.data, hotAnime.data, d, anime.data, animeTop.data]);
 
   const waiting = (hasTmdb() && feeds.settled.some((done) => !done)) || (hotAnime.loading && !hotAnime.data);
-  return { rows, all, turnedAway: dismissedKeys, loading: online && !rows.length && waiting };
+  const ready = !online || (feeds.settled.every(Boolean) && [anime, animeTop, hotFilm, hotSeries, hotAnime].every((x) => x.data !== undefined || !x.loading) && rec.picksReady);
+  return { rows, all, turnedAway: dismissedKeys, loading: online && !rows.length && waiting, ready };
 }

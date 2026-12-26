@@ -135,7 +135,8 @@ export interface World {
 }
 
 async function build(page: Page, world: World) {
-  page.on("pageerror", (e) => world.errors.push(`uncaught: ${e.message}`));
+  // Back pressed while a page is still fading in: the router drops that fade, and the browser reports it.
+  page.on("pageerror", (e) => /^Transition was skipped/.test(e.message) || world.errors.push(`uncaught: ${e.message}`));
   page.on("console", (m) => {
     // The browser's own line for a request that was refused or missing says nothing about the app.
     if (m.type() === "error" && !/Failed to load resource/.test(m.text())) world.errors.push(m.text());

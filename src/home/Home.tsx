@@ -22,7 +22,7 @@ const OFFERED = new Set(["next", "new", "because", "hot", "maker", "gems"]);
 export function NewHome() {
   const nav = useNavigate();
   const online = useOnlineStatus();
-  const { rows, all, turnedAway, loading } = useHomeRows();
+  const { rows, all, turnedAway, loading, ready } = useHomeRows();
   const seeAll = useSeeAll();
 
   // The other titles of "See all" come once nothing here is waiting for the network.
@@ -54,6 +54,7 @@ export function NewHome() {
       rows={rows}
       order={HOME_ROWS}
       loading={loading}
+      ready={ready}
       online={online}
       holds
       offered={OFFERED}

@@ -58,7 +58,7 @@ function useLists(lane: Lane, on: boolean) {
   const { reload: again } = feeds;
   const { reload: againHot } = hot;
   const reload = useCallback(() => (again(), againHot()), [again, againHot]);
-  return { airing: feeds.items[0], top: feeds.items[1], popular: feeds.items[2], hot: hot.data, loading: feeds.loading || hot.loading, failed: Boolean(hot.error) || feeds.items.some((x) => !x), reload };
+  return { airing: feeds.items[0], top: feeds.items[1], popular: feeds.items[2], hot: hot.data, loading: feeds.loading || hot.loading, ready: !feeds.loading && (hot.data !== undefined || !hot.loading), failed: Boolean(hot.error) || feeds.items.some((x) => !x), reload };
 }
 
 /** What is popular on the streaming service they chose, or the first one sold where they live. */
@@ -161,5 +161,9 @@ export function useSection(lane: Lane, genre: string | undefined) {
 
   const loading = on && (genre ? byGenre.loading : lists.loading);
   const failed = genre ? byGenre.items.some((x) => !x) : lists.failed;
-  return { rows, loading, failed, online, catalog, genres, reload: genre ? byGenre.reload : lists.reload };
+  // For one draw after another genre is chosen, the lists are still those of the one before.
+  const [asked, setAsked] = useState(genre);
+  useEffect(() => setAsked(genre), [genre]);
+  const ready = !on || (asked === genre && (genre ? !byGenre.loading : lists.ready && !rec.loading));
+  return { rows, loading, ready, failed, online, catalog, genres, reload: genre ? byGenre.reload : lists.reload };
 }

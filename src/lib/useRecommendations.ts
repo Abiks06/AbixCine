@@ -216,7 +216,8 @@ export function useRecommendations(lens: "all" | Lane, extras: boolean) {
   const discovers = useMemo(() => planDiscovers(profile, lane, tmdbOk), [profile, lane, tmdbOk]);
   const discoverSig = JSON.stringify(discovers);
 
-  const primary = useAsync(() => runLookup(plan.primary).catch(() => null), [lookupSig(plan.primary), fresh], { keepPrevious: true });
+  const primarySig = lookupSig(plan.primary);
+  const primary = useAsync(() => runLookup(plan.primary).catch(() => null).then((found) => ({ sig: primarySig, person: found?.person })), [primarySig, fresh], { keepPrevious: true });
   const secondary = useAsync(
     () => (extras ? runLookup(plan.secondary).catch(() => null) : Promise.resolve(null)),
     [extras, lookupSig(plan.secondary), fresh],
@@ -249,5 +250,7 @@ export function useRecommendations(lens: "all" | Lane, extras: boolean) {
     collection: secondary.data?.collection ?? null,
     /** Seed details are still on their way (nothing to show yet). */
     loading: details.loading && !details.data,
+    /** Everything the picks at the top are made from has answered. */
+    picksReady: !(details.loading && !details.data) && primary.data?.sig === primarySig,
   };
 }

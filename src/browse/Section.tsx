@@ -19,7 +19,7 @@ function Section({ lane }: { lane: Lane }) {
   const { state } = useLocation();
   const genre = genreIn(lane, params.get("genre"));
   const sort = SORTS.find((s) => s.id === params.get("sort"))?.id ?? "featured";
-  const { rows, loading, failed, online, catalog, genres, reload } = useSection(lane, genre);
+  const { rows, loading, ready, failed, online, catalog, genres, reload } = useSection(lane, genre);
   const { open, show, close } = useSeeAll();
 
   // Genre and order live in the address, so they can be linked to and Back returns to them.
@@ -60,6 +60,7 @@ function Section({ lane }: { lane: Lane }) {
       rows={rows}
       order={genre ? GENRE_ROWS : SECTION_ROWS}
       loading={loading}
+      ready={ready}
       online={online}
       // Signed out, there is nothing to hold on to.
       holds={catalog}

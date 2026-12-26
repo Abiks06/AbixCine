@@ -5,7 +5,7 @@ import type { Media, MediaDetail } from "../lib/types";
 vi.mock("../lib/catalog", async (original) => ({ ...(await original<object>()), getDetail: vi.fn(), peekDetail: vi.fn() }));
 import { getDetail } from "../lib/catalog";
 import { isWaiting, wantDetails } from "./details";
-import { find, holdRow, WheelSteps } from "./place";
+import { earlyRows, find, headedFor, holdRow, joinBelow, WheelSteps } from "./place";
 import { previewSignal, previewUrl } from "./Preview";
 import { isDarkInk } from "../stage/ink";
 import { lengthOf, noteFor, plainReason, playButton } from "./words";
@@ -49,6 +49,41 @@ describe("the row someone is on", () => {
     expect(find([row("new", 5, 6, 3)], place, HOME_ROWS)).toEqual({ r: 0, at: [2] });
     expect(find([row("new", 5, 6, 7)], place, HOME_ROWS)).toEqual({ r: 0, at: [1] });
     expect(find([row("new", 5)], place, HOME_ROWS)).toEqual({ r: 0, at: [0] });
+  });
+});
+
+describe("a row that arrives late", () => {
+  it("joins under the two on screen, not between them", () => {
+    expect(joinBelow([row("next", 1), row("new", 2), row("hot", 3)], ["next", "hot"], ["next", "hot"])).toEqual(["next", "hot", "new"]);
+  });
+  it("takes its usual place further down, or when nothing is on screen yet", () => {
+    expect(joinBelow([row("next", 1), row("new", 2), row("hot", 3), row("list", 4)], ["next", "new", "list"], ["next", "new"])).toEqual(["next", "new", "hot", "list"]);
+    expect(joinBelow([row("next", 1), row("new", 2)], [], [])).toEqual(["next", "new"]);
+  });
+  it("keeps the place of one that went away, so Undo puts it back above", () => {
+    expect(joinBelow([row("list", 4)], ["next", "list"], ["list"])).toEqual(["next", "list"]);
+  });
+});
+
+describe("while the rest is on its way", () => {
+  it("shows only what they started, which nothing better can replace", () => {
+    const next: HomeRow = { id: "next", title: "Next up", items: [item(1, { entry: started(media(1)) as never }), item(2), { media: show(3), play: { season: 1, episode: 2 } }] };
+    expect(earlyRows([next, row("new", 4), row("list", 5)]).map(keys)).toEqual([[1, 3]]);
+    expect(earlyRows([row("new", 4)])).toEqual([]);
+  });
+});
+
+describe("a mouse on its way to the buttons", () => {
+  const box = { left: 50, top: 400, right: 350, bottom: 456 };
+  it("is told from one looking along the row", () => {
+    expect(headedFor([700, 700], [540, 610], box)).toBe(true);
+    expect(headedFor([900, 700], [700, 640], box)).toBe(true);
+    expect(headedFor([700, 700], [500, 705], box)).toBe(false);
+    expect(headedFor([700, 700], [900, 690], box)).toBe(false);
+    expect(headedFor([100, 700], [260, 690], box)).toBe(false);
+  });
+  it("needs a real movement, not a tremble", () => {
+    expect(headedFor([700, 700], [696, 697], box)).toBe(false);
   });
 });
 
