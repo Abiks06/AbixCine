@@ -1,0 +1,61 @@
+/* =========================================================
+   AbixCine — the new look: Films, Series, Anime and Search (src/browse). The picture and its rows
+   are Home's (look.css); here is what sits above them, and the grid with its lists.
+   ========================================================= */
+
+/* Under the bar: what is shown, or the search. It reads on its own over any picture. */
+.nh-tools { position: absolute; z-index: 3; left: var(--gut); right: var(--gut); top: calc(var(--top) + 6px); display: grid; gap: 10px; justify-items: start; pointer-events: none; transition: opacity 0.3s, visibility 0s; }
+.nh-tools > * { pointer-events: auto; max-width: 100%; }
+.nh-tools > .nt-pick { min-height: 44px; margin-left: 0; padding: 0 10px 0 16px; font-weight: 600; background-color: color-mix(in srgb, var(--stage-shade, #0a0908) 70%, transparent); }
+.nh-tools > .nt-pick:hover, .nh-tools > .nt-pick[aria-expanded="true"] { background-color: color-mix(in oklab, var(--stage-shade, #0a0908) 80%, #fff); }
+
+/* On a black page they would be words without a button. */
+.nh-tools > .nt-pick, .nb-tab, .nb-chip { box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.16); }
+.nh-none h2 { text-wrap: balance; }
+.nh-none .nh-acts { flex-wrap: wrap; }
+.nh-none .btn, .nh-notice .btn { min-height: 44px; border-radius: 12px; padding: 0 18px; font-size: 15px; }
+
+.nb-box { display: flex; align-items: center; gap: 12px; width: min(44rem, 100%); min-height: 56px; padding: 0 6px 0 18px; border-radius: 14px; background-color: color-mix(in srgb, var(--stage-shade, #0a0908) 82%, transparent); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.5); transition: box-shadow 0.2s; }
+.nb-box:focus-within { box-shadow: inset 0 0 0 3px #fff; }
+.nb-box > svg { flex: none; }
+.nb-box input { flex: 1; min-width: 0; height: 56px; border: 0; background: none; color: #fff; font: 500 21px/1.2 var(--f-look); letter-spacing: -0.01em; }
+.nh .nb-box input:focus-visible { outline: none; }
+.nb-box input::placeholder { color: rgb(255 255 255 / 0.76); }
+.nb-box > button { flex: none; width: 44px; height: 44px; border-radius: 10px; display: grid; place-items: center; transition: background-color 0.2s; }
+.nb-box > button:hover { background-color: rgb(255 255 255 / 0.16); }
+
+.nb-tabs, .nb-chips { display: flex; gap: 8px; overflow: auto hidden; scrollbar-width: none; padding: 4px; margin: -4px; }
+.nb-tabs::-webkit-scrollbar, .nb-chips::-webkit-scrollbar { display: none; }
+.nb-tab, .nb-chip { flex: none; display: flex; align-items: center; gap: 7px; min-height: 44px; border-radius: 10px; font: 600 15px/1 var(--f-look); white-space: nowrap; color: #fff; background-color: color-mix(in srgb, var(--stage-shade, #0a0908) 76%, transparent); transition: background-color 0.2s; }
+.nb-tab, button.nb-chip { padding: 0 14px; }
+.nb-tab:hover:enabled, .nb-chip:hover { background-color: color-mix(in oklab, var(--stage-shade, #0a0908) 80%, #fff); }
+.nb-tab[aria-pressed="true"] { color: #0d0c0b; background-color: var(--stage-light, #f3efe6); }
+.nb-tab:disabled { color: rgb(255 255 255 / 0.6); }
+.nb-tab small { font-size: 14px; font-weight: 500; }
+.nb-chip > button { min-height: 44px; font-weight: 500; }
+.nb-chip > button:first-child { max-width: 16rem; padding: 0 4px 0 14px; overflow: hidden; text-overflow: ellipsis; }
+.nb-chip > button:last-child { width: 38px; display: grid; place-items: center; border-radius: 10px; color: rgb(255 255 255 / 0.8); }
+.nb-chip > button:last-child:hover { color: #fff; }
+
+/* The grid's lists, and its end */
+.nb-picks { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.nb-picks .nt-pick { min-height: 44px; margin-left: 0; font-weight: 600; background-color: rgb(255 255 255 / 0.1); }
+.nb-wait { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(190px, 40vw), 1fr)); gap: 22px var(--gap); margin-top: 22px; }
+.nb-wait i { aspect-ratio: 16 / 9; margin-bottom: 30px; border-radius: 12px; background: rgb(255 255 255 / 0.08); animation: breathe 1.8s ease-in-out infinite; }
+.nb-failed { display: grid; justify-items: start; gap: 12px; margin-top: 26px; }
+.nb-end { margin-top: 30px; color: rgb(255 255 255 / 0.86); }
+
+@media (max-height: 680px) {
+  .nh-tools { top: calc(var(--top) - 4px); gap: 6px; }
+  .nb-box { min-height: 48px; }
+  .nb-box input { height: 48px; font-size: 18px; }
+  .nh-tools ~ .nh-info .nh-title { height: 9vh; }
+}
+/* No room for two lines above the title: the search and what goes with it share one. */
+@media (max-height: 880px) {
+  .nh-tools:has(.nb-box) { display: flex; align-items: center; gap: 12px; }
+  .nh-tools > .nb-box { flex: 1 1 24rem; min-width: 17rem; }
+  .nh-tools > :is(.nb-tabs, .nb-chips) { flex: 0 1 auto; min-width: 0; margin: 0; }
+}
+/* Filters with nothing in them give way to the ones that do something. */
+@media (max-width: 1000px) { .nh-tools .nb-tab:disabled { display: none; } }

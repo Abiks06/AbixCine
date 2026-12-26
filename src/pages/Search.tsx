@@ -5,10 +5,8 @@ import { burst } from "../lib/burst";
 import { playHref } from "../lib/play";
 import { toggleList, useSaved } from "../lib/watchlist";
 import { isPersonQuery, peekSearch, searchAll, searchPeople } from "../lib/search";
-import { loadHotAnime, peekHotAnime } from "../lib/anilist";
-import { mergeHot, type HotEntry } from "../lib/hot";
-import { hasTmdb, loadHotTmdb, peekHotTmdb, type PersonHit } from "../lib/tmdb";
-import { useAsync } from "../lib/useAsync";
+import type { PersonHit } from "../lib/tmdb";
+import { useHotPicks } from "../lib/useHotPicks";
 import { clearHistory, forgetQuery, rememberQuery, rememberTitle, useSearchHistory } from "../lib/history";
 import type { Media } from "../lib/types";
 import { Ambient } from "../components/Ambient";
@@ -24,24 +22,6 @@ const TABS = [
   { id: "anime", label: "Anime" },
 ] as const;
 type Tab = (typeof TABS)[number]["id"];
-
-/** What's hot this week across films, series and anime, for the empty search page. */
-function useHotPicks(limit = 12): Media[] {
-  const tmdb = hasTmdb();
-  const hot = useAsync(
-    async () => {
-      const [films, shows, anime] = await Promise.all([
-        tmdb ? loadHotTmdb("movie").catch(() => [] as HotEntry[]) : [],
-        tmdb ? loadHotTmdb("tv").catch(() => [] as HotEntry[]) : [],
-        loadHotAnime().catch(() => [] as HotEntry[]),
-      ]);
-      return [films, shows, anime];
-    },
-    [tmdb],
-    { keepPrevious: true, initialData: [tmdb ? peekHotTmdb("movie") ?? [] : [], tmdb ? peekHotTmdb("tv") ?? [] : [], peekHotAnime() ?? []] },
-  );
-  return useMemo(() => mergeHot(hot.data ?? [], limit).map((e) => e.media), [hot.data, limit]);
-}
 
 /** Play and save for the top result, beside its link (buttons can't sit inside an anchor). */
 function TopHitActions({ media, onOpen }: { media: Media; onOpen: () => void }) {
@@ -98,7 +78,8 @@ export function Search() {
   const input = useRef<HTMLInputElement>(null);
   const history = useSearchHistory();
   const nav = useNavigate();
-  const hotPicks = useHotPicks();
+  const hot = useHotPicks();
+  const hotPicks = useMemo(() => hot.map((e) => e.media), [hot]);
 
   useEffect(() => {
     input.current?.focus();

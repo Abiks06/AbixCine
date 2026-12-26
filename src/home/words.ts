@@ -1,6 +1,7 @@
 import { playHref, watchHref } from "../lib/play";
 import { justOut, type HomeItem } from "../lib/homeRows";
 import { isUnreleasedMedia } from "../lib/normalizer";
+import type { PersonHit } from "../lib/tmdb";
 import { isFilm, type Media } from "../lib/types";
 import type { Known } from "./details";
 
@@ -78,3 +79,6 @@ export function playButton({ media, entry, play }: HomeItem, offline = false): P
   if (isUnreleasedMedia(media) || (offline && !isFilm(media))) return null;
   return { label: "Play", to: playHref(media) };
 }
+
+/** Someone as an item of a row: their photo is the picture, large enough to fill the window. */
+export const asMedia = (p: PersonHit): Media => ({ key: `person:${p.id}`, kind: "movie", title: p.name, overview: "", genres: [], poster: p.photo?.replace("/w185/", "/h632/") });

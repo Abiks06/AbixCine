@@ -81,7 +81,7 @@
 .nt .ne-acts .ep-dl-pop { position: fixed; inset: auto var(--pop-right) var(--pop-bottom) auto; }
 
 /* People are square */
-.nt .np-card { flex-basis: calc(var(--cw) * 0.5625); text-align: left; }
+:is(.nh, .nt) .np-card { flex-basis: calc(var(--cw) * 0.5625); text-align: left; }
 .np-card .nh-pic { display: grid; place-items: center; aspect-ratio: 1; }
 .np-card .nh-pic::after { display: none; }
 .np-card img { width: 100%; height: 100%; object-fit: cover; object-position: 50% 20%; }

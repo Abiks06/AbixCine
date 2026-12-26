@@ -1,8 +1,6 @@
 import { useOpenPerson } from "../lib/person";
+import { personJob } from "../lib/personJob";
 import type { PersonHit } from "../lib/tmdb";
-
-const JOBS: Record<string, string> = { Acting: "Actor", Directing: "Director", Writing: "Writer", Production: "Producer", Sound: "Composer", Camera: "Cinematographer" };
-export const personJob = (p: PersonHit) => (p.department ? JOBS[p.department] ?? p.department : undefined);
 
 /** People whose name matches a search: who they are and what you'd know them from. */
 export function PeopleRow({ people, onOpen }: { people: readonly PersonHit[]; onOpen?: () => void }) {

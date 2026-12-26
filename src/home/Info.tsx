@@ -5,6 +5,8 @@ import { Icon } from "../components/Icon";
 import { burst } from "../lib/burst";
 import { encodeKey } from "../lib/catalog";
 import type { HomeItem } from "../lib/homeRows";
+import { useOpenPerson } from "../lib/person";
+import { personJob } from "../lib/personJob";
 import { isFilm } from "../lib/types";
 import { toggleList, useSaved } from "../lib/watchlist";
 import { placeWords } from "../stage/StageHost";
@@ -36,13 +38,15 @@ export function useShadeFor(box: RefObject<HTMLElement>, logo?: string) {
 }
 
 /** What fills the window: its name, a line of facts, a little of the story, and what to do with it. */
-export function Info({ item, way, offline, onAway, awayLabel }: {
+export function Info({ item, way, offline, onAway, awayLabel, onOpen }: {
   item: HomeItem;
   /** The way the row moved, so the words come in from there. */
   way: number;
   offline: boolean;
   onAway?: () => void;
   awayLabel?: string;
+  /** They go to its page, or play it. */
+  onOpen?: (item: HomeItem) => void;
 }) {
   const { media } = item;
   const nav = useNavigate();
@@ -80,10 +84,10 @@ export function Info({ item, way, offline, onAway, awayLabel }: {
         {facts.map((f) => <span key={String(f)}>{f}</span>)}
         {media.rating ? <span aria-label={`Rated ${media.rating.toFixed(1)} out of 10`}>★ {media.rating.toFixed(1)}</span> : null}
       </p>
-      <p className="nh-plot" style={step(2)}>{media.overview}</p>
+      <p className="nh-plot" style={step(2)}>{media.overview || known?.overview}</p>
       <div className="nh-acts" style={step(3)}>
         {play && (
-          <button type="button" className="nh-play" onClick={() => nav(play.to, { viewTransition: true, state: { from: "app" } })}>
+          <button type="button" className="nh-play" onClick={() => { onOpen?.(item); nav(play.to, { viewTransition: true, state: { from: "app" } }); }}>
             <Icon name="play" size={20} /> {play.label}
           </button>
         )}
@@ -100,7 +104,7 @@ export function Info({ item, way, offline, onAway, awayLabel }: {
         >
           <Icon name={saved ? "check" : "plus"} size={22} />
         </button>
-        <Link className="nh-side word" to={`/title/${encodeKey(media.key)}`} state={{ ...seedState(media), morph: "title" }} viewTransition onClick={() => carryOver()}>
+        <Link className="nh-side word" to={`/title/${encodeKey(media.key)}`} state={{ ...seedState(media), morph: "title" }} viewTransition onClick={() => { onOpen?.(item); carryOver(); }}>
           {more}
         </Link>
         {onAway && awayLabel && (
@@ -108,6 +112,34 @@ export function Info({ item, way, offline, onAway, awayLabel }: {
             <Icon name={item.entry ? "x" : "thumbDown"} size={20} />
           </button>
         )}
+      </div>
+    </section>
+  );
+}
+
+/** The same for someone found by name. */
+export function PersonInfo({ item, way, onOpen }: { item: HomeItem; way: number; onOpen?: (item: HomeItem) => void }) {
+  const p = item.person!;
+  const box = useRef<HTMLDivElement>(null);
+  const open = useOpenPerson();
+  useShadeFor(box);
+  const job = personJob(p);
+  return (
+    <section className="nh-info" ref={box} aria-label={p.name} style={{ "--way": way } as CSSProperties}>
+      <div className="nh-title"><h2 className={`nh-name ${p.name.length > 34 ? "long" : ""}`}>{p.name}</h2></div>
+      <p className="nh-facts">{job && <b>{job}</b>}</p>
+      <p className="nh-plot">{p.knownFor.length > 0 && `Known for ${new Intl.ListFormat(undefined, { type: "conjunction" }).format(p.knownFor)}`}</p>
+      <div className="nh-acts">
+        <button
+          type="button"
+          className="nh-play"
+          onClick={() => {
+            onOpen?.(item);
+            open({ id: p.id, source: "tmdb", name: p.name, photo: p.photo, role: job });
+          }}
+        >
+          See their work
+        </button>
       </div>
     </section>
   );

@@ -6,7 +6,7 @@ import { Line } from "../../home/Rows";
 import { useSmartOfflineRule } from "../../lib/smartOffline";
 import { PAGE, type EpisodeRow } from "../season";
 import type { SeasonModel, TitleModel } from "../useTitle";
-import { type Choice, Pick } from "./Over";
+import { type Choice, Pick } from "../../home/Over";
 import { useTab } from "./tab";
 import { aboutEpisode, getWords, nameOfEpisode, stateOfEpisode, whenWords } from "./words";
 

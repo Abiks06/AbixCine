@@ -391,8 +391,8 @@ export function genreTitles(kind: "movie" | "tv", genreId: number): Promise<Medi
 
 export type GenreSort = "featured" | "rating" | "year" | "title";
 
-/** One page of a whole genre, for browsing past the few titles the shelves happen to hold. */
-export function genrePage(kind: "movie" | "tv", genreId: number, sort: GenreSort, page: number): Promise<Media[]> {
+/** One page of a whole genre, or of every genre, for browsing past the few titles the shelves happen to hold. */
+export function genrePage(kind: "movie" | "tv", genreId: number | undefined, sort: GenreSort, page: number): Promise<Media[]> {
   const film = kind === "movie";
   const order = {
     featured: "popularity.desc",
@@ -402,7 +402,7 @@ export function genrePage(kind: "movie" | "tv", genreId: number, sort: GenreSort
   }[sort];
   // Enough votes for a rating to mean something, and few enough for something new to show up.
   const votes = { featured: 20, rating: film ? 500 : 200, year: 5, title: film ? 200 : 80 }[sort];
-  return tmdbDiscover(kind, { with_genres: genreId, sort_by: order, "vote_count.gte": votes, page }, 180);
+  return tmdbDiscover(kind, { ...(genreId ? { with_genres: genreId } : {}), sort_by: order, "vote_count.gte": votes, page }, 180);
 }
 
 export async function tmdbDetail(key: string): Promise<MediaDetail> {

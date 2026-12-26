@@ -5,10 +5,13 @@ import { kindLabel, seedState } from "../components/Card";
 import { Icon } from "../components/Icon";
 import { encodeKey } from "../lib/catalog";
 import { registerMedia } from "../lib/dossier";
-import type { HomeItem, HomeRow } from "../lib/homeRows";
+import type { HomeItem, TitleRow } from "../lib/homeRows";
+import { useOpenPerson } from "../lib/person";
+import { personJob } from "../lib/personJob";
 import { useSaved } from "../lib/watchlist";
 import { calm } from "../stage/calm";
 import { useKnown } from "./details";
+import { Pick } from "./Over";
 import { TitleLogo } from "./TitleLogo";
 import { noteFor } from "./words";
 
@@ -62,6 +65,19 @@ export const RowCard = memo(function RowCard({ item, i, on, tab, onDisk, inList 
     </Link>
   );
 });
+
+function PersonCard({ item, i, on, tab }: { item: HomeItem; i: number; on: boolean; tab: boolean }) {
+  const p = item.person!;
+  const open = useOpenPerson();
+  const [bad, setBad] = useState(false);
+  const job = personJob(p);
+  return (
+    <button type="button" className={`nh-card np-card ${on ? "on" : ""}`} data-i={i} tabIndex={tab ? 0 : -1} aria-current={on || undefined} aria-label={[p.name, job].filter(Boolean).join(", ")} onClick={() => open({ id: p.id, source: "tmdb", name: p.name, photo: p.photo, role: job })}>
+      <span className="nh-pic">{p.photo && !bad ? <img src={p.photo} alt="" loading="lazy" decoding="async" draggable={false} onError={() => setBad(true)} /> : <i aria-hidden>{p.name.slice(0, 1)}</i>}</span>
+      <span className="nh-note on">{p.name}</span>
+    </button>
+  );
+}
 
 export interface RowState {
   /** Its title is the one filling the window. */
@@ -117,7 +133,7 @@ export function Line({ at, count, on, onPage, onLook, children }: {
 }
 
 export const RowLine = memo(function RowLine({ row, r, at, on, past, near, onDisk, onPage }: RowState & {
-  row: HomeRow;
+  row: TitleRow;
   r: number;
   at: number;
   onDisk: ReadonlySet<string>;
@@ -125,10 +141,14 @@ export const RowLine = memo(function RowLine({ row, r, at, on, past, near, onDis
 }) {
   return (
     <section className={`nh-row ${on ? "on" : ""} ${past ? "past" : ""}`} data-r={r} aria-label={row.title}>
-      <h2>{row.title}</h2>
+      <h2>
+        {row.pick ? <Pick label={row.pick.label} value={row.title} choices={row.pick.choices} onPick={row.pick.onPick} /> : row.title}
+      </h2>
       {near && (
         <Line at={at} count={row.items.length} on={on} onPage={onPage}>
-          {row.items.map((item, i) => (
+          {row.items.map((item, i) => item.person ? (
+            <PersonCard key={item.media.key} item={item} i={i} on={on && i === at} tab={i === at} />
+          ) : (
             <RowCard key={item.media.key} item={item} i={i} on={on && i === at} tab={i === at} onDisk={onDisk.has(item.media.key)} inList={row.id === "list"} />
           ))}
         </Line>

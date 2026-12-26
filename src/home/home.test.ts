@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { HomeItem, HomeRow, HomeRowId } from "../lib/homeRows";
+import { HOME_ROWS, type HomeItem, type HomeRow, type HomeRowId } from "../lib/homeRows";
 import type { Media, MediaDetail } from "../lib/types";
 
 vi.mock("../lib/catalog", async (original) => ({ ...(await original<object>()), getDetail: vi.fn(), peekDetail: vi.fn() }));
@@ -21,34 +21,34 @@ describe("the row someone is on", () => {
   const none = new Set<string>();
 
   it("keeps its order when suggestions arrive, and puts what is new at its end", () => {
-    const { rows } = holdRow(row("new", 1, 2, 3), [row("next", 9), row("new", 4, 3, 1)], none);
+    const { rows } = holdRow(row("new", 1, 2, 3), [row("next", 9), row("new", 4, 3, 1)], none, HOME_ROWS);
     expect(rows.map((r) => r.id)).toEqual(["next", "new"]);
     expect(keys(rows[1])).toEqual([1, 2, 3, 4]);
   });
 
   it("loses only what was turned away, and Undo puts it back in its place", () => {
     const gone = new Set(["tmdb:movie:2"]);
-    const held = holdRow(row("new", 1, 2, 3), [row("new", 1, 3)], gone);
+    const held = holdRow(row("new", 1, 2, 3), [row("new", 1, 3)], gone, HOME_ROWS);
     expect(keys(held.rows[0])).toEqual([1, 3]);
-    expect(keys(holdRow(held.kept, [row("new", 1, 3, 2)], none).rows[0])).toEqual([1, 2, 3]);
+    expect(keys(holdRow(held.kept, [row("new", 1, 3, 2)], none, HOME_ROWS).rows[0])).toEqual([1, 2, 3]);
   });
 
   it("does not bring a removed title straight back as a suggestion", () => {
-    const { rows } = holdRow(row("next", 1, 2), [row("next", 2, 1)], new Set(["tmdb:movie:1"]));
+    const { rows } = holdRow(row("next", 1, 2), [row("next", 2, 1)], new Set(["tmdb:movie:1"]), HOME_ROWS);
     expect(keys(rows[0])).toEqual([2]);
   });
 
   it("goes away with its last title, and the next row takes its place", () => {
-    const { rows } = holdRow(row("new", 1), [row("next", 8), row("hot", 9)], new Set(["tmdb:movie:1"]));
+    const { rows } = holdRow(row("new", 1), [row("next", 8), row("hot", 9)], new Set(["tmdb:movie:1"]), HOME_ROWS);
     expect(rows.map((r) => r.id)).toEqual(["next", "hot"]);
-    expect(find(rows, { row: "new", at: {} }).r).toBe(1);
+    expect(find(rows, { row: "new", at: {} }, HOME_ROWS).r).toBe(1);
   });
 
   it("follows a title that moved, and gives its spot to the next one when it left", () => {
     const place = { row: "new" as const, at: { new: { key: "tmdb:movie:3", i: 1 } } };
-    expect(find([row("new", 5, 6, 3)], place)).toEqual({ r: 0, at: [2] });
-    expect(find([row("new", 5, 6, 7)], place)).toEqual({ r: 0, at: [1] });
-    expect(find([row("new", 5)], place)).toEqual({ r: 0, at: [0] });
+    expect(find([row("new", 5, 6, 3)], place, HOME_ROWS)).toEqual({ r: 0, at: [2] });
+    expect(find([row("new", 5, 6, 7)], place, HOME_ROWS)).toEqual({ r: 0, at: [1] });
+    expect(find([row("new", 5)], place, HOME_ROWS)).toEqual({ r: 0, at: [0] });
   });
 });
 

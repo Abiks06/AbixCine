@@ -2,6 +2,7 @@ import type { ProgressEntry } from "./progress";
 import type { HotEntry } from "./hot";
 import { isUnreleasedMedia } from "./normalizer";
 import type { RecommendationRow, RecommendedPick } from "./recommend";
+import type { PersonHit } from "./tmdb";
 import { mixByTaste, type Lane, type Taste } from "./taste";
 import { baseTitle } from "./titleBase";
 import { isFilm, type Media } from "./types";
@@ -18,12 +19,23 @@ export interface HomeItem {
   play?: { season?: number; episode: number };
   /** Why it is here, in a few words. */
   note?: string;
+  /** Someone rather than a title. `media` is then only their name and face (`asMedia`). */
+  person?: PersonHit;
 }
 
-export interface HomeRow {
-  id: HomeRowId;
+/** A row on any page of the new look. */
+export interface TitleRow {
+  id: string;
   title: string;
   items: HomeItem[];
+  /** Which of its versions this is, for a row they can change: other titles, not more of them. */
+  of?: string;
+  /** What else it could show, listed behind its name. */
+  pick?: { label: string; choices: { id: string; label: string; on: boolean }[]; onPick: (id: string) => void };
+}
+
+export interface HomeRow extends TitleRow {
+  id: HomeRowId;
 }
 
 export interface HomeRowsInput {
@@ -68,7 +80,7 @@ function namesOf(m: Media): string[] {
   return names;
 }
 
-class Names {
+export class Names {
   private held = new Set<string>();
   has = (m: Media) => namesOf(m).some((n) => this.held.has(n));
   add = (m: Media) => namesOf(m).forEach((n) => this.held.add(n));
@@ -103,7 +115,7 @@ export function justOut(m: Media, now = Date.now()): boolean {
 }
 
 /** With no connection only the files on this PC can play, so nothing else is offered. */
-function offlineRows({ going, onDisk }: HomeRowsInput): HomeRow[] {
+export function offlineRows({ going, onDisk }: Pick<HomeRowsInput, "going" | "onDisk">): HomeRow[] {
   const startedAt = (g: HomeRowsInput["onDisk"][number]) => {
     const i = going.findIndex((p) => [g.media.key, g.canonicalKey, ...g.entries.map((e) => e.mediaKey)].includes(p.media.key));
     return i < 0 ? going.length : i;

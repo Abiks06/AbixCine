@@ -1,5 +1,5 @@
 import { keepSleepTimer } from "./lib/sleepTimer";
-import { Component, type ErrorInfo, lazy, type ReactNode, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Component, type ComponentType, type ErrorInfo, lazy, type ReactNode, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { createHashRouter, isRouteErrorResponse, Outlet, RouterProvider, useLocation, useNavigationType, useRouteError } from "react-router-dom";
@@ -50,16 +50,15 @@ const StageHost = lazy(() => look().then((m) => ({ default: m.StageHost })));
 const TopBar = lazy(() => look().then((m) => ({ default: m.TopBar })));
 const NewHome = lazy(() => look().then((m) => ({ default: m.NewHome })));
 if (newLook()) void look().catch(() => {});
-const NewTitle = lazy(() => look().then((m) => ({ default: m.NewTitle })));
 
 const HomePage = () => (useNewLook() ? <Suspense><NewHome /></Suspense> : <Home />);
 
-/** The title page of either look. The new one is there before the page changes, so the picture behind it never goes out. */
-async function titlePage() {
-  const [old, next] = await Promise.all([pages.title(), newLook() ? look() : null]);
-  const New = next?.NewTitle ?? NewTitle;
-  return { Component: () => (useNewLook() ? <Suspense><New /></Suspense> : <old.Title />) };
-}
+/** A page of either look. The new one is there before the page changes, so the picture behind it never goes out. */
+const either = <M,>(page: () => Promise<M>, oldOne: (m: M) => ReactNode, newOne: (m: Awaited<ReturnType<typeof look>>) => ComponentType) => async () => {
+  const [old, next] = await Promise.all([page(), newLook() ? look() : null]);
+  const New = next ? newOne(next) : lazy(() => look().then((m) => ({ default: newOne(m) })));
+  return { Component: () => (useNewLook() ? <Suspense><New /></Suspense> : <>{oldOne(old)}</>) };
+};
 
 function preloadPages() {
   const order = [pages.title, pages.browse, pages.search, pages.library, pages.list, pages.settings, pages.watch];
@@ -407,14 +406,14 @@ const router = createHashRouter([
     hydrateFallbackElement: <div className="app" />,
     children: [
       { path: "/", element: <HomePage /> },
-      { path: "/movies", lazy: () => pages.browse().then((m) => ({ element: <m.Browse key="movie" kind="movie" /> })) },
-      { path: "/series", lazy: () => pages.browse().then((m) => ({ element: <m.Browse key="tv" kind="tv" /> })) },
-      { path: "/anime", lazy: () => pages.browse().then((m) => ({ Component: m.Anime })) },
+      { path: "/movies", lazy: either(pages.browse, (m) => <m.Browse key="movie" kind="movie" />, (m) => m.NewFilms) },
+      { path: "/series", lazy: either(pages.browse, (m) => <m.Browse key="tv" kind="tv" />, (m) => m.NewSeries) },
+      { path: "/anime", lazy: either(pages.browse, (m) => <m.Anime />, (m) => m.NewAnime) },
       { path: "/list", lazy: () => pages.list().then((m) => ({ Component: m.MyList })) },
       { path: "/library", lazy: () => pages.library().then((m) => ({ Component: m.Library })) },
-      { path: "/search", lazy: () => pages.search().then((m) => ({ Component: m.Search })) },
+      { path: "/search", lazy: either(pages.search, (m) => <m.Search />, (m) => m.NewSearch) },
       { path: "/settings", lazy: () => pages.settings().then((m) => ({ Component: m.Settings })) },
-      { path: "/title/:key", lazy: titlePage },
+      { path: "/title/:key", lazy: either(pages.title, (m) => <m.Title />, (m) => m.NewTitle) },
       { path: "/watch/:key", lazy: () => pages.watch().then((m) => ({ Component: m.Watch })) },
     ],
   },

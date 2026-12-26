@@ -171,10 +171,10 @@
 .nh-end :is(a, button) { margin-left: 6px; text-decoration: underline; text-underline-offset: 4px; color: #fff; }
 
 /* Every title at once (src/wall). Home's own words step aside for it. */
-.nh.aside > :is(.nh-info, .nh-rows, .nh-notice, .nh-none, .nh-wait) { opacity: 0; visibility: hidden; pointer-events: none; }
+.nh.aside > :is(.nh-info, .nh-rows, .nh-notice, .nh-none, .nh-wait, .nh-tools) { opacity: 0; visibility: hidden; pointer-events: none; }
 .nh > .nh-info, .nh > .nh-notice { transition: opacity 0.3s, visibility 0s; }
 .nh > .nh-rows { transition: opacity 0.3s, transform 0.5s var(--out), visibility 0s; }
-.nh.aside > :is(.nh-info, .nh-notice, .nh-rows) { transition-delay: 0s, 0.3s; transition-duration: 0.22s, 0s; }
+.nh.aside > :is(.nh-info, .nh-notice, .nh-rows, .nh-tools) { transition-delay: 0s, 0.3s; transition-duration: 0.22s, 0s; }
 .nh.aside > .nh-rows { transform: translateY(56px); transition: opacity 0.22s, transform 0.4s, visibility 0s 0.3s; }
 .nh-wall {
   position: absolute;
@@ -197,7 +197,8 @@
 .nh .nh-wall-name:focus-visible { outline: none; text-decoration: underline 3px var(--stage-light); text-underline-offset: 7px; }
 .nh-wall-hint { font-size: 15px; color: rgb(255 255 255 / 0.84); }
 .nh-all { position: absolute; inset: 0; z-index: 4; overflow: hidden auto; padding: calc(var(--top) + 14px) var(--gut) 48px; background: color-mix(in srgb, var(--stage-shade, #0a0908) 94%, transparent); animation: fade 0.25s; }
-.nh-all h2 { font-size: 26px; font-weight: 700; letter-spacing: -0.02em; margin-bottom: 18px; }
+.nh-all header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; margin-bottom: 18px; }
+.nh-all h2 { font-size: 26px; font-weight: 700; letter-spacing: -0.02em; }
 .nh-all ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(190px, 40vw), 1fr)); gap: 22px var(--gap); }
 .nh-all .nh-card { display: block; scroll-margin: calc(var(--top) + 16px) 0 24px; }
 .nh-all .nh-card:is(:hover, :focus-visible) .nh-pic { transform: scale(1.03); }

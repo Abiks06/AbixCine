@@ -13,7 +13,7 @@ import { useOpenPerson } from "../../lib/person";
 import { isYouTubeId } from "../../lib/trailer";
 import { boxOffice, crewPerson, factsOf, leads, niceStatus } from "../rules";
 import type { TitleModel } from "../useTitle";
-import { Sheet } from "./Over";
+import { Sheet } from "../../home/Over";
 import { endsWords } from "./words";
 
 /** What people need now and then: getting it, choosing where it plays from, their say on it, and all there is to know. */

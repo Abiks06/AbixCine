@@ -5,7 +5,7 @@ import { SmartOfflinePill } from "../../components/SmartOfflinePill";
 import { fmtSpeed } from "../../lib/downloads";
 import type { SeasonModel, TitleModel } from "../useTitle";
 import type { Downloads } from "./Episodes";
-import { Sheet } from "./Over";
+import { Sheet } from "../../home/Over";
 import { getWords } from "./words";
 
 /** Everything about having this season on the PC. */

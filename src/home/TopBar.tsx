@@ -62,7 +62,7 @@ export function TopBar({ onOpenPalette }: { onOpenPalette: () => void }) {
 
   return (
     <header
-      className={`topbar lb ${pathname === "/" || pathname.startsWith("/title/") ? "on-picture" : ""}`}
+      className={`topbar lb ${all.of || pathname.startsWith("/title/") ? "on-picture" : ""}`}
       data-tauri-drag-region
       onDoubleClick={(e) => (e.target as HTMLElement).hasAttribute("data-tauri-drag-region") && w?.toggleMaximize()}
     >
@@ -86,8 +86,8 @@ export function TopBar({ onOpenPalette }: { onOpenPalette: () => void }) {
         <BarNotices />
       </div>
       <div className="lb-tools">
-        {pathname === "/" && (
-          <button type="button" className="lb-all" onClick={all.open ? all.close : all.show} onPointerEnter={reachForWall} onFocus={reachForWall} aria-label={all.open ? "Close all titles" : "See all titles"} title={all.open ? "Close (Esc)" : "See all titles"}>
+        {(all.open || (all.of && pathname !== "/search")) && (
+          <button type="button" className="lb-all" onClick={all.open ? all.close : all.show} onPointerEnter={pathname === "/" ? reachForWall : undefined} onFocus={pathname === "/" ? reachForWall : undefined} aria-label={all.open ? `Close all ${all.of}` : `See all ${all.of}`} title={all.open ? "Close (Esc)" : `See all ${all.of}`}>
             <Icon name={all.open ? "x" : "grid"} size={20} />
             <span>{all.open ? "Close" : "See all"}</span>
           </button>

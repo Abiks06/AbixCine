@@ -1,0 +1,499 @@
+import { type ReactNode, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { NavigationType, useNavigationType } from "react-router-dom";
+import { dismissRecommendation, undismissRecommendation, useDismissed } from "../lib/dismissed";
+import { openDossier } from "../lib/dossier";
+import { useDownloadedItems } from "../lib/downloads";
+import type { HomeItem, TitleRow } from "../lib/homeRows";
+import { setStageLight } from "../lib/light";
+import { removeProgress, restoreProgress } from "../lib/progress";
+import { toast } from "../lib/toast";
+import type { Media } from "../lib/types";
+import { calm } from "../stage/calm";
+import { prepareForStage, showOnStage, useStagePage } from "../stage/StageHost";
+import { useKnown, wantDetails } from "./details";
+import { useFinger } from "./finger";
+import { carryOver, Info, PersonInfo } from "./Info";
+import { find, holdRow, type Place, WheelSteps } from "./place";
+import { Preview, somethingOpen } from "./Preview";
+import { RowLine } from "./Rows";
+
+/** Until then a page may still put a better row or title first; after it, nothing moves by itself. */
+const SETTLE_MS = 1500;
+/** Passing over titles with a key held down draws none of them. */
+const PASSING_MS = 45;
+const NONE: ReadonlySet<string> = new Set();
+
+/** Coming back from a title or a film lands where they were, in the row as it was. One for each page, the latest last. */
+const remembered = new Map<string, { place: Place; row: TitleRow | null }>();
+const REMEMBERED_MAX = 24;
+const START: Place = { at: {} };
+
+/** The rows, and where they are in them. The row in use holds still (see `holdRow`). */
+function usePlace(scope: string, fresh: TitleRow[], order: readonly string[], holds: boolean, offered: ReadonlySet<string>) {
+  const { keys: turnedAway } = useDismissed();
+  const back = useNavigationType() === NavigationType.Pop;
+  const [was, setWas] = useState(scope);
+  const [place, setPlace] = useState<Place>(() => (back && remembered.get(scope)?.place) || START);
+  const [gone, setGone] = useState(NONE);
+  const kept = useRef<TitleRow | null>((back && remembered.get(scope)?.row) || null);
+  if (was !== scope) {
+    // Other titles altogether (another genre, another search): from the start, or on Back where they were.
+    setWas(scope);
+    setPlace((back && remembered.get(scope)?.place) || START);
+    setGone(NONE);
+    kept.current = (back && remembered.get(scope)?.row) || null;
+  }
+
+  const { rows, held } = useMemo(() => {
+    const was = holds && place.row && (kept.current?.id === place.row ? kept.current : fresh.find((r) => r.id === place.row));
+    if (!was) return { rows: fresh, held: null };
+    // Turned away on another page while this row was remembered.
+    const now = fresh.find((r) => r.id === was.id);
+    const elsewhere = !offered.has(was.id) ? [] : was.items.filter((it) => !it.entry && turnedAway.has(it.media.key) && !now?.items.some((x) => x.media.key === it.media.key));
+    const h = holdRow(was, fresh, elsewhere.length ? new Set([...gone, ...elsewhere.map((it) => it.media.key)]) : gone, order);
+    return { rows: h.rows, held: h.kept };
+  }, [fresh, place.row, gone, holds, order, offered, turnedAway]);
+  useLayoutEffect(() => {
+    kept.current = held;
+    remembered.delete(scope);
+    remembered.set(scope, { place, row: (held && rows.find((r) => r.id === held.id)) ?? null });
+    if (remembered.size > REMEMBERED_MAX) remembered.delete(remembered.keys().next().value!);
+  }, [held, rows, place, scope]);
+
+  const { r, at } = find(rows, place, order);
+  const go = useCallback((row: TitleRow, i: number) => {
+    const item = row.items[i];
+    if (item) setPlace((p) => ({ row: row.id, at: { ...p.at, [row.id]: { key: item.media.key, i, of: row.of } } }));
+  }, []);
+  const leave = useCallback((key: string) => setGone((g) => new Set(g).add(key)), []);
+  const comeBack = useCallback((key: string) => setGone((g) => new Set([...g].filter((k) => k !== key))), []);
+  return { rows, r, at, settled: Boolean(place.row), go, leave, comeBack };
+}
+
+/** `value`, once it has stopped changing. The first one comes through at once. */
+function useSettled<T>(value: T, same: (a: T, b: T) => boolean): T {
+  const [held, setHeld] = useState(value);
+  const changed = !same(held, value);
+  useEffect(() => {
+    if (!changed) return setHeld(value);
+    const t = setTimeout(() => setHeld(value), PASSING_MS);
+    return () => clearTimeout(t);
+  }, [value, changed]);
+  return changed ? held : value;
+}
+const sameTitle = (a?: HomeItem, b?: HomeItem) => a?.media.key === b?.media.key || !a;
+
+/** What can be opened over the picture and its rows, and closed again: every title of the page at once. */
+export interface Over {
+  open: boolean;
+  show: () => void;
+  /** It flies out of the picture and back into it, so it says itself when it has gone. */
+  flies?: boolean;
+  draw: (on: { current?: Media; onNear: () => void; onGone: () => void }) => ReactNode;
+}
+
+interface Props {
+  /** What the page is called, for someone who can't see it. */
+  name: string;
+  /** Which titles these are. A place is remembered for each. */
+  scope: string;
+  rows: TitleRow[];
+  /** The page's rows from top to bottom, also those that aren't there now. */
+  order: readonly string[];
+  loading: boolean;
+  online: boolean;
+  /** The row in use holds still while others arrive (see `holdRow`). */
+  holds: boolean;
+  /** Rows whose titles can be turned away. */
+  offered: ReadonlySet<string>;
+  over?: Over;
+  /** Under the bar: a list to choose from, or the search. */
+  tools?: ReactNode;
+  notice?: ReactNode;
+  /** In place of the words when there is nothing to show. */
+  none: ReactNode;
+  /** After the last row. */
+  end?: ReactNode;
+  /** No trailers: they are doing something else. */
+  quiet?: boolean;
+  onOpen?: (item: HomeItem) => void;
+  /** They have a title in hand, and it stopped rearranging itself. */
+  onSettled?: () => void;
+}
+
+/**
+ * The title they are on fills the window, and one row at a time waits below it. The wheel, the arrow
+ * keys, a finger or a controller moves through the rows; resting on a title is enough to see what it
+ * is. Home, Films, Series, Anime and Search are all this.
+ */
+export function PictureRows({ name, scope, rows: fresh, order, loading, online, holds, offered, over, tools, notice, none, end, quiet, onOpen, onSettled }: Props) {
+  useStagePage();
+  // Without internet only what plays from this PC may stay, so nothing is held.
+  const { rows, r, at, settled, go, leave, comeBack } = usePlace(scope, fresh, order, holds && online, offered);
+  const downloaded = useDownloadedItems();
+  const onDisk = useMemo(() => new Set(downloaded.flatMap((d) => [d.mediaKey, d.canonicalKey])), [downloaded]);
+
+  // What is over it is on the page until it has flown back in; `aside` is while these words make room for it.
+  const covered = over?.open ?? false;
+  const flies = over?.flies ?? false;
+  const [walled, setWalled] = useState(covered);
+  const [aside, setAside] = useState(covered);
+  useLayoutEffect(() => {
+    if (!covered && flies) return;
+    setWalled(covered);
+    setAside(covered);
+  }, [covered, flies]);
+  const onNear = useCallback(() => setAside(false), []);
+  const onGone = useCallback(() => setWalled(false), []);
+  useEffect(() => {
+    if (settled) onSettled?.();
+  }, [settled]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const root = useRef<HTMLDivElement>(null);
+  const box = useRef<HTMLDivElement>(null);
+  const row: TitleRow | undefined = rows[r];
+  const current = row?.items[at[r]];
+  const way = useRef<-1 | 0 | 1>(0);
+  const focusNext = useRef(false);
+  const finger = useFinger();
+
+  /** Row and place in it. Anything outside the rows changes nothing. */
+  const select = useCallback((nr: number, ni: number, focus = false) => {
+    const target = rows[nr];
+    if (!target?.items[ni]) return false;
+    way.current = nr === r ? (Math.sign(ni - at[r]) as -1 | 0 | 1) : 0;
+    focusNext.current = focus;
+    finger.ours();
+    go(target, ni);
+    return true;
+  }, [rows, r, at, go, finger]);
+
+  // Once there is something to look at, it stops rearranging itself.
+  useEffect(() => {
+    if (settled || !row) return;
+    const t = setTimeout(() => go(row, at[r]), SETTLE_MS);
+    return () => clearTimeout(t);
+  }, [settled, row?.id, scope]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /* ---------------------------------------------------------- moving to it */
+  const cardAt = (nr: number, ni: number) => box.current?.querySelector<HTMLElement>(`[data-r="${nr}"] [data-i="${ni}"]`);
+  const lastRow = useRef<string>();
+  const still = useRef(false);
+  const key = current?.media.key;
+  useLayoutEffect(() => {
+    const el = box.current;
+    const card = cardAt(r, at[r]);
+    if (!el || !card || !row) return;
+    const smooth: ScrollBehavior = calm() ? "instant" : "smooth";
+    const height = el.querySelector<HTMLElement>(".nh-row")!.offsetHeight;
+    // A row that arrived above the one they are on pushes it down: follow without a movement.
+    const moved = lastRow.current !== undefined && lastRow.current !== row.id;
+    lastRow.current = row.id;
+    if (Math.abs(el.scrollTop - r * height) > 1) el.scrollTo({ top: r * height, behavior: moved ? smooth : "instant" });
+
+    const line = card.parentElement!;
+    if (!still.current) {
+      const start = card.offsetLeft - parseFloat(getComputedStyle(line).paddingLeft);
+      const end = card.offsetLeft + card.offsetWidth * 1.5; // with half of the next one showing
+      if (start < line.scrollLeft) line.scrollTo({ left: start, behavior: smooth });
+      else if (end > line.scrollLeft + line.clientWidth) line.scrollTo({ left: Math.min(start, end - line.clientWidth), behavior: smooth });
+    }
+    still.current = false;
+    const focused = document.activeElement;
+    if (focusNext.current || el.contains(focused) || focused === document.body) card.focus({ preventScroll: true });
+    focusNext.current = false;
+  }, [key, row?.id, r, rows.length]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Back from "See all": the keys carry on from the card.
+  const wasWalled = useRef(false);
+  useEffect(() => {
+    if (wasWalled.current && !walled) cardAt(r, at[r])?.focus({ preventScroll: true });
+    wasWalled.current = walled;
+  }, [walled]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => el.scrollTo({ top: r * (el.querySelector<HTMLElement>(".nh-row")?.offsetHeight ?? 0), behavior: "instant" }));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [r]);
+
+  /* ------------------------------------------------- what fills the window */
+  const shown = useSettled(current, sameTitle);
+  const shownKey = shown?.media.key;
+  useEffect(() => {
+    if (!shown || !row || walled) return;
+    const p = cardAt(r, at[r])?.querySelector(".nh-pic")?.getBoundingClientRect();
+    const clamp = (n: number) => Math.max(0, Math.min(1, n));
+    // Of someone without a photo there is nothing to show: the picture stays.
+    if (!shown.person || shown.media.poster) showOnStage(shown.media, {
+      // The light starts at the card they are on.
+      from: p ? [clamp((p.left + p.width / 2) / window.innerWidth), clamp((p.top + p.height / 2) / window.innerHeight)] : undefined,
+      way: way.current,
+    });
+    if (!shown.person) wantDetails([shown.media.key]);
+    const items = row.items;
+    const i = at[r];
+    // The rest of the app takes its accent from this title. Reading that off its picture holds up a
+    // frame or two, so it waits until they have stopped moving.
+    const light = shown.person ? undefined : setTimeout(() => setStageLight(shown.media), 800);
+    const t = setTimeout(() => {
+      for (const n of [items[i + 1], items[i - 1], items[i + 2], rows[r + 1]?.items[at[r + 1]]]) if (n) prepareForStage(n.media);
+      // The cards in view get their lettering, and landing on one shows everything at once. Anime has
+      // none, and its details take several requests each: only the one they rest on.
+      const near = [items[i], items[i + 1], items[i - 1], ...items.slice(i + 2, i + 7), ...(rows[r + 1]?.items.slice(at[r + 1], at[r + 1] + 5) ?? [])];
+      wantDetails([...(shown.person ? [] : [shown.media.key]), ...near.flatMap((x) => (x?.media.key.startsWith("tmdb:") ? [x.media.key] : []))]);
+    }, 260);
+    return () => {
+      clearTimeout(t);
+      clearTimeout(light);
+    };
+  }, [shownKey, shown?.media.backdrop, row?.id, walled]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /* ----------------------------------------------------------- turned away */
+  const away = shown && online && row && offered.has(row.id) ? awayWords(shown) : undefined;
+  const onAway = () => {
+    if (!shown || !away) return;
+    const { media, entry } = shown;
+    // The button they pressed goes with the title: the keys carry on from the next one.
+    focusNext.current = true;
+    leave(media.key);
+    if (entry) {
+      const removed = removeProgress(entry.media.key);
+      const undo = () => {
+        focusNext.current = true;
+        if (removed) restoreProgress(removed);
+        comeBack(media.key);
+      };
+      toast(`Removed “${media.title}” from Continue watching`, { icon: "x", action: { label: "Undo", run: undo } });
+    } else {
+      dismissRecommendation(media);
+      const undo = () => {
+        focusNext.current = true;
+        undismissRecommendation(media.key);
+        comeBack(media.key);
+      };
+      toast(`You won't see “${media.title}” here again`, { icon: "info", action: { label: "Undo", run: undo } });
+    }
+  };
+
+  /* ------------------------------------------------------------- the hands */
+  const now = useRef({ rows, r, at, select, current, aside, over });
+  now.current = { rows, r, at, select, current, aside, over };
+
+  useEffect(() => {
+    const steps = new WheelSteps();
+    const el = root.current!;
+    const wheel = (e: WheelEvent) => {
+      if (now.current.aside) return;
+      if (e.ctrlKey) {
+        // Zooming out of the picture, or pinching a trackpad.
+        e.preventDefault();
+        if (e.deltaY > 0 && !now.current.over?.open) now.current.over?.show();
+        return;
+      }
+      if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+      e.preventDefault();
+      const by = steps.add(e.deltaMode === 1 ? e.deltaY * 40 : e.deltaY, e.timeStamp);
+      const { r, at, select, rows } = now.current;
+      if (!by || select(r + by, at[r + by])) return;
+      if (by > 0 && r === rows.length - 1) box.current?.scrollTo({ top: 1e6, behavior: calm() ? "instant" : "smooth" });
+    };
+    el.addEventListener("wheel", wheel, { passive: false });
+
+    const keys = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || now.current.aside || somethingOpen()) return;
+      const on = document.activeElement as HTMLElement | null;
+      const tools = el.querySelector<HTMLElement>(".nh-tools");
+      if (on?.matches("input, textarea, select")) {
+        // The search box keeps its own keys, up to where the words end.
+        const field = on as HTMLInputElement;
+        const out = e.key === "ArrowUp" || e.key === "ArrowDown" || (e.key === "ArrowRight" && field.selectionStart === field.value.length);
+        if (!out || !tools?.contains(field)) return;
+      }
+      const { r, at, select, current } = now.current;
+      if ((e.key === "i" || e.key === "I") && current && !current.person && !on?.closest("[data-media-key]")) {
+        e.preventDefault();
+        return openDossier(current.media);
+      }
+      const x = { ArrowLeft: -1, ArrowRight: 1 }[e.key] ?? 0;
+      const y = { ArrowUp: -1, ArrowDown: 1 }[e.key] ?? 0;
+      const last = now.current.rows[r]?.items.length - 1;
+      if (e.key === "Home" || e.key === "End") {
+        e.preventDefault();
+        return void select(r, e.key === "Home" ? 0 : last, true);
+      }
+      if (!x && !y) return;
+      e.preventDefault();
+      const info = el.querySelector<HTMLElement>(".nh-info, .nh-none");
+      const acts = el.querySelector<HTMLElement>(".nh-film-acts");
+      const bar = document.querySelector<HTMLElement>(".topbar");
+      const pick = el.querySelector<HTMLElement>(".nh-row.on .nt-pick");
+      const enter = (p: HTMLElement | null | undefined) => {
+        const first = p?.querySelector<HTMLElement>("input, a[href], button:not(:disabled)");
+        first?.focus({ preventScroll: true });
+        return Boolean(first);
+      };
+      const toCard = () => cardAt(r, at[r])?.focus({ preventScroll: true });
+      const place = [info, acts, tools, bar].find((p) => p?.contains(on));
+      if (place) {
+        const all = [...place.querySelectorAll<HTMLElement>("input, a[href], button:not(:disabled)")].filter((b) => b.offsetWidth);
+        if (x) {
+          const i = all.indexOf(on!) + x;
+          if (all[i]) all[i].focus();
+          else if (place === info && x > 0) acts?.querySelector("button")?.focus();
+          else if (place === acts) info?.querySelector<HTMLElement>(".nh-acts > :last-child")?.focus();
+        } else if (place === bar) {
+          if (y > 0) void (enter(tools) || enter(info) || toCard());
+        } else if (place === tools && y > 0) void (enter(info) || toCard());
+        else if (y > 0) toCard();
+        else if (place === tools || !enter(tools)) (bar?.querySelector<HTMLElement>("nav a.active") ?? bar?.querySelector<HTMLElement>("nav a"))?.focus();
+        return;
+      }
+      if (x) return void select(r, at[r] + x, true);
+      // A row whose name can be pressed: that is above its cards.
+      if (pick && on === pick && y > 0) return toCard();
+      if (pick && on !== pick && y < 0) return pick.focus({ preventScroll: true });
+      if (select(r + y, at[r + y], true)) return;
+      if (y < 0 || !now.current.rows.length) void (enter(info) || enter(tools));
+      else el.querySelector<HTMLElement>(".nh-end button")?.focus();
+    };
+    window.addEventListener("keydown", keys);
+    return () => {
+      el.removeEventListener("wheel", wheel);
+      window.removeEventListener("keydown", keys);
+    };
+  }, []);
+
+  // Mouse and finger. A card in another row, or under a finger, is chosen first and opened second.
+  const hover = useRef<ReturnType<typeof setTimeout>>();
+  const mouse = useRef([-1, -1]);
+  const pressed = useRef<string | null>(null);
+  const down = useRef(false);
+  useEffect(() => () => clearTimeout(hover.current), []);
+  const under = (t: EventTarget) => {
+    const card = (t as HTMLElement).closest<HTMLElement>(".nh-card");
+    return card && { card, r: Number(card.closest<HTMLElement>(".nh-row")!.dataset.r), i: Number(card.dataset.i) };
+  };
+
+  const page = useCallback((by: 1 | -1) => {
+    const { r, at, rows, select } = now.current;
+    const card = cardAt(r, at[r]);
+    if (!card) return;
+    const fit = Math.max(1, Math.floor(card.parentElement!.clientWidth / card.offsetWidth) - 1);
+    select(r, Math.max(0, Math.min(rows[r].items.length - 1, at[r] + by * fit)));
+  }, []);
+
+  const known = useKnown(shownKey ?? "");
+
+  return (
+    <div className={`nh ${aside ? "aside" : ""}`} ref={root} data-own-arrows>
+      <h1 className="sr">{name}</h1>
+      {shown && <Preview id={walled || quiet ? undefined : known?.trailer} title={shown.media.title} />}
+      {walled && over && <Suspense>{over.draw({ current: current?.media, onNear, onGone })}</Suspense>}
+      {notice && <div className="nh-notice" role="note">{notice}</div>}
+      {tools && <div className="nh-tools">{tools}</div>}
+      {shown?.person ? (
+        <PersonInfo key={shownKey} item={shown} way={way.current} onOpen={onOpen} />
+      ) : shown ? (
+        <Info key={shownKey} item={shown} way={way.current} offline={!online} onAway={away ? onAway : undefined} awayLabel={away} onOpen={onOpen} />
+      ) : (
+        !loading && <section className="nh-none">{none}</section>
+      )}
+      {loading && !rows.length && (
+        <div className="nh-wait" role="status" aria-label="Loading">
+          {Array.from({ length: 6 }, (_, i) => <i key={i} />)}
+        </div>
+      )}
+      <div
+        className="nh-rows"
+        ref={box}
+        {...finger.touches}
+        onPointerMove={(e) => {
+          // The row sliding under a resting mouse is not the mouse choosing something.
+          if (e.pointerType !== "mouse" || (mouse.current[0] === e.screenX && mouse.current[1] === e.screenY)) return;
+          mouse.current = [e.screenX, e.screenY];
+          const hit = under(e.target);
+          clearTimeout(hover.current);
+          if (!hit || hit.r !== r || hit.i === at[r]) return;
+          hover.current = setTimeout(() => {
+            still.current = true;
+            now.current.select(hit.r, hit.i);
+          }, 170);
+        }}
+        onPointerLeave={() => clearTimeout(hover.current)}
+        onPointerDownCapture={(e) => {
+          down.current = true;
+          finger.down(e);
+          pressed.current = e.pointerType === "mouse" ? null : key ?? null;
+          const hit = under(e.target);
+          if (hit && hit.r !== r) pressed.current = key ?? "";
+        }}
+        onPointerUpCapture={() => setTimeout(() => (down.current = false))}
+        onPointerCancelCapture={() => (down.current = false)}
+        onClickCapture={(e) => {
+          const hit = under(e.target);
+          clearTimeout(hover.current);
+          const before = pressed.current;
+          pressed.current = null;
+          if (!hit) {
+            // The next row's name, at the bottom of the window.
+            const nr = Number((e.target as HTMLElement).closest<HTMLElement>(".nh-row")?.dataset.r ?? r);
+            if (nr !== r) select(nr, at[nr], true);
+            return;
+          }
+          const media = rows[hit.r]?.items[hit.i]?.media.key;
+          // `detail` is 0 for Enter and for a controller: what has the focus is what they mean.
+          if (e.detail > 0 && before !== null && (hit.r !== r || before !== media)) {
+            // Before the link itself hears of it.
+            e.preventDefault();
+            e.stopPropagation();
+            select(hit.r, hit.i, true);
+          } else {
+            select(hit.r, hit.i);
+            const item = rows[hit.r].items[hit.i];
+            if (hit.i === at[r] && !item.person) carryOver();
+            onOpen?.(item);
+          }
+        }}
+        onFocus={(e) => {
+          // Tab reached a card in another row.
+          const hit = under(e.target);
+          if (hit && !down.current && (hit.r !== r || hit.i !== at[r])) select(hit.r, hit.i);
+        }}
+        onScroll={(e) => {
+          if (e.target !== e.currentTarget && !(window.matchMedia?.("(pointer: coarse)").matches && (e.target as HTMLElement).classList.contains("nh-line"))) return;
+          const el = e.target as HTMLElement;
+          const vertical = el === e.currentTarget;
+          finger.rests((byFinger) => {
+            if (!byFinger) return;
+            const { r, at, rows, select } = now.current;
+            if (vertical) {
+              const height = el.querySelector<HTMLElement>(".nh-row")?.offsetHeight || 1;
+              const nr = Math.min(rows.length - 1, Math.round(el.scrollTop / height));
+              if (nr !== r) select(nr, at[nr]);
+              return;
+            }
+            const card = el.querySelector<HTMLElement>(".nh-card");
+            if (!card || Number(el.closest<HTMLElement>(".nh-row")?.dataset.r) !== r) return;
+            const wide = card.offsetWidth + parseFloat(getComputedStyle(el).columnGap || "0");
+            const ni = el.scrollLeft + el.clientWidth >= el.scrollWidth - 4 ? rows[r].items.length - 1 : Math.round(el.scrollLeft / wide);
+            if (ni !== at[r]) {
+              still.current = true;
+              select(r, ni);
+            }
+          });
+        }}
+      >
+        {rows.map((x, i) => (
+          <RowLine key={x.id} row={x} r={i} at={at[i]} on={i === r} past={i < r} near={Math.abs(i - r) <= 1} onDisk={onDisk} onPage={page} />
+        ))}
+        {rows.length > 0 && end && <p className="nh-end">{end}</p>}
+      </div>
+    </div>
+  );
+}
+
+/** What turning this title away is called, if it can be. */
+const awayWords = (item: HomeItem) => (item.play || item.person ? undefined : item.entry ? "Remove from Continue watching" : "Not interested");

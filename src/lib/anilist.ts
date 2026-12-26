@@ -777,13 +777,13 @@ export async function discoverAnime(opts: { genres?: string[]; tags?: string[]; 
   });
 }
 
-/** One page of a whole genre, for browsing past the few titles the shelves happen to hold. */
-export async function animeGenrePage(genre: string, sort: "featured" | "rating" | "year" | "title", page: number): Promise<Media[]> {
+/** One page of a whole genre, or of every genre, for browsing past the few titles the shelves happen to hold. */
+export async function animeGenrePage(genre: string | undefined, sort: "featured" | "rating" | "year" | "title", page: number): Promise<Media[]> {
   const order = { featured: "POPULARITY_DESC", rating: "SCORE_DESC", year: "START_DATE_DESC", title: "TITLE_ENGLISH" }[sort];
-  return cached(`anilist:genre:v1:${genre}:${sort}:${page}`, 3 * HOUR, async () => {
+  return cached(`anilist:genre:v1:${genre ?? ""}:${sort}:${page}`, 3 * HOUR, async () => {
     const d = await gql<{ Page?: { media?: AnilistMediaItem[] } }>(
-      `query($genre:String,$sort:[MediaSort],$page:Int){ Page(page:$page,perPage:30){ media(type:ANIME,genre:$genre,popularity_greater:2000,status_not_in:[NOT_YET_RELEASED,CANCELLED],isAdult:false,sort:$sort){ ${FIELDS} } } }`,
-      { genre, sort: [order], page },
+      `query(${genre ? "$genre:String," : ""}$sort:[MediaSort],$page:Int){ Page(page:$page,perPage:30){ media(type:ANIME,${genre ? "genre:$genre," : ""}popularity_greater:2000,status_not_in:[NOT_YET_RELEASED,CANCELLED],isAdult:false,sort:$sort){ ${FIELDS} } } }`,
+      { ...(genre ? { genre } : {}), sort: [order], page },
     );
     return (d.Page?.media ?? []).map(toMedia).filter((m) => !isUnreleasedMedia(m));
   });

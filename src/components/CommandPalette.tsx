@@ -9,6 +9,7 @@ import { groupDownloadedTitles, useDownloadedItems } from "../lib/downloads";
 import { useAllProgress } from "../lib/progress";
 import { playHref } from "../lib/play";
 import { useOpenPerson } from "../lib/person";
+import { personJob } from "../lib/personJob";
 import { isPersonQuery, matchParts, peekSearch, searchAll, searchPeople } from "../lib/search";
 import type { PersonHit } from "../lib/tmdb";
 import { rememberQuery, rememberTitle, useSearchHistory } from "../lib/history";
@@ -21,7 +22,6 @@ import { toggleList, useSaved, useWatchlist } from "../lib/watchlist";
 import { kindLabel, seedState } from "./Card";
 import { pushModalLayer } from "../lib/useModalFocusTrap";
 import { Icon } from "./Icon";
-import { personJob } from "./PeopleRow";
 
 interface Item {
   id: string;

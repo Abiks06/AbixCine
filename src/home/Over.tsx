@@ -1,10 +1,10 @@
 import { type CSSProperties, type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Icon } from "../../components/Icon";
-import { isTopModal, useModalFocusTrap } from "../../lib/useModalFocusTrap";
-import { calm } from "../../stage/calm";
+import { Icon } from "../components/Icon";
+import { isTopModal, useModalFocusTrap } from "../lib/useModalFocusTrap";
+import { calm } from "../stage/calm";
 
-/** What opens over the title page: a panel at the side, and a short list by a button. */
+/** What opens over a page of the new look: a panel at the side, and a short list by a button. */
 
 const LEAVE_MS = 200;
 /** Inside the app, so that the new look's type and measures reach it. */

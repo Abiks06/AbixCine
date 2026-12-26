@@ -5,6 +5,8 @@
  */
 import { useEffect, useMemo, useState } from "react";
 import { discoverAnime } from "../lib/anilist";
+import { GENRES, sameGenre } from "../lib/genre";
+import { savedProvider, saveProvider } from "../lib/provider";
 import { regionName, userRegion } from "../lib/region";
 import { genreTitles, hasTmdb, loadWatchProviders, localTitles, peekWatchProviders, providerTitles, tmdbGenreId, type WatchProvider } from "../lib/tmdb";
 import type { Lane } from "../lib/taste";
@@ -35,20 +37,11 @@ function LaneSwitch<T extends string>({ value, options, labels, onChange, label 
   );
 }
 
-const PROVIDER_KEY = "abx.provider.v1";
-const readProvider = () => {
-  try {
-    return Number(localStorage.getItem(PROVIDER_KEY)) || undefined;
-  } catch {
-    return undefined;
-  }
-};
-
 /** Streaming services sold in your country, and what's popular on the one you pick (remembered). */
 export function ProviderShelf({ kinds }: { kinds: readonly TmdbKind[] }) {
   const [setEl, near] = useNearViewport<HTMLElement>();
   const [kind, setKind] = useState<TmdbKind>(kinds[0]);
-  const [picked, setPicked] = useState<number | undefined>(readProvider);
+  const [picked, setPicked] = useState<number | undefined>(savedProvider);
   useEffect(() => {
     if (!kinds.includes(kind)) setKind(kinds[0]);
   }, [kinds, kind]);
@@ -81,11 +74,7 @@ export function ProviderShelf({ kinds }: { kinds: readonly TmdbKind[] }) {
               className={`provider ${active?.id === p.id ? "on" : ""}`}
               onClick={() => {
                 setPicked(p.id);
-                try {
-                  localStorage.setItem(PROVIDER_KEY, String(p.id));
-                } catch {
-                  /* private mode */
-                }
+                saveProvider(p.id);
               }}
             >
               <span className="provider-logo">{p.logo ? <img src={p.logo} alt="" loading="lazy" decoding="async" /> : p.name.slice(0, 1)}</span>
@@ -109,18 +98,6 @@ export function ProviderShelf({ kinds }: { kinds: readonly TmdbKind[] }) {
   );
 }
 
-export const GENRES: Record<Lane, string[]> = {
-  film: ["Action", "Adventure", "Animation", "Comedy", "Crime", "Documentary", "Drama", "Family", "Fantasy", "History", "Horror", "Music", "Mystery", "Romance", "Sci-Fi", "Thriller", "War", "Western"],
-  series: ["Action & Adventure", "Animation", "Comedy", "Crime", "Documentary", "Drama", "Family", "Mystery", "Sci-Fi & Fantasy", "War & Politics", "Western"],
-  anime: ["Action", "Adventure", "Comedy", "Drama", "Fantasy", "Horror", "Mecha", "Music", "Mystery", "Psychological", "Romance", "Sci-Fi", "Slice of Life", "Sports", "Supernatural", "Thriller"],
-};
-
-const matches = (tile: string, taste: string) => {
-  const a = tile.toLowerCase();
-  const b = taste.toLowerCase();
-  return a === b || a.split(" & ").includes(b) || b.split(" & ").includes(a);
-};
-
 /** Genre tiles, your genres first, each wearing art from a title in it; pick one for a row. */
 export function GenreShelf({ lanes, topGenres = [], pool = NONE }: { lanes: readonly Lane[]; topGenres?: readonly string[]; pool?: readonly Media[] }) {
   const [setEl, near] = useNearViewport<HTMLElement>();
@@ -132,14 +109,14 @@ export function GenreShelf({ lanes, topGenres = [], pool = NONE }: { lanes: read
 
   const tiles = useMemo(() => {
     const rank = (g: string) => {
-      const i = topGenres.findIndex((t) => matches(g, t));
+      const i = topGenres.findIndex((t) => sameGenre(g, t));
       return i < 0 ? 99 : i;
     };
     const names = [...GENRES[lane]].sort((a, b) => rank(a) - rank(b));
     const inLane = pool.filter((m) => (lane === "anime" ? m.key.startsWith("anilist:") : !m.key.startsWith("anilist:") && (lane === "film" ? m.kind === "movie" : m.kind === "tv")));
     const used = new Set<string>();
     return names.map((name) => {
-      const fits = (m: Media) => !used.has(m.key) && m.genres.some((g) => matches(name, g));
+      const fits = (m: Media) => !used.has(m.key) && m.genres.some((g) => sameGenre(name, g));
       // Wide art suits a wide tile; a poster only when nothing in the genre has any.
       const art = inLane.find((m) => m.backdrop && fits(m)) ?? inLane.find((m) => m.poster && fits(m));
       if (art) used.add(art.key);

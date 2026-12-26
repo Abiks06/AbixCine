@@ -9,6 +9,7 @@ export interface Known {
   seasons?: number;
   episodes?: number;
   trailer?: string;
+  overview?: string;
 }
 
 const AT_ONCE = 4;
@@ -20,7 +21,7 @@ const listeners = new Map<string, Set<() => void>>();
 const flying = new Set<string>();
 let queue: string[] = [];
 
-const trim = (d: MediaDetail): Known => ({ logo: d.logo, runtime: d.runtime, seasons: d.seasons?.length, episodes: d.episodeCount, trailer: d.trailerYouTubeId });
+const trim = (d: MediaDetail): Known => ({ logo: d.logo, runtime: d.runtime, seasons: d.seasons?.length, episodes: d.episodeCount, trailer: d.trailerYouTubeId, overview: d.overview });
 
 function keep(key: string, d: MediaDetail) {
   known.set(key, trim(d));
