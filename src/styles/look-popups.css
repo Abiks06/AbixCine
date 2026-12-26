@@ -55,6 +55,9 @@
 
 /* ---------- downloads ---------- */
 :where(.new-look) .topbar-dl { height: 44px; border-radius: 12px; }
+:where(.new-look) :is(.topbar-offline, .topbar-safe-gpu) { height: 44px; padding: 0 14px; gap: 8px; border: 0; border-radius: 12px; font-size: 14px; background: var(--mat-thin); color: var(--warn); }
+:where(.new-look) .topbar-offline:hover { background: var(--mat-thin-hi); }
+:where(.new-look) .topbar-offline i { box-shadow: none; }
 :where(.new-look) .topbar-dl.active { background-color: var(--mat-thin); color: var(--fg); }
 :where(.new-look) .topbar-dl:hover, :where(.new-look) .topbar-dl.on { box-shadow: none; background-color: var(--mat-thin-hi); }
 :where(.new-look) .topbar-dl.has-failed { box-shadow: none; }

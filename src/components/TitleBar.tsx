@@ -6,6 +6,7 @@ import { leaveGuest, useAuth } from "../lib/account";
 import { requestSignOut } from "../lib/signOut";
 import { useDownloadBadgeState } from "../lib/downloads";
 import { useOnlineStatus } from "../lib/online";
+import { say } from "../stage/look";
 import { updateSettings, useSettings, type Settings } from "../lib/settings";
 import { useSnapLayouts } from "../lib/snapLayouts";
 import { useSafeGraphicsMode } from "../lib/startup";
@@ -234,7 +235,7 @@ export function BarNotices() {
         <Link
           to="/library?tab=offline"
           className="topbar-offline"
-          title="No internet connection — local files and Downloads Vault still play"
+          title={say("No internet connection — local files and Downloads Vault still play", "No internet connection. What is on this PC still plays.")}
           viewTransition
         >
           <i aria-hidden /> <span className="tb-lbl">Offline</span>

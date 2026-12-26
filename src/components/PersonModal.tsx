@@ -5,7 +5,9 @@ import { anilistStaff } from "../lib/anilist";
 import { directedCredits } from "../lib/credits";
 import { fmtDate } from "../lib/format";
 import { tmdbPerson, type PersonDetail } from "../lib/tmdb";
+import { useOnlineStatus } from "../lib/online";
 import { useAsync } from "../lib/useAsync";
+import { say } from "../stage/look";
 import { isTopModal, useModalFocusTrap } from "../lib/useModalFocusTrap";
 import { useSlidingIndicator } from "../lib/useSlidingIndicator";
 import type { PersonTarget } from "../lib/person";
@@ -114,7 +116,12 @@ function PersonModalBody({ person, onClose }: { person: PersonTarget; onClose: (
   );
 
   const displayName = d?.name || person.name;
-  const displayPhoto = d?.photo || person.photo;
+  const online = useOnlineStatus();
+  const photo = d?.photo || person.photo;
+  const [badPhoto, setBadPhoto] = useState<string>();
+  const displayPhoto = photo === badPhoto ? undefined : photo;
+  // Opened from an address, there may be no name yet, or ever without a connection.
+  const them = displayName || "this person";
   const metaParts = [
     d?.knownFor || person.role,
     d?.birthday ? `Born ${fmtDate(d.birthday) ?? d.birthday}${d.deathday ? ` – ${fmtDate(d.deathday) ?? d.deathday}` : ""}` : null,
@@ -133,13 +140,13 @@ function PersonModalBody({ person, onClose }: { person: PersonTarget; onClose: (
         className="person-modal"
         role="dialog"
         aria-modal="true"
-        aria-label={`${displayName} filmography`}
+        aria-label={displayName ? `${displayName} filmography` : "Filmography"}
         tabIndex={-1}
       >
         <div className="pm-head">
           <div className="pm-profile">
             <div className="pm-avatar" style={displayPhoto ? { backgroundImage: `url(${displayPhoto})` } : undefined}>
-              {!displayPhoto && <span>{displayName[0] ?? "?"}</span>}
+              {displayPhoto ? <img src={displayPhoto} alt="" hidden onError={() => setBadPhoto(displayPhoto)} /> : <span>{displayName[0] ?? "?"}</span>}
             </div>
             <div className="pm-identity">
               <span className="overline">{person.source === "anilist" ? "Creator · Voice Cast" : "Cast & Crew"}</span>
@@ -206,16 +213,21 @@ function PersonModalBody({ person, onClose }: { person: PersonTarget; onClose: (
             <div className="pm-grid">{shown.map(card)}</div>
           ) : upcoming.length ? null : (
             <div className="pm-empty">
-              <p>No detailed filmography is cached for {displayName} yet.</p>
-              <button
+              <p>
+                {!online ? "You're offline. Their titles appear here once you're connected."
+                  : res.error ? `Couldn't load what ${them} made.`
+                  : say(`No detailed filmography is cached for ${them} yet.`, `There is nothing listed for ${them} yet.`)}
+              </p>
+              {online && Boolean(res.error) && <button type="button" className="btn glass sm" onClick={res.reload}>Try again</button>}
+              {online && displayName && <button
                 type="button"
                 className="btn glass sm"
                 onClick={() => {
                   nav(`/search?q=${encodeURIComponent(displayName)}`, { viewTransition: true });
                 }}
               >
-                <Icon name="search" size={14} /> Search catalog for {displayName}
-              </button>
+                <Icon name="search" size={14} /> {say("Search catalog for", "Search for")} {displayName}
+              </button>}
             </div>
           )}
           {upcoming.length > 0 && activeFilter === "all" && (

@@ -81,7 +81,7 @@ export function LogoMark({ size = 26 }: { size?: number }) {
 export function ScreenMark({ picture, className = "" }: { picture?: string; className?: string }) {
   return (
     <span className={`screen-mark ${className}`}>
-      <i style={picture ? { backgroundImage: `url(${picture})` } : undefined} aria-hidden />
+      <i style={picture ? { ["--picture" as string]: `url("${picture}")` } : undefined} aria-hidden />
       <span>AbixCine</span>
     </span>
   );
