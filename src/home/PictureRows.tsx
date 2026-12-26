@@ -104,6 +104,8 @@ interface Props {
   online: boolean;
   /** The row in use holds still while others arrive (see `holdRow`). */
   holds: boolean;
+  /** There is only ever one row, so no room is kept for the next. */
+  single?: boolean;
   /** Rows whose titles can be turned away. */
   offered: ReadonlySet<string>;
   over?: Over;
@@ -126,7 +128,7 @@ interface Props {
  * keys, a finger or a controller moves through the rows; resting on a title is enough to see what it
  * is. Home, Films, Series, Anime and Search are all this.
  */
-export function PictureRows({ name, scope, rows: fresh, order, loading, online, holds, offered, over, tools, notice, none, end, quiet, onOpen, onSettled }: Props) {
+export function PictureRows({ name, scope, rows: fresh, order, loading, online, holds, single, offered, over, tools, notice, none, end, quiet, onOpen, onSettled }: Props) {
   useStagePage();
   // Without internet only what plays from this PC may stay, so nothing is held.
   const { rows, r, at, settled, go, leave, comeBack } = usePlace(scope, fresh, order, holds && online, offered);
@@ -242,7 +244,7 @@ export function PictureRows({ name, scope, rows: fresh, order, loading, online, 
       for (const n of [items[i + 1], items[i - 1], items[i + 2], rows[r + 1]?.items[at[r + 1]]]) if (n) prepareForStage(n.media);
       // The cards in view get their lettering, and landing on one shows everything at once. Anime has
       // none, and its details take several requests each: only the one they rest on.
-      const near = [items[i], items[i + 1], items[i - 1], ...items.slice(i + 2, i + 7), ...(rows[r + 1]?.items.slice(at[r + 1], at[r + 1] + 5) ?? [])];
+      const near = [items[i], items[i + 1], items[i - 1], ...items.slice(i + 2, i + 7), ...(rows[r + 1]?.items.slice(at[r + 1], at[r + 1] + 7) ?? [])];
       wantDetails([...(shown.person ? [] : [shown.media.key]), ...near.flatMap((x) => (x?.media.key.startsWith("tmdb:") ? [x.media.key] : []))]);
     }, 260);
     return () => {
@@ -388,7 +390,7 @@ export function PictureRows({ name, scope, rows: fresh, order, loading, online, 
   const known = useKnown(shownKey ?? "");
 
   return (
-    <div className={`nh ${aside ? "aside" : ""}`} ref={root} data-own-arrows>
+    <div className={`nh ${aside ? "aside" : ""} ${!single && (rows.length > 1 || loading) ? "pair" : ""}`} ref={root} data-own-arrows>
       <h1 className="sr">{name}</h1>
       {shown && <Preview id={walled || quiet ? undefined : known?.trailer} title={shown.media.title} />}
       {walled && over && <Suspense>{over.draw({ current: current?.media, onNear, onGone })}</Suspense>}

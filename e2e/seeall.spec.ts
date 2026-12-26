@@ -66,6 +66,8 @@ test("See all steps back to the wall, opens a title from it, and comes back to t
   await page.mouse.down();
   await page.mouse.move(300, 380, { steps: 6 });
   await page.mouse.up();
+  // The title went along under the mouse. Another one is where it was.
+  await page.mouse.move(720, 410, { steps: 3 });
   await expect(name(page)).not.toHaveText(next);
   await expect(page).toHaveURL(/\?all/); // a drag is not a click
 
@@ -74,6 +76,39 @@ test("See all steps back to the wall, opens a title from it, and comes back to t
   await expect(hero(page)).toHaveAccessibleName(first);
   await expect(page.locator(".nh-card.on")).toBeFocused();
   await expect(name(page)).toHaveCount(0);
+  expect(world.errors).toEqual([]);
+});
+
+test("a wider window shows more titles, and a tall one the next row as well", async ({ page, world }) => {
+  await fill(page);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto("/");
+  await expect(hero(page)).toBeVisible();
+  const whole = () =>
+    page.locator(".nh-card").evaluateAll((all) => all.filter((c) => {
+      const b = c.getBoundingClientRect();
+      return b.width > 0 && b.left >= 0 && b.right <= innerWidth && b.top >= 0 && b.bottom <= innerHeight;
+    }).length);
+  await expect.poll(whole).toBeGreaterThanOrEqual(4);
+  expect(await whole()).toBeLessThan(8);
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await expect.poll(whole).toBeGreaterThanOrEqual(11);
+  // The title and its buttons still have their place between what is above and the rows.
+  const box = async (sel: string) => (await page.locator(sel).first().boundingBox())!;
+  const fits = async (above: string) => {
+    const [bar, name, buttons, row] = [await box(above), await box(".nh-info .nh-title"), await box(".nh-info .nh-acts"), await box(".nh-row.on")];
+    return bar.y + bar.height <= name.y && buttons.y + buttons.height <= row.y;
+  };
+  for (const [width, height] of [[1920, 1080], [1536, 864], [1920, 900]]) {
+    await page.setViewportSize({ width, height });
+    await expect.poll(() => fits(".topbar"), `${width} by ${height}`).toBe(true);
+  }
+  await page.goto("/#/movies");
+  await expect(hero(page)).toBeVisible();
+  for (const [width, height] of [[1920, 1080], [1536, 864], [1920, 900]]) {
+    await page.setViewportSize({ width, height });
+    await expect.poll(() => fits(".nh-tools .nt-pick"), `Films, ${width} by ${height}`).toBe(true);
+  }
   expect(world.errors).toEqual([]);
 });
 

@@ -160,6 +160,7 @@ export function NewSearch() {
       loading={busy && !found}
       online={online}
       holds={false}
+      single
       offered={NOTHING}
       over={found?.titles.length ? over : undefined}
       quiet={typing}
