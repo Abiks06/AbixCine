@@ -584,6 +584,18 @@ describe("When something is missing", () => {
   });
 });
 
+it("undoes no step because of where the rows were a moment before", async () => {
+  await open(FILM, film({ related: [other(1), other(2)], cast: [{ id: 1, name: "Ada" }] }));
+  const box = document.querySelector<HTMLElement>(".nh-rows")!;
+  expect(document.querySelectorAll(".nh-row").length).toBeGreaterThan(1);
+  await act(async () => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
+  await act(async () => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
+  expect(document.querySelector(".nh-row.on")!.getAttribute("data-r")).toBe("1");
+  await act(async () => void box.dispatchEvent(new Event("scroll")));
+  await settle(130);
+  expect(document.querySelector(".nh-row.on")!.getAttribute("data-r")).toBe("1");
+});
+
 describe("the list", () => {
   it("has a test for each of its lines", () => {
     expect(tested).toEqual([...lines.keys()]);

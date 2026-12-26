@@ -5,6 +5,7 @@ import { CatalogActions } from "../../components/CatalogNeeded";
 import { Icon } from "../../components/Icon";
 import { TrailerModal } from "../../components/TrailerModal";
 import { wantDetails } from "../../home/details";
+import { useFinger } from "../../home/finger";
 import { carryOver, useShadeFor } from "../../home/Info";
 import { WheelSteps } from "../../home/place";
 import { Preview, somethingOpen } from "../../home/Preview";
@@ -111,6 +112,7 @@ function Open({ t, id }: { t: TitleModel; id: string }) {
 
   // A row that arrived above the one they are on pushes it down: follow without a movement.
   const before = useRef<{ row?: RowId }>();
+  const finger = useFinger();
   useLayoutEffect(() => {
     const el = box.current;
     const to = el?.children[r] as HTMLElement | undefined;
@@ -119,7 +121,8 @@ function Open({ t, id }: { t: TitleModel; id: string }) {
     const moved = before.current && before.current.row !== row;
     before.current = { row };
     if (Math.abs(el.scrollTop - to.offsetTop) > 1) el.scrollTo({ top: to.offsetTop, behavior: moved && !calm() ? "smooth" : "instant" });
-  }, [r, row, rows.length]);
+    finger.ours();
+  }, [r, row, rows.length, finger]);
   useEffect(() => {
     const el = box.current!;
     const ro = new ResizeObserver(() => el.scrollTo({ top: (el.children[r] as HTMLElement | undefined)?.offsetTop ?? 0, behavior: "instant" }));
@@ -255,8 +258,6 @@ function Open({ t, id }: { t: TitleModel; id: string }) {
     root.current?.querySelector<HTMLElement>(".nh-acts button")?.focus({ preventScroll: true });
   }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const settle = useRef<ReturnType<typeof setTimeout>>();
-  useEffect(() => () => clearTimeout(settle.current), []);
   const rowOf = (target: EventTarget) => {
     const el = (target as HTMLElement).closest<HTMLElement>(".nh-row");
     return el ? rows[Number(el.dataset.r)] : undefined;
@@ -283,6 +284,8 @@ function Open({ t, id }: { t: TitleModel; id: string }) {
       <div
         className="nh-rows"
         ref={box}
+        {...finger.touches}
+        onPointerDownCapture={finger.down}
         onFocus={(e) => {
           const to = rowOf(e.target);
           // Also when it is the first row, where they are without having chosen it: Back returns to it.
@@ -317,15 +320,14 @@ function Open({ t, id }: { t: TitleModel; id: string }) {
         onScroll={(e) => {
           if (e.target !== e.currentTarget) return;
           const el = e.currentTarget;
-          clearTimeout(settle.current);
-          // A finger moved it: the row it stopped on is the one they are on.
-          settle.current = setTimeout(() => {
+          finger.rests((byFinger) => {
             const all = [...el.children] as HTMLElement[];
-            const i = all.reduce((best, c, n) => (Math.abs(c.offsetTop - el.scrollTop) < Math.abs(all[best].offsetTop - el.scrollTop) ? n : best), 0);
+            // The browser moves them too, to show what has the focus: then they go back to where they were.
+            const i = !byFinger ? now.current.r : all.reduce((best, c, n) => (Math.abs(c.offsetTop - el.scrollTop) < Math.abs(all[best].offsetTop - el.scrollTop) ? n : best), 0);
             const to = now.current.rows[i];
             if (to && i !== now.current.r) setRow(to);
-            else if (Math.abs(el.scrollTop - all[i].offsetTop) > 1) el.scrollTo({ top: all[i].offsetTop, behavior: calm() ? "instant" : "smooth" });
-          }, 90);
+            else if (all[i] && Math.abs(el.scrollTop - all[i].offsetTop) > 1) el.scrollTo({ top: all[i].offsetTop, behavior: calm() ? "instant" : "smooth" });
+          });
         }}
       >
         {rows.map((which) => {
