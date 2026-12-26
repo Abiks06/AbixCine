@@ -29,7 +29,7 @@ same number, and fails when a line has no test.
 | 14 | How far they are, and minutes left | First view: a line in the button, and the minutes |
 | 15 | My List | First view |
 | 16 | Sub or dub | First view, for anime |
-| 17 | Back | First view, top left |
+| 17 | Back | The top bar's first button, on every page |
 | 18 | Download, with quality, format and server | More |
 | 19 | Servers: their quality, and playing from one of them | More, "Quality and servers". Looks for servers only once it is opened |
 | 20 | Why there are no servers, and "Check anyway" | More, "Quality and servers" |

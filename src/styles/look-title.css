@@ -23,9 +23,6 @@
 .nt-cards.swap .nh-line { transition: opacity 0.2s; }
 .nt-cards.out .nh-line { opacity: 0.25; }
 
-.nt-back { position: absolute; z-index: 3; left: calc(var(--gut) - 12px); top: calc(var(--top) + 4px); display: flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 14px 0 8px; border-radius: 12px; font-weight: 600; text-shadow: 0 0 14px var(--stage-shade), 0 0 3px var(--stage-shade); transition: background-color 0.2s; }
-.nt-back svg { filter: drop-shadow(0 0 5px var(--stage-shade)); }
-.nt-back:hover { background-color: var(--mat-thin); }
 
 /* First view */
 .nt .nh-play:disabled, .nt .nh-side:disabled { opacity: 0.6; cursor: default; }
@@ -182,7 +179,6 @@
 @media (max-height: 680px) {
   .nt { --tall: 0px; }
   .ne-about { display: none; }
-  .nt-back { top: calc(var(--top) - 8px); }
   .nt .nh-plot { -webkit-line-clamp: 1; min-height: 1.5em; }
 }
 @media (max-height: 560px) { .nt .sd :is(button, .th2) { height: 36px; } }

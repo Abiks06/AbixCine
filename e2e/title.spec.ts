@@ -117,7 +117,7 @@ test("nothing overlaps, whatever the window's height", async ({ page }) => {
   for (const [width, height] of [[900, 600], [1100, 700], [1280, 720], [1280, 781], [1280, 800], [1280, 861], [1920, 1080]]) {
     await page.setViewportSize({ width, height });
     // The whole height the lettering may take, not only what this title's name takes of it.
-    const order = [".nt-back", ".nh-title", ".nh-facts", ".nh-plot", ".nh-play", ".nt-head", ".nh-row.on .nh-pic"];
+    const order = [".topbar", ".nh-title", ".nh-facts", ".nh-plot", ".nh-play", ".nt-head", ".nh-row.on .nh-pic"];
     await expect
       .poll(async () => {
         const at = await Promise.all(order.map((s) => box(page.locator(s).first())));

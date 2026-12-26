@@ -76,7 +76,6 @@ const Waiting = () => (
 
 function Open({ t, id }: { t: TitleModel; id: string }) {
   const { d, ready, season, saga } = t;
-  const nav = useNavigate();
   const popped = useNavigationType() === NavigationType.Pop;
   const [was] = useState<Left>(() => (popped && left.get(id)) || { at: {} });
   const root = useRef<HTMLDivElement>(null);
@@ -194,11 +193,11 @@ function Open({ t, id }: { t: TitleModel; id: string }) {
       const cards = box.current?.children[r]?.querySelector(".nh-line")?.children;
       if (ends != null) return void (cards && focusCard(r, ends < 0 ? cards.length - 1 : 0));
       // From the top of the window down to the row's own tools. The cards come after them.
-      const lines = [document.querySelector(".topbar"), el.querySelector(".nt-back"), el.querySelector(".nh-acts"), box.current?.children[r]?.querySelector(".nt-head")].filter(Boolean) as HTMLElement[];
+      const lines = [document.querySelector(".topbar"), el.querySelector(".nh-acts"), box.current?.children[r]?.querySelector(".nt-head")].filter(Boolean) as HTMLElement[];
       const within = (line: HTMLElement) => (line.matches("button") ? [line] : [...line.querySelectorAll<HTMLElement>("a[href], button:not(:disabled), input")]).filter((b) => b.offsetWidth && b.tabIndex >= 0);
       const up = (from: number) => {
         for (let i = from; i >= 0; i--) {
-          const to = i === 0 ? lines[0]?.querySelector<HTMLElement>("nav a.active, nav a") : within(lines[i])[0];
+          const to = i === 0 ? lines[0]?.querySelector<HTMLElement>(".lb-back, nav a") : within(lines[i])[0];
           if (to) return to.focus({ preventScroll: true });
         }
       };
@@ -275,9 +274,6 @@ function Open({ t, id }: { t: TitleModel; id: string }) {
 
   return (
     <div className={`nh nt ${season || (!ready && !t.film) ? "shows" : ""}`} ref={root} data-own-arrows>
-      <button type="button" className="nt-back" onClick={() => (((window.history.state as { idx?: number } | null)?.idx ?? 0) > 0 ? nav(-1) : nav("/"))}>
-        <Icon name="back" size={20} /> Back
-      </button>
       <Preview id={panel || trailer ? undefined : d.trailerYouTubeId} title={d.title} />
       <First t={t} onMore={() => setPanel("more")} />
       {!ready && !t.failure && <Waiting />}

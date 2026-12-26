@@ -70,6 +70,7 @@ vi.mock("../../components/DownloadControl", () => ({
 }));
 
 const { NewTitle } = await import("./TitlePage");
+const { Back } = await import("../../home/TopBar");
 const { __setDownloadsStateForTest } = await import("../../lib/downloads");
 const { getAllProgress, removeProgress, restoreProgress } = await import("../../lib/progress");
 
@@ -99,7 +100,7 @@ function Where() {
 const settle = (ms = 20) => act(() => new Promise<void>((r) => setTimeout(r, ms)));
 async function open(key: string, detail: unknown = world.detail, query = "", state?: unknown) {
   world.detail = detail;
-  const router = createMemoryRouter([{ path: "/title/:key", element: <NewTitle /> }, { path: "*", element: <Where /> }], { initialEntries: [{ pathname: `/title/${encodeURIComponent(key)}`, search: query, state }] });
+  const router = createMemoryRouter([{ path: "/title/:key", element: <><Back /><NewTitle /></> }, { path: "*", element: <Where /> }], { initialEntries: [{ pathname: `/title/${encodeURIComponent(key)}`, search: query, state }] });
   root = createRoot(document.body.appendChild(document.createElement("div")));
   await act(async () => root.render(<RouterProvider router={router} />));
   await settle();

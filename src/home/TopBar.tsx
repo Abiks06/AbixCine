@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Link, NavLink, useLocation } from "react-router-dom";
+import { type MouseEvent, useEffect, useMemo, useRef, useState } from "react";
+import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { DownloadsPopover } from "../components/DownloadsPopover";
 import { Icon } from "../components/Icon";
 import { AccountMenu, appWindow, BarNotices, NAV, showWindowButtons, useVaultBadge, WindowButtons } from "../components/TitleBar";
@@ -41,6 +41,23 @@ function LiveMark() {
   return <canvas ref={canvas} width={MARK_W} height={MARK_H} aria-hidden />;
 }
 
+/** Out of wherever they are, always in the same corner. Someone who began on this page is led Home. */
+export function Back() {
+  const { pathname } = useLocation();
+  const nav = useNavigate();
+  const behind = ((window.history.state as { idx?: number } | null)?.idx ?? 0) > 0;
+  const leave = (e: MouseEvent<HTMLButtonElement>) => {
+    e.currentTarget.blur(); // the page they return to puts them on the title they left from
+    if (behind) nav(-1);
+    else nav("/");
+  };
+  return (
+    <button type="button" className="lb-back" aria-label="Back" title="Back" disabled={!behind && pathname === "/"} onClick={leave}>
+      <Icon name="back" size={22} />
+    </button>
+  );
+}
+
 /**
  * The top bar of the new look: where to go on the left, everything else on the right. Colours are
  * chosen in Settings, so the button for them isn't up here.
@@ -68,6 +85,7 @@ export function TopBar({ onOpenPalette }: { onOpenPalette: () => void }) {
       data-tauri-drag-region
       onDoubleClick={(e) => (e.target as HTMLElement).hasAttribute("data-tauri-drag-region") && w?.toggleMaximize()}
     >
+      <Back />
       <Link to="/" className="lb-mark" viewTransition aria-label="AbixCine home" title="AbixCine">
         <LiveMark />
         <span>AbixCine</span>

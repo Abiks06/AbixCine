@@ -24,7 +24,7 @@ test.beforeEach(async ({ page }) => {
     const one = path.match(/^\/3\/movie\/(\d+)$/);
     if (one) {
       const n = Number(one[1]) - 500;
-      return send({ ...(DUNE.find((d) => d.id === n + 500) ?? film(n)), genres: [{ id: 18, name: "Drama" }], runtime: 101, status: "Released", credits: { cast: [], crew: [] }, images: { logos: [] }, videos: { results: [] }, recommendations: { results: [] }, similar: { results: [] }, release_dates: { results: [] }, external_ids: {} });
+      return send({ ...(DUNE.find((d) => d.id === n + 500) ?? film(n, n >= 260 ? `Scare ${Math.floor((n - 240) / 20)} ${((n - 240) % 20) + 1}` : undefined)), genres: [{ id: 18, name: "Drama" }], runtime: 101, status: "Released", credits: { cast: [], crew: [] }, images: { logos: [] }, videos: { results: [] }, recommendations: { results: [] }, similar: { results: [] }, release_dates: { results: [] }, external_ids: {} });
     }
     if (path === "/3/person/77") return send({ id: 77, name: PERSON.name, known_for_department: "Directing", combined_credits: { cast: [], crew: [] } });
     if (path === "/3/search/multi") return send({ results: /dune/i.test(url.searchParams.get("query")!) ? [...DUNE, PERSON] : /denis/i.test(url.searchParams.get("query")!) ? [PERSON] : [] });
@@ -150,4 +150,25 @@ test("nothing covers anything else in the smallest window", async ({ page }) => 
     });
     expect(Math.min(gaps.words, gaps.row, gaps.right)).toBeGreaterThanOrEqual(0);
   }
+});
+
+test("Back is in the same place on every page, and leads out of it", async ({ page, world }) => {
+  await page.goto("/#/");
+  const back = page.getByRole("button", { name: "Back", exact: true });
+  // Nothing is behind the page the app opens on.
+  await expect(back).toBeDisabled();
+  const at = await back.boundingBox();
+  for (const link of ["Films", "Library", "Settings"]) {
+    await page.locator(".topbar").getByRole("link", { name: new RegExp(`^${link}`) }).click();
+    await expect(back).toBeEnabled();
+    expect(await back.boundingBox()).toEqual(at);
+  }
+  await expect(page).toHaveURL(/#\/settings/);
+  await back.click();
+  await expect(page).toHaveURL(/#\/library/);
+  await back.click();
+  await expect(page).toHaveURL(/#\/movies/);
+  await back.click();
+  await expect(page).toHaveURL(/#\/$/);
+  expect(world.errors).toEqual([]);
 });

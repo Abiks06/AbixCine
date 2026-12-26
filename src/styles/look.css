@@ -47,6 +47,10 @@
 /* ---------- top bar ---------- */
 .topbar.lb { padding-left: var(--gut); justify-content: flex-start; gap: clamp(16px, 2.4vw, 40px); font: 500 15px/1 var(--f-look); }
 .topbar.lb.on-picture::before { display: none; }
+.lb-back { flex: none; width: 44px; height: 44px; margin: 0 calc(clamp(16px, 2.4vw, 40px) * -1 + 12px) 0 -6px; border-radius: 50%; display: grid; place-items: center; color: var(--fg); background-color: var(--mat-thin); transition: background-color 0.2s, opacity 0.2s, transform 0.12s; }
+.lb-back:hover { background-color: var(--mat-thin-hi); }
+.lb-back:active { transform: scale(0.94); }
+.lb-back:disabled { opacity: 0.35; background-color: transparent; cursor: default; }
 .lb-mark { display: flex; align-items: center; gap: 10px; min-height: 44px; flex: none; font-size: 19px; font-weight: 700; letter-spacing: -0.03em; }
 .lb-mark canvas { width: 39px; height: 27px; border-radius: 7px; background: linear-gradient(140deg, var(--tone), var(--tone-deep)); box-shadow: 0 0 0 2px var(--tone); transition: box-shadow 0.7s; }
 .lb-nav { display: flex; flex: none; gap: clamp(2px, 0.6vw, 10px); }
@@ -221,11 +225,13 @@
 @media (max-width: 1100px) {
   .lb-mark span { display: none; }
   .topbar.lb { gap: 14px; }
+  .lb-back { margin-right: -4px; }
   .lb-all { padding: 0; }
   .lb-all span { display: none; }
 }
 @media (max-width: 760px) {
   .topbar.lb { padding-left: 14px; gap: 6px; font-size: 14px; }
+  .lb-back { width: 38px; margin-left: -8px; }
   .lb-nav { gap: 0; }
   .lb-nav a { padding: 0 7px; }
   .lb-icon, .lb-tools .topbar-icon { width: 38px; }
