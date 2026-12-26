@@ -76,7 +76,7 @@ test("a genre, all of its films side by side, one of them, and Back to the same 
   await expect(page).toHaveURL(/genre=Horror/);
   await expect(hero(page)).toHaveAccessibleName("Scare 1 1");
 
-  await page.locator(".topbar").getByRole("button", { name: "See all films" }).click();
+  await page.locator(".topbar").getByRole("button", { name: "All films" }).click();
   const cards = page.locator(".nh-all .nh-card");
   await expect(page.getByRole("heading", { name: "Horror films", level: 2 })).toBeVisible();
   await expect(cards.first()).toBeFocused();

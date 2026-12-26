@@ -198,7 +198,7 @@ export function NewSearch() {
                   {t.label} <small>{count(t.id)}</small>
                 </button>
               ))}
-              <button type="button" className="nb-tab" onClick={show}><Icon name="grid" size={18} /> See all</button>
+              <button type="button" className="nb-tab" onClick={show}><Icon name="grid" size={18} /> All results</button>
             </div>
           ) : (
             empty && online && history.queries.length > 0 && (
@@ -241,7 +241,7 @@ export function NewSearch() {
           </>
         )
       }
-      end={found && online && <>That's everything for “{found.q}”. {titles.length > 0 && <button type="button" onClick={show}>See all {titles.length} side by side</button>}</>}
+      end={found && online && <>That's everything for “{found.q}”. {titles.length > 0 && <button type="button" onClick={show}>All {titles.length} side by side</button>}</>}
     />
   );
 }

@@ -23,7 +23,7 @@ export const RowCard = memo(function RowCard({ item, i, on, tab, onDisk, inList 
   /** The one Tab lands on in this row. */
   tab: boolean;
   onDisk: boolean;
-  /** Under My list everything is saved: no mark needed. */
+  /** Under My List everything is saved: no mark needed. */
   inList: boolean;
 }) {
   const { media, entry, play } = item;
@@ -35,7 +35,7 @@ export const RowCard = memo(function RowCard({ item, i, on, tab, onDisk, inList 
   const logo = badLogo ? undefined : known?.logo ?? media.logo;
   const note = noteFor(item) ?? [media.year, kindLabel(media.kind, media.format)].filter(Boolean).join(", ");
   const part = entry && !play && !entry.upNext && entry.duration > 0 ? Math.min(1, Math.max(0.04, entry.position / entry.duration)) : 0;
-  const marks = [onDisk && note !== "On this PC" && "on this PC", saved && "on My list"].filter(Boolean).join(", ");
+  const marks = [onDisk && note !== "On this PC" && "on this PC", saved && "in My List"].filter(Boolean).join(", ");
   return (
     <Link
       to={`/title/${encodeKey(media.key)}`}

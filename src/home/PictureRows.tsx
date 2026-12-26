@@ -266,7 +266,7 @@ export function PictureRows({ name, scope, rows: fresh, order, loading, online, 
         if (removed) restoreProgress(removed);
         comeBack(media.key);
       };
-      toast(`Removed “${media.title}” from Continue watching`, { icon: "x", action: { label: "Undo", run: undo } });
+      toast(`Removed “${media.title}” from Next up`, { icon: "x", action: { label: "Undo", run: undo } });
     } else {
       dismissRecommendation(media);
       const undo = () => {
@@ -496,4 +496,4 @@ export function PictureRows({ name, scope, rows: fresh, order, loading, online, 
 }
 
 /** What turning this title away is called, if it can be. */
-const awayWords = (item: HomeItem) => (item.play || item.person ? undefined : item.entry ? "Remove from Continue watching" : "Not interested");
+const awayWords = (item: HomeItem) => (item.play || item.person ? undefined : item.entry ? "Remove from Next up" : "Not interested");

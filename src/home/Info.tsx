@@ -64,7 +64,7 @@ export function Info({ item, way, offline, onAway, awayLabel, onOpen }: {
     lengthOf(media, known) || kindLabel(media.kind, media.format),
     why ? undefined : media.genres[0],
   ].filter(Boolean);
-  const more = isFilm(media) ? "More" : "Episodes";
+  const more = isFilm(media) ? "Details" : "Episodes";
   const step = (n: number) => ({ "--n": n }) as CSSProperties;
 
   return (
@@ -98,11 +98,11 @@ export function Info({ item, way, offline, onAway, awayLabel, onOpen }: {
             if (!saved) burst(e.currentTarget);
             toggleList(media);
           }}
-          aria-label={saved ? "Remove from My list" : "Add to My list"}
+          aria-label={saved ? "Remove from My List" : "Add to My List"}
           aria-pressed={saved}
-          title={saved ? "On My list" : "Add to My list"}
+          title={saved ? "In My List" : "Add to My List"}
         >
-          <Icon name={saved ? "check" : "plus"} size={22} />
+          <Icon name={saved ? "bookmarkOn" : "plus"} size={22} />
         </button>
         <Link className="nh-side word" to={`/title/${encodeKey(media.key)}`} state={{ ...seedState(media), morph: "title" }} viewTransition onClick={() => { onOpen?.(item); carryOver(); }}>
           {more}

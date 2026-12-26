@@ -32,6 +32,7 @@ import { Icon } from "./Icon";
 import { RateButtons } from "./RateButtons";
 import { TitleArt } from "./TitleArt";
 import { TrailerModal } from "./TrailerModal";
+import { say } from "../stage/look";
 
 const LazySmartSource = lazy(() => import("./SmartSource").then((m) => ({ default: m.SmartSource })));
 // Downloads pull in the whole source layer; the drawer loads it when it first opens, not at startup.
@@ -287,7 +288,7 @@ function DrawerBody({ media, closing, over }: { media: Media; closing: boolean; 
                   aria-label={saved ? "Remove from My List" : "Add to My List"}
                   title={saved ? "In My List" : "Add to My List"}
                 >
-                  <Icon name={saved ? "check" : "plus"} size={16} />
+                  <Icon name={saved ? say("check", "bookmarkOn") : "plus"} size={16} />
                 </button>
                 {!unreleased && <RateButtons media={d} aliases={[key, d.canonicalKey]} size="sm" />}
               </div>

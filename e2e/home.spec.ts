@@ -70,7 +70,7 @@ test("a click in the new Home's row opens its title, and what was removed can co
   await turnOn(page);
   await page.goto("/");
   await expect(inWindow(page)).toHaveAccessibleName(FILM.title);
-  await page.getByRole("button", { name: "Remove from Continue watching" }).click();
+  await page.getByRole("button", { name: "Remove from Next up" }).click();
   await expect(inWindow(page)).not.toHaveAccessibleName(FILM.title);
   await page.getByRole("button", { name: "Undo" }).click();
   await expect(inWindow(page)).toHaveAccessibleName(FILM.title);

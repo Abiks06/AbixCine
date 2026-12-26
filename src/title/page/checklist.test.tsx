@@ -161,7 +161,7 @@ describe("What it is", () => {
   });
   line(3, async () => {
     await open(FILM, film({ certification: "15" }));
-    expect(facts().slice(0, 4)).toEqual(["2020", "15", "★ 7.9", "2h 0m"]);
+    expect(facts().slice(0, 4)).toEqual(["2020", "2h 0m", "★ 7.9", "15"]);
     await act(async () => root.unmount());
     await open(SHOW, show());
     expect(facts()).toEqual(expect.arrayContaining(["2020", "2 seasons", "48 min episodes"]));
@@ -254,7 +254,7 @@ describe("What can be done with it", () => {
   });
   line(15, async () => {
     await open(FILM);
-    await press("Add to My list");
+    await press("Add to My List");
     expect(did.list).toHaveBeenCalledWith(expect.objectContaining({ key: FILM }));
   });
   line(16, async () => {

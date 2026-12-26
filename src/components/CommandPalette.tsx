@@ -22,6 +22,7 @@ import { toggleList, useSaved, useWatchlist } from "../lib/watchlist";
 import { kindLabel, seedState } from "./Card";
 import { pushModalLayer } from "../lib/useModalFocusTrap";
 import { Icon } from "./Icon";
+import { say } from "../stage/look";
 
 interface Item {
   id: string;
@@ -480,7 +481,7 @@ function Preview({ m }: { m: Media }) {
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => toggleList(m)}
           >
-            <Icon name={saved ? "check" : "plus"} size={13} /> {saved ? "In My List" : "Add to My List"}
+            <Icon name={saved ? say("check", "bookmarkOn") : "plus"} size={13} /> {saved ? "In My List" : "Add to My List"}
           </button>
         </div>
       </div>

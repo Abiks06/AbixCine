@@ -297,13 +297,13 @@ describe("Films, Series and Anime", () => {
   });
   line(12, async () => {
     await open("/movies");
-    await press("See all films", document.querySelector(".topbar")!);
+    await press("All films", document.querySelector(".topbar")!);
     expect(where()).toBe("/movies?all");
     expect(cards(grid()!)).toHaveLength(20);
     await key("Escape");
     expect(where()).toBe("/movies");
     expect(grid()).toBeNull();
-    await press("See all films", document.querySelector(".nh-end")!);
+    await press("All films", document.querySelector(".nh-end")!);
     expect(grid()).toBeTruthy();
     await press("Close all films");
     await act(async () => void document.querySelector(".nh")!.dispatchEvent(Object.defineProperty(new WheelEvent("wheel", { deltaY: 100, bubbles: true, cancelable: true }), "ctrlKey", { value: true })));
@@ -476,7 +476,7 @@ describe("Search", () => {
     await open("/search");
     await type("dune");
     await key("ArrowRight", rowOf(/^Results/)!);
-    await press("Add to My list");
+    await press("Add to My List");
     expect(did.list).toHaveBeenCalledWith(expect.objectContaining({ title: "Dune" }));
     await press("Play");
     expect(where()).toMatch(/^\/watch\/tmdb:movie:1/);
@@ -600,7 +600,7 @@ describe("Beyond the old pages", () => {
   it("puts all results side by side, and Escape leads back to the same row", async () => {
     await open("/search");
     await type("dune");
-    await press("See all", document.querySelector(".nb-tabs")!);
+    await press("All results", document.querySelector(".nb-tabs")!);
     expect(cards(grid()!)).toEqual(["Dune", "Dune: Prophecy", "Dune Runner"]);
     await key("Escape");
     expect(grid()).toBeNull();

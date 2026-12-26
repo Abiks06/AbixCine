@@ -394,9 +394,9 @@ function First({ t, onMore }: { t: TitleModel; onMore: () => void }) {
   // In a small window only the first line of these shows: the order is by how much they help to choose.
   const facts = [
     d.year,
-    d.certification,
-    d.rating ? `★ ${d.rating.toFixed(1)}` : null,
     t.length,
+    d.rating ? `★ ${d.rating.toFixed(1)}` : null,
+    d.certification,
     !t.film && d.runtime && `${d.runtime} min episodes`,
     t.film && t.endsAt && endsWords(t.endsAt),
     t.hotRank?.label,
@@ -438,11 +438,11 @@ function First({ t, onMore }: { t: TitleModel; onMore: () => void }) {
             if (!saved) burst(e.currentTarget);
             t.toggleSaved();
           }}
-          aria-label={saved ? "Remove from My list" : "Add to My list"}
+          aria-label={saved ? "Remove from My List" : "Add to My List"}
           aria-pressed={saved}
-          title={saved ? "On My list" : "Add to My list"}
+          title={saved ? "In My List" : "Add to My List"}
         >
-          <Icon name={saved ? "check" : "plus"} size={22} />
+          <Icon name={saved ? "bookmarkOn" : "plus"} size={22} />
         </button>
         <button type="button" className="nh-side word" onClick={onMore} disabled={!ready} aria-haspopup="dialog" title="Download, servers, trailer, rating and details (I)">More</button>
         {t.audio && <AudioToggle value={t.audio} onChange={t.changeAudio} />}

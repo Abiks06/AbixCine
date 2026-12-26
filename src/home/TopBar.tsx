@@ -51,6 +51,8 @@ export function TopBar({ onOpenPalette }: { onOpenPalette: () => void }) {
   const vault = useVaultBadge();
   const w = useMemo(appWindow, []);
   const all = useSeeAll();
+  // Home's is the wall to look around in; the others are lists to choose from, and say of what.
+  const allWords = `${pathname === "/" ? "See all" : "All"} ${all.of}`;
 
   useEffect(() => {
     if (!open) return;
@@ -87,9 +89,9 @@ export function TopBar({ onOpenPalette }: { onOpenPalette: () => void }) {
       </div>
       <div className="lb-tools">
         {(all.open || (all.of && pathname !== "/search")) && (
-          <button type="button" className="lb-all" onClick={all.open ? all.close : all.show} onPointerEnter={pathname === "/" ? reachForWall : undefined} onFocus={pathname === "/" ? reachForWall : undefined} aria-label={all.open ? `Close all ${all.of}` : `See all ${all.of}`} title={all.open ? "Close (Esc)" : `See all ${all.of}`}>
+          <button type="button" className="lb-all" onClick={all.open ? all.close : all.show} onPointerEnter={pathname === "/" ? reachForWall : undefined} onFocus={pathname === "/" ? reachForWall : undefined} aria-label={all.open ? `Close all ${all.of}` : allWords} title={all.open ? "Close (Esc)" : allWords}>
             <Icon name={all.open ? "x" : "grid"} size={20} />
-            <span>{all.open ? "Close" : "See all"}</span>
+            <span>{all.open ? "Close" : pathname === "/" ? "See all" : allWords}</span>
           </button>
         )}
         <DownloadsPopover open={open === "downloads"} onOpenChange={(next) => setOpen(next ? "downloads" : null)} />

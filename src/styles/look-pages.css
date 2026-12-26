@@ -4,7 +4,7 @@
    ========================================================= */
 
 /* ---------- Library ---------- */
-:where(.new-look) .page { padding-inline: var(--gut, var(--pad)); }
+:where(.new-look) .page { padding-inline: var(--gut, var(--pad)); max-width: none; }
 :where(.new-look) .card-acts .act { width: 36px; height: 36px; border-radius: 10px; background: rgb(0 0 0 / 0.62); box-shadow: none; }
 :where(.new-look) .card-acts .act:hover, :where(.new-look) .card-acts .act.play { background: #fff; color: #0d0c0b; }
 :where(.new-look) .card-acts .act.save.on { background: rgb(0 0 0 / 0.62); color: #fff; }

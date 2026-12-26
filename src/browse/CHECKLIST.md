@@ -19,12 +19,12 @@ line has a test of the same number in `checklist.test.tsx`.
 | 9 | A genre has an address, which title pages link to | The same address, now as rows: popular, new, top rated |
 | 10 | Streaming services of their country, the last one remembered | A row: "Popular on Netflix", with the others behind its name |
 | 11 | Popular in their country (not in the US) | A row |
-| 12 | Switch from shelves to a wall of posters | See all, in the top bar, at the end of the rows, or Ctrl and the wheel |
-| 13 | Sort: featured, top rated, newest, A to Z | The same four, in See all |
-| 14 | Sort has an address | The same address opens See all in that order |
-| 15 | A genre goes on for as long as they scroll | See all goes on, with or without a genre |
-| 16 | Back returns to the same place in a genre | Back returns to the same title, in the rows and in See all |
-| 17 | "Couldn't load any more", with Try again | The same, in See all |
+| 12 | Switch from shelves to a wall of posters | All films, in the top bar, at the end of the rows, or Ctrl and the wheel |
+| 13 | Sort: featured, top rated, newest, A to Z | The same four, in All films |
+| 14 | Sort has an address | The same address opens All films in that order |
+| 15 | A genre goes on for as long as they scroll | All films goes on, with or without a genre |
+| 16 | Back returns to the same place in a genre | Back returns to the same title, in the rows and in All films |
+| 17 | "Couldn't load any more", with Try again | The same, in All films |
 | 18 | No catalog connected: what to do, and a way to Anime | The same |
 | 19 | Catalog out of reach: Try again | The same. Without internet, what is on this PC |
 | 20 | Placeholders while loading | The same |
@@ -39,7 +39,7 @@ line has a test of the same number in `checklist.test.tsx`.
 | 24 | Results while typing, from both catalogs | One row, with the best match in the window |
 | 25 | The search is in the address, and an address fills the box | The same |
 | 26 | Enter opens the best match | The same, also when pressed before the answer is there. A person when a person's name was typed |
-| 27 | Play and My list on the best match | On whichever title they are on |
+| 27 | Play and My List on the best match | On whichever title they are on |
 | 28 | Escape or the cross clears the box | The same |
 | 29 | All, Films, Series, Anime, each with its number, empty ones off | The same, beside the box |
 | 30 | People, with what they do and are known for | A row of people |

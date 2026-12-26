@@ -59,7 +59,7 @@ describe("the new Home's rows", () => {
     expect(ids(rows)).toEqual([...HOME_ROWS]);
     expect(rows).toHaveLength(8);
     expect(rows.map((r) => r.title)).toEqual([
-      "Next up", "New for you", "Because you watched Arrival", "New episodes", "Hot right now", "More from Denis Villeneuve", "Hidden gems", "My list",
+      "Next up", "New for you", "Because you watched Arrival", "New episodes", "Hot right now", "More from Denis Villeneuve", "Hidden gems", "My List",
     ]);
   });
 
@@ -158,7 +158,7 @@ describe("what is suggested", () => {
   });
 });
 
-describe("My list", () => {
+describe("My List", () => {
   it("holds everything saved that hasn't been started: just out first, still to come last", () => {
     const saved = [film("To come", { releaseDate: daysAgo(-30) }), film("Older"), film("Just out", { releaseDate: daysAgo(3) }), film("Started"), ...many("More", 30)];
     const rows = buildHomeRows(input({ going: [going(saved[3])], saved: saved.map((media) => ({ media })) }));

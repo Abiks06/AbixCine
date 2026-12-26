@@ -56,7 +56,7 @@ export interface HomeRowsInput {
    * them already hold so they can fill up with something else.
    */
   personal: (taken: (m: Media) => boolean) => readonly RecommendationRow[];
-  /** My list, last saved first. */
+  /** My List, last saved first. */
   saved: readonly { media: Media }[];
   /** Finished, in progress, or turned away with "Not interested". */
   seen: (m: Media) => boolean;
@@ -134,7 +134,7 @@ export function offlineRows({ going, onDisk }: Pick<HomeRowsInput, "going" | "on
 
 /**
  * The rows of the new Home: at most eight, always in the same order, none of them empty and no title
- * in two of them. A saved title stays under My list, so what someone saves is always where they put
+ * in two of them. A saved title stays under My List, so what someone saves is always where they put
  * it; only starting it, or a new episode, moves it up.
  */
 export function buildHomeRows(input: HomeRowsInput): HomeRow[] {
@@ -183,7 +183,7 @@ export function buildHomeRows(input: HomeRowsInput): HomeRow[] {
   const rank = (m: Media) => (isUnreleasedMedia(m, new Date(now)) ? 2 : justOut(m, now) ? 0 : 1);
   put(
     "list",
-    "My list",
+    "My List",
     saved.map((s) => s.media).sort((a, b) => rank(a) - rank(b)).map((media) => ({ media, ...(rank(media) === 0 ? { note: "Just out" } : {}) })),
     Infinity,
   );

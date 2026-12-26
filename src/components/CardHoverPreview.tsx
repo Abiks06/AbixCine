@@ -19,7 +19,7 @@ import {
   liftToFit,
   useHoverPreview,
 } from "../lib/hoverPreview";
-import { newLook } from "../stage/look";
+import { newLook, say } from "../stage/look";
 import { previewLight } from "../lib/light";
 import { playHref } from "../lib/play";
 import { isFilm, type Media, type MediaDetail } from "../lib/types";
@@ -270,7 +270,7 @@ function PreviewCard({
               toggleList(d);
             }}
           >
-            <Icon name={saved ? "check" : "plus"} size={14} />
+            <Icon name={saved ? say("check", "bookmarkOn") : "plus"} size={14} />
           </button>
           <button
             type="button"

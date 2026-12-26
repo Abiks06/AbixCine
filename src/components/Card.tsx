@@ -10,6 +10,7 @@ import { burst } from "../lib/burst";
 import type { Media } from "../lib/types";
 import { Art } from "./Art";
 import { Icon } from "./Icon";
+import { say } from "../stage/look";
 
 export type CardVariant = "poster" | "landscape" | "rank";
 
@@ -245,7 +246,7 @@ export const Card = memo(function Card({
             toggleList(media);
           }}
         >
-          <Icon name={saved ? "check" : "plus"} size={13} />
+          <Icon name={saved ? say("check", "bookmarkOn") : "plus"} size={13} />
         </button>
       </div>
     </article>
