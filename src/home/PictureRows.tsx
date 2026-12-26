@@ -20,7 +20,7 @@ import { RowLine } from "./Rows";
 /** Until then a page may still put a better row or title first; after it, nothing moves by itself. */
 const SETTLE_MS = 1500;
 /** Passing over titles with a key held down draws none of them. */
-const PASSING_MS = 45;
+export const PASSING_MS = 45;
 const NONE: ReadonlySet<string> = new Set();
 
 /** Coming back from a title or a film lands where they were, in the row as it was. One for each page, the latest last. */

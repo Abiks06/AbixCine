@@ -87,6 +87,7 @@ vi.mock("../home/details", async (real) => ({ ...(await real<object>()), wantDet
 
 const { NewFilms, NewSeries, NewAnime } = await import("./Section");
 const { NewSearch } = await import("./SearchPage");
+const { PASSING_MS } = await import("../home/PictureRows");
 const { TopBar } = await import("../home/TopBar");
 const { clearHistory, rememberQuery, rememberTitle } = await import("../lib/history");
 const { getAllProgress, removeProgress, restoreProgress } = await import("../lib/progress");
@@ -95,7 +96,8 @@ const { genreHref } = await import("../lib/genre");
 
 let root: Root;
 let router: ReturnType<typeof createMemoryRouter>;
-const settle = (ms = 40) => act(() => new Promise<void>((r) => setTimeout(r, ms)));
+/** The window shows a title only once they have stopped on it: looking sooner sees the one before. */
+const settle = (ms = PASSING_MS + 35) => act(() => new Promise<void>((r) => setTimeout(r, ms)));
 function Where() {
   return <p>{useLocation().pathname}</p>;
 }
