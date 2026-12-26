@@ -1,4 +1,5 @@
 import { sized } from "../components/Art";
+import { rgbToOklch } from "./oklch";
 import { getSettings } from "./settings";
 import { isLightTheme, resolveTheme } from "./themes";
 import type { Media } from "./types";
@@ -33,23 +34,6 @@ const hashHue = (s: string) => {
   for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
   return Math.abs(h) % 360;
 };
-
-const lin = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
-
-/** sRGB (0-255) → OKLCH [lightness 0-1, chroma, hue 0-360]. */
-export function rgbToOklch(r8: number, g8: number, b8: number): [number, number, number] {
-  const r = lin(r8 / 255), g = lin(g8 / 255), b = lin(b8 / 255);
-  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
-  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
-  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
-  const L = 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s;
-  const A = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s;
-  const B = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
-  const C = Math.hypot(A, B);
-  let H = (Math.atan2(B, A) * 180) / Math.PI;
-  if (H < 0) H += 360;
-  return [L, C, H];
-}
 
 function hexToOklch(hex: string): [number, number, number] | null {
   const clean = hex.trim().replace(/^#/, "");

@@ -302,11 +302,15 @@ export class Stage {
   }
 
   /** The colours of the page around it. */
-  private wear({ colours: { shade, light, shadeRgb, veil } }: Picture) {
+  private wear({ colours: { shade, light, shadeRgb, veil, full } }: Picture) {
     const root = document.documentElement.style;
     root.setProperty("--stage-shade", shade);
     root.setProperty("--stage-light", light);
     root.setProperty("--stage-veil", veil.toFixed(2));
+    root.setProperty("--stage-page", full.page);
+    root.setProperty("--stage-ink", full.ink);
+    root.setProperty("--stage-accent", full.accent);
+    document.documentElement.dataset.stagePage = full.day ? "light" : "dark";
     shadeRgb.forEach((v, i) => (this.shade[i].to = v));
     this.veil.to = veil;
   }

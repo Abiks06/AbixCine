@@ -1,3 +1,5 @@
+import { readPage, type PageColours } from "./page";
+
 /**
  * What the big picture tells the page around it, read from a 48 × 27 copy of it: the shade that goes
  * behind words, the light for buttons and highlights, how strong the shade must be for white text to
@@ -15,6 +17,8 @@ export interface PictureColours {
   light: string;
   /** 0–1: a bright left side needs more shade behind the words. */
   veil: number;
+  /** For a page painted in the picture's own colour. */
+  full: PageColours;
 }
 
 type Hsl = [h: number, s: number, l: number];
@@ -108,5 +112,6 @@ export function readColours(d: Uint8ClampedArray): PictureColours {
     // A picture with next to no colour gets a warm white instead of a made-up hue.
     light: top.w > 6 ? `oklch(0.86 0.11 ${okHue(hue).toFixed(0)})` : "oklch(0.95 0.012 90)",
     veil: Math.min(1, 0.62 + (left / n) * 0.95),
+    full: readPage(d),
   };
 }
