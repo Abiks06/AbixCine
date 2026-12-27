@@ -124,16 +124,29 @@ After it: see "Results" below.
 ## Still open
 
 - Nobody has tried the new server list with real servers, or a real season download, since the change.
-- A server that dies while the film is paused is only noticed after Play, by the 15 s stall timer.
+- A paused film with a full buffer asks its server for nothing, so a server that dies then is noticed after Play, while the
+  buffer plays. If it only goes silent, the film stands still for about 3 s before another server takes over.
 - Choosing a server while paused starts the film.
-- Upscaler rest and retry is covered by unit tests only; the pause in picture-in-picture by none.
+- Upscaler rest and retry, and its pause in picture-in-picture, are covered by unit tests only.
 - A screen reader has not been tried on the new server list or Library.
 - Waiting for the owner: which built-in servers to drop, how folders are added, encrypted sign-in storage, making the
   new look the default, and any merge, push or release.
 
 ## Results
 
-Run on `51d98aa`, 2026-12-27:
+After the paused-server fix, 2026-12-27: vitest 1425 passed (135 files), Playwright 68 passed, `cargo test` 188 passed and
+6 ignored, types, ESLint and clippy clean. In a real debug window, with a test server and made-up titles:
+
+| The server, with the film paused | Before | After |
+| --- | --- | --- |
+| goes silent, and the viewer has moved to a spot that isn't loaded | not measured | replaced in 30 s, still paused at that spot (HLS and a plain file) |
+| refuses, with film left in the buffer | not replaced in 65 s (Edge test) | replaced in about a minute, still paused |
+| goes silent with a full buffer, then Play | stood still 15.6 s | stood still 2.9 s |
+
+A server is only left while paused when another one has passed its check, and never for the viewer's own lost connection.
+The test window had an identifier of its own (`app.abixcine.pausetest`), so no existing profile was used.
+
+Before that, run on `51d98aa`, 2026-12-27:
 
 | Check | Result |
 | --- | --- |
