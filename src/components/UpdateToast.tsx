@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { RELEASES_URL, dismissUpdate, installUpdate, isDismissed, startUpdateChecks, useUpdate } from "../lib/updater";
+import { RELEASES_URL, dismissUpdate, firstNote, installUpdate, isDismissed, startUpdateChecks, useUpdate } from "../lib/updater";
 import { openExternal } from "./TrailerModal";
 
 /** Bottom-right card when a new version is out: release notes, then a one-click update. */
@@ -11,7 +11,7 @@ export function UpdateToast() {
     return (
       <div className="update-toast" role="status">
         <div className="ut-h"><i />AbixCine {u.version} is ready</div>
-        <p>{u.notes?.split("\n").find((l) => l.trim())?.replace(/^[#*\-\s]+/, "") || "A new version with fixes and improvements."}</p>
+        <p>{firstNote(u.notes) || "A new version with fixes and improvements."}</p>
         <div className="ut-acts">
           {u.portable
             ? <button className="btn play sm" onClick={() => openExternal(RELEASES_URL)}>Download the new zip</button>

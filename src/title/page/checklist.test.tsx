@@ -370,6 +370,14 @@ describe("Episodes", () => {
     await press("Mark episode 2 unwatched");
     expect(cards(".nh-note")[1]).toBe("48 min");
   });
+  it("undoes the first mark on a show that was never started", async () => {
+    await open(SHOW);
+    await press("Mark episode 2 watched");
+    expect(cards(".nh-note")[1]).toBe("Watched, 48 min");
+    await act(async () => did.toast.mock.lastCall![1].action.run());
+    expect(cards(".nh-note")[1]).toBe("48 min");
+    expect(localStorage.getItem("abx.progress.v1") ?? "{}").not.toContain("s1:e2");
+  });
   line(28, async () => {
     await downloads([job(2, "downloading")], [file(1)]);
     await open(SHOW);

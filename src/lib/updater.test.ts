@@ -36,6 +36,16 @@ const fresh = async () => {
   return import("./updater");
 };
 
+describe("what is new", () => {
+  it("is the first line that says something, without its markup", async () => {
+    const { firstNote } = await fresh();
+    expect(firstNote("## What's new\r\n\r\n- **Faster start**: see [the list](https://x.test/a), or `Ctrl+K`\n- More")).toBe("Faster start: see the list, or Ctrl+K");
+    expect(firstNote("1. ~~Old~~ New")).toBe("Old New");
+    expect(firstNote("# Only a heading")).toBe("");
+    expect(firstNote(undefined)).toBe("");
+  });
+});
+
 describe("installing an update", () => {
   beforeEach(() => {
     Object.assign(app, { portable: false, installed: 0, installFails: false, resumed: 0, found: 0 });

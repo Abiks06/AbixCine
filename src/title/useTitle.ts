@@ -36,7 +36,8 @@ import { episodeRows, hasAired, PAGE, pagesOf, seasonDownloads, seasonStrips, wa
 /** The old episodes slide out before those with the other sound slide in. */
 const SWAP_MS = 200;
 
-const undo = (before: ProgressEntry | undefined) => (before ? { label: "Undo", run: () => restoreProgress(before) } : undefined);
+/** With nothing there before, undoing takes the mark off again. */
+const undo = (before: ProgressEntry | undefined, unmark: () => void) => ({ label: "Undo", run: () => (before ? restoreProgress(before) : unmark()) });
 
 /** Why a title couldn't be loaded, in words for them. */
 function whyNot(key: string, error: Error) {
@@ -227,15 +228,17 @@ export function useTitle(key: string) {
       return {
         all,
         toggle: () => {
-          const before = markSeasonWatched({ ...d, canonicalKey }, season, aired, !all, progressKeys);
-          toast(`Season ${season} marked ${!all ? "watched" : "unwatched"}`, { icon: "check", action: undo(before) });
+          const mark = (watched: boolean) => markSeasonWatched({ ...d, canonicalKey }, season, aired, watched, progressKeys);
+          const before = mark(!all);
+          toast(`Season ${season} marked ${!all ? "watched" : "unwatched"}`, { icon: "check", action: undo(before, () => void mark(all)) });
         },
       };
     };
     const markEpisode = ({ ep, watched, seconds }: EpisodeRow) => {
       const after = episodes.some((x) => x.number === ep.number + 1 && hasAired(facts, x)) ? { season, episode: ep.number + 1 } : undefined;
-      const before = markEpisodeWatched({ ...d, canonicalKey }, season, ep.number, !watched, seconds, [d.key, ...(ep.sourceKey ? [ep.sourceKey] : []), ...progressKeys], after);
-      toast(`S${season}·E${ep.number} marked ${!watched ? "watched" : "unwatched"}`, { icon: "check", action: undo(before) });
+      const mark = (to: boolean) => markEpisodeWatched({ ...d, canonicalKey }, season, ep.number, to, seconds, [d.key, ...(ep.sourceKey ? [ep.sourceKey] : []), ...progressKeys], after);
+      const before = mark(!watched);
+      toast(`S${season}·E${ep.number} marked ${!watched ? "watched" : "unwatched"}`, { icon: "check", action: undo(before, () => void mark(watched)) });
     };
 
     const downloads = () => {
