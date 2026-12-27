@@ -1,4 +1,4 @@
-import { type CSSProperties, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, Fragment, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { NavigationType, useLocation, useNavigate, useNavigationType, useParams } from "react-router-dom";
 import { AudioToggle } from "../../components/AudioToggle";
 import { CatalogActions } from "../../components/CatalogNeeded";
@@ -17,11 +17,10 @@ import { lookupMedia } from "../../lib/dossier";
 import { useDownloadedItems } from "../../lib/downloads";
 import type { HomeItem } from "../../lib/homeRows";
 import { setStageLight } from "../../lib/light";
-import { useOpenPerson } from "../../lib/person";
 import { isYouTubeId } from "../../lib/trailer";
 import { calm } from "../../stage/calm";
 import { prepareForStage, showOnStage, useCloser, useStagePage } from "../../stage/StageHost";
-import { castPerson, crewPerson } from "../rules";
+import { idOf, knownFor, type Listed } from "../people";
 import { useTitle, type TitleModel } from "../useTitle";
 import { EpisodeCards, SeasonHead } from "./Episodes";
 import { Details } from "./Details";
@@ -30,7 +29,7 @@ import { SeasonPanel } from "./SeasonPanel";
 import { useTab } from "./tab";
 import { endsWords, newsOf, partWay, playWords, whyWords } from "./words";
 
-type RowId = "episodes" | "saga" | "alike" | "people";
+type RowId = "episodes" | "saga" | "alike";
 
 /** Coming back to a title lands on the row and card they left from. Episodes go by what they have watched. */
 interface Left {
@@ -89,7 +88,10 @@ function Open({ t, id }: { t: TitleModel; id: string }) {
   // The focus goes back to where they were. It may have been open before the page was: then to its button.
   const opener = useRef<HTMLElement | null>(null);
   const wasOpen = useRef(details.open);
-  const showDetails = () => {
+  /** Whose name Details opens at. */
+  const [at, setAt] = useState<string>();
+  const showDetails = (who?: Listed) => {
+    setAt(who && idOf(who));
     opener.current = document.activeElement as HTMLElement | null;
     details.show();
   };
@@ -109,8 +111,7 @@ function Open({ t, id }: { t: TitleModel; id: string }) {
   /* ---------------------------------------------------------------- the rows */
   const downloaded = useDownloadedItems();
   const onDisk = useMemo(() => new Set(downloaded.flatMap((x) => [x.mediaKey, x.canonicalKey])), [downloaded]);
-  const people = d.cast.length + d.crew.length;
-  const rows = ([season && "episodes", saga && "saga", d.related.length && "alike", people && "people"] as const).filter(Boolean) as RowId[];
+  const rows = ([season && "episodes", saga && "saga", d.related.length && "alike"] as const).filter(Boolean) as RowId[];
   const [row, setRow] = useState(was.row);
   const r = Math.max(0, rows.indexOf(row!));
   const memory = useRef(was);
@@ -208,7 +209,7 @@ function Open({ t, id }: { t: TitleModel; id: string }) {
       const cards = box.current?.children[r]?.querySelector(".nh-line")?.children;
       if (ends != null) return void (cards && focusCard(r, ends < 0 ? cards.length - 1 : 0));
       // From the top of the window down to the row's own tools. The cards come after them.
-      const lines = [document.querySelector(".topbar"), el.querySelector(".nh-acts"), box.current?.children[r]?.querySelector(".nt-head")].filter(Boolean) as HTMLElement[];
+      const lines = [document.querySelector(".topbar"), el.querySelector(".nt-who"), el.querySelector(".nh-acts"), box.current?.children[r]?.querySelector(".nt-head")].filter(Boolean) as HTMLElement[];
       const within = (line: HTMLElement) => (line.matches("button") ? [line] : [...line.querySelectorAll<HTMLElement>("a[href], button:not(:disabled), input")]).filter((b) => b.offsetWidth && b.tabIndex >= 0);
       const up = (from: number) => {
         for (let i = from; i >= 0; i--) {
@@ -290,7 +291,7 @@ function Open({ t, id }: { t: TitleModel; id: string }) {
   return (
     <div className={`nh nt ${season || (!ready && !t.film) ? "shows" : ""}`} ref={root} data-own-arrows>
       <Preview id={details.open || panel || trailer ? undefined : d.trailerYouTubeId} title={d.title} />
-      <First t={t} onMore={showDetails} />
+      <First t={t} onDetails={showDetails} />
       {!ready && !t.failure && <Waiting />}
       <div
         className="nh-rows"
@@ -367,11 +368,10 @@ function Open({ t, id }: { t: TitleModel; id: string }) {
             const items = parts.map(({ media, here, seen }) => ({ media, note: [media.year ?? "No date yet", here ? "you're here" : seen && "watched"].filter(Boolean).join(", ") }));
             return line(which, `${name}, ${seen ? `${seen} of ${parts.length} watched` : `${parts.length} films`}`, (on) => <TitleCards items={items} start={was.at.saga ?? Math.max(0, parts.findIndex((p) => p.here))} on={on} onDisk={onDisk} onTab={keep(which)} />);
           }
-          if (which === "alike") return line(which, "More like this", (on) => <TitleCards items={d.related.map((media) => ({ media }))} start={was.at.alike ?? 0} on={on} onDisk={onDisk} onTab={keep(which)} />);
-          return line(which, t.anime ? "Characters and crew" : "Cast and crew", (on) => <PeopleCards t={t} start={was.at.people ?? 0} on={on} onTab={keep(which)} />);
+          return line(which, "More like this", (on) => <TitleCards items={d.related.map((media) => ({ media }))} start={was.at.alike ?? 0} on={on} onDisk={onDisk} onTab={keep(which)} />);
         })}
       </div>
-      {linger && <Details t={t} mediaKey={id} leaving={linger === "leaving"} onClose={details.close} onTrailer={() => setTrailer(true)} />}
+      {linger && <Details t={t} mediaKey={id} leaving={linger === "leaving"} at={at} onClose={details.close} onTrailer={() => setTrailer(true)} />}
       {panel === "season" && season?.downloads && <SeasonPanel t={t} s={season} downloads={season.downloads} mediaKey={id} onClose={() => setPanel(null)} />}
       {trailer && isYouTubeId(d.trailerYouTubeId) && <TrailerModal id={d.trailerYouTubeId} title={d.title} onClose={() => setTrailer(false)} />}
     </div>
@@ -379,7 +379,7 @@ function Open({ t, id }: { t: TitleModel; id: string }) {
 }
 
 /** What it is, and the few things nearly everyone came for. */
-function First({ t, onMore }: { t: TitleModel; onMore: () => void }) {
+function First({ t, onDetails }: { t: TitleModel; onDetails: (who?: Listed) => void }) {
   const { d, ready, saved } = t;
   const box = useRef<HTMLDivElement>(null);
   const travels = (useLocation().state as { morph?: string } | null)?.morph === "title";
@@ -419,9 +419,10 @@ function First({ t, onMore }: { t: TitleModel; onMore: () => void }) {
         {newsOf(t).map((x) => <b key={x}>{x}</b>)}
         {facts.map((f) => <span key={String(f)}>{f}</span>)}
       </p>
-      <p className="nh-plot" style={step(2)}>{d.overview}</p>
+      <Names t={t} style={step(2)} onDetails={onDetails} />
+      <p className="nh-plot" style={step(3)}>{d.overview}</p>
       {t.failure && <p className="nt-fail" role="alert">{whyWords(t.failure.why)}</p>}
-      <div className="nh-acts" style={step(3)}>
+      <div className="nh-acts" style={step(4)}>
         {t.canPlay ? (
           <button type="button" className="nh-play" onClick={t.play}>
             <Icon name="play" size={20} /> {playWords(t.playLabel)}
@@ -445,10 +446,24 @@ function First({ t, onMore }: { t: TitleModel; onMore: () => void }) {
         >
           <Icon name={saved ? "bookmarkOn" : "plus"} size={22} />
         </button>
-        <button type="button" className="nh-side word" data-details onClick={onMore} disabled={!ready} aria-haspopup="dialog" title="Download, servers, trailer, rating and details (I)">More</button>
+        <button type="button" className="nh-side word" data-details onClick={() => onDetails()} disabled={!ready} aria-haspopup="dialog" title="Cast, download, servers, trailer and rating (I)">Details</button>
         {t.audio && <AudioToggle value={t.audio} onChange={t.changeAudio} />}
       </div>
     </section>
+  );
+}
+
+/** Who made it and who is in it, in one line. A name opens Details at that person. */
+function Names({ t: { d, anime, ready }, style, onDetails }: { t: TitleModel; style: CSSProperties; onDetails: (who: Listed) => void }) {
+  const { made, leads } = useMemo(() => knownFor(d, anime), [d, anime]);
+  // Until they are known their line is kept free, so that nothing moves when they come.
+  if (ready && !made && !leads.length) return null;
+  const name = (p: Listed) => <button type="button" onClick={() => onDetails(p)} aria-haspopup="dialog">{p.name}</button>;
+  return (
+    <p className="nt-who" style={style}>
+      {made && <>{made.words} {name(made.person)}</>}
+      {leads.map((p, i) => <Fragment key={idOf(p)}>{i ? " and " : made ? ", with " : "With "}{name(p)}</Fragment>)}
+    </p>
   );
 }
 
@@ -458,28 +473,6 @@ function TitleCards({ items, start, on, onDisk, onTab }: { items: HomeItem[]; st
     <div {...cards}>
       <Line at={tab} count={items.length} on={on}>
         {items.map((item, i) => <RowCard key={item.media.key} item={item} i={i} on={false} tab={i === tab} onDisk={onDisk.has(item.media.key)} inList={false} />)}
-      </Line>
-    </div>
-  );
-}
-
-function PeopleCards({ t: { d, anime }, start, on, onTab }: { t: TitleModel; start: number; on: boolean; onTab: (i: number) => void }) {
-  const openPerson = useOpenPerson();
-  const all = [
-    ...d.cast.map((c) => ({ name: c.name, photo: c.photo, role: [c.character, c.actor && `Voiced by ${c.actor}`].filter(Boolean).join(", "), who: () => castPerson(c, anime) })),
-    ...d.crew.map((c) => ({ name: c.name, photo: c.photo, role: c.job, who: () => crewPerson(c, anime) })),
-  ];
-  const [tab, , cards] = useTab(Math.min(start, all.length - 1), onTab);
-  return (
-    <div {...cards}>
-      <Line at={tab} count={all.length} on={on}>
-        {all.map((p, i) => (
-          <button key={i} type="button" className="nh-card np-card" data-i={i} data-hit tabIndex={i === tab ? 0 : -1} aria-label={[p.name, p.role].filter(Boolean).join(", ")} onClick={() => openPerson(p.who())}>
-            <span className="nh-pic">{p.photo ? <img src={p.photo} alt="" loading="lazy" decoding="async" draggable={false} /> : <i>{p.name[0]}</i>}</span>
-            <span className="nh-note on">{p.name}</span>
-            <span className="nh-note">{p.role}</span>
-          </button>
-        ))}
       </Line>
     </div>
   );

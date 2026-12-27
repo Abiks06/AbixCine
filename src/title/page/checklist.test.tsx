@@ -114,7 +114,7 @@ const press = async (name: string | RegExp, within?: ParentNode) => {
   if (!b) throw new Error(`no button ${name} among: ${text("button, a").join(" / ")}`);
   await act(async () => b.click());
 };
-const more = () => press("More");
+const more = () => press("Details");
 const sheet = () => one(".nd");
 const facts = () => text(".nh-facts > *");
 const row = (name: string) => document.querySelector<HTMLElement>(`.nh-row[aria-label^="${name}"]`)!;
@@ -512,20 +512,28 @@ describe("Around it", () => {
   const people = { cast: [{ id: 1, name: "Mara Finch", character: "Ines" }], crew: [{ id: 2, name: "Ada Stone", job: "Director" }] };
   line(43, async () => {
     await open(FILM, film(people));
-    await press("Mara Finch, Ines");
+    expect(text(".nh-row h2")).toEqual([]); // the rows are for what there is to watch
+    await press("Mara Finch");
+    expect(did.person).not.toHaveBeenCalled();
+    expect(document.activeElement!.textContent).toBe("MFMara FinchInes");
+    await press(/Ines$/, document.querySelector(".nd")!);
     expect(did.person).toHaveBeenCalledWith(expect.objectContaining({ id: 1, name: "Mara Finch", role: "as Ines" }));
     await act(async () => root.unmount());
     await open(ANIME, show({ key: ANIME, kind: "anime", cast: [{ id: 3, name: "Rin", character: "Lead", actor: "Aya Mori" }] }));
-    expect(row("Characters and crew").querySelector(".np-card")!.getAttribute("aria-label")).toBe("Rin, Lead, Voiced by Aya Mori");
+    await press("Rin");
+    expect(text(".nd-names button")).toEqual(["RRinVoiced by Aya Mori"]);
   });
   line(44, async () => {
     await open(FILM, film(people));
-    expect(text(".np-card")).toEqual(["MMara FinchInes", "AAda StoneDirector"]);
-    await press("Ada Stone, Director");
+    await more();
+    expect(text(".nd-people h3")).toEqual(["Cast", "Behind the camera"]);
+    expect(text(".nd-names button")).toEqual(["MFMara FinchInes", "ASAda StoneDirector"]);
+    await press(/Director$/, document.querySelector(".nd")!);
     expect(did.person).toHaveBeenCalledWith(expect.objectContaining({ id: 2, name: "Ada Stone" }));
   });
   line(45, async () => {
     await open(FILM, film({ crew: [{ id: 2, name: "Ada Stone", job: "Director" }, { id: 4, name: "Bo Reed", job: "Screenplay" }] }));
+    expect(one(".nt-who")).toBe("Directed by Ada Stone");
     await more();
     expect(text(".nd-names button")).toEqual(["ASAda StoneDirector", "BRBo ReedScreenplay"]);
     await press(/Bo Reed/, document.querySelector(".nd")!);
@@ -614,6 +622,21 @@ describe("Details", () => {
     await settle(300);
     expect(one("h1")).toBe("Glass Orchard");
   });
+  it("opens at the person whose name was pressed, and at nobody from its button", async () => {
+    await open(FILM, film({ cast: people(3), crew: [{ id: 9, name: "Ada Stone", job: "Director" }] }));
+    expect(one(".nt-who")).toBe("Directed by Ada Stone, with Person 1 and Person 2");
+    button("Ada Stone")!.focus();
+    await press("Ada Stone");
+    expect(document.activeElement!.closest(".nd-names button")?.textContent).toBe("ASAda StoneDirector");
+    await settle(150);
+    expect(names().filter((_, i) => document.querySelectorAll(".nd-names button")[i].className === "on")).toEqual(["ASAda StoneDirector"]);
+    await press("Close");
+    await settle(300);
+    expect(document.activeElement!.textContent).toBe("Ada Stone");
+    await more();
+    await settle(150);
+    expect(document.querySelector(".nd-names .on")).toBeNull();
+  });
   it("shows twelve of a long list, and the rest when asked", async () => {
     await open(FILM, film({ cast: people(20) }));
     await more();
@@ -640,7 +663,8 @@ describe("Details", () => {
 });
 
 it("undoes no step because of where the rows were a moment before", async () => {
-  await open(FILM, film({ related: [other(1), other(2)], cast: [{ id: 1, name: "Ada" }] }));
+  world.saga = { name: "Orchard Saga", parts: [other(6), other(7)] };
+  await open(FILM, film({ related: [other(1), other(2)], collectionId: 5 }));
   const box = document.querySelector<HTMLElement>(".nh-rows")!;
   expect(document.querySelectorAll(".nh-row").length).toBeGreaterThan(1);
   await act(async () => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));

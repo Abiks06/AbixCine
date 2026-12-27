@@ -17,7 +17,7 @@ import { isYouTubeId } from "../../lib/trailer";
 import { useModalFocusTrap } from "../../lib/useModalFocusTrap";
 import { calm } from "../../stage/calm";
 import { useClearPicture } from "../../stage/StageHost";
-import { atFirst, peopleOf, type Listed } from "../people";
+import { atFirst, idOf, peopleOf, type Listed } from "../people";
 import { photoDim } from "../photo";
 import { boxOffice, factsOf } from "../rules";
 import type { SeasonStrip } from "../season";
@@ -30,6 +30,9 @@ const DWELL_MS = 110;
 /** Nor does a slip off the list. */
 const LEFT_MS = 220;
 
+/** A hand that has just clicked isn't still. Until it has gone this far, it points at no one. */
+const STILL_PX = 24;
+
 /** Where they were when they left through someone's film, for when they come back. */
 let kept: { key: string; top: number; all: string[]; person: string | null } | null = null;
 
@@ -40,7 +43,16 @@ const ARROWS = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight
  * All there is to know about a title, on a page in its picture's own colour: what it is, everything
  * that can be done with it, everyone in it, and beside them its picture, or whoever is pointed at.
  */
-export function Details({ t, mediaKey, leaving, onTrailer, onClose }: { t: TitleModel; mediaKey: string; leaving: boolean; onTrailer: () => void; onClose: () => void }) {
+interface Props {
+  t: TitleModel;
+  mediaKey: string;
+  leaving: boolean;
+  /** Whose name they opened it with, if they did. */
+  at?: string;
+  onTrailer: () => void;
+  onClose: () => void;
+}
+export function Details({ t, mediaKey, leaving, at, onTrailer, onClose }: Props) {
   const { d, anime } = t;
   const box = useRef<HTMLDivElement>(null);
   const page = useRef<HTMLDivElement>(null);
@@ -53,10 +65,12 @@ export function Details({ t, mediaKey, leaving, onTrailer, onClose }: { t: Title
   useClearPicture(!leaving);
 
   const groups = useMemo(() => peopleOf(d, anime), [d, anime]);
-  const [all, setAll] = useState<string[]>(was?.all ?? []);
+  /** Who it opens at. */
+  const [who] = useState(was ? was.person : at ?? null);
+  // Also when they are among those behind "Show all".
+  const [all, setAll] = useState<string[]>(() => was?.all ?? groups.filter((g) => g.people.findIndex((p) => idOf(p) === who) >= atFirst(g.people.length)).map((g) => g.title));
   const [shown, setShown] = useState<Listed | null>(null);
   const [servers, setServers] = useState(false);
-  const idOf = (p: Listed) => `${p.name}|${p.role}`;
   const listed = groups.map((g) => ({ ...g, some: all.includes(g.title) ? g.people : g.people.slice(0, atFirst(g.people.length)) }));
 
   /* ------------------------------------------------------------- where they were */
@@ -65,6 +79,7 @@ export function Details({ t, mediaKey, leaving, onTrailer, onClose }: { t: Title
   useLayoutEffect(() => {
     const el = page.current!;
     if (was) el.scrollTop = was.top;
+    else if (who) el.querySelector("[data-p][data-autofocus]")?.scrollIntoView({ block: "nearest" });
     let top = el.scrollTop;
     const edges = () => {
       top = el.scrollTop;
@@ -94,6 +109,7 @@ export function Details({ t, mediaKey, leaving, onTrailer, onClose }: { t: Title
     clearTimeout(timer.current);
     timer.current = setTimeout(() => setShown(p), after);
   };
+  const gone = useRef(0);
   /** Whoever the keys are on stays when the pointer leaves the list. */
   const held = useRef<Listed | null>(null);
   // A photo's brightness takes a moment to read: it is known before anyone points.
@@ -135,7 +151,7 @@ export function Details({ t, mediaKey, leaving, onTrailer, onClose }: { t: Title
   const more = [d.certification && `Age rating ${d.certification}`, t.hotRank?.label, ...news].filter(Boolean);
 
   return createPortal(
-    <div className={`nd ${leaving ? "leaving" : ""}`} role="dialog" aria-modal="true" aria-label={`${d.title}, details`} tabIndex={-1} ref={box} onKeyDown={keys} data-own-arrows>
+    <div className={`nd ${leaving ? "leaving" : ""}`} role="dialog" aria-modal="true" aria-label={`${d.title}, details`} tabIndex={-1} ref={box} onKeyDown={keys} onPointerMoveCapture={(e) => (gone.current += Math.hypot(e.movementX, e.movementY))} data-own-arrows>
       <PersonSide who={shown} />
       <div className="nd-sheet">
         <header>
@@ -163,7 +179,7 @@ export function Details({ t, mediaKey, leaving, onTrailer, onClose }: { t: Title
               {d.rating ? <p><b>{d.rating.toFixed(1)}</b><span>{`out of 10${d.voteCount ? `, ${d.voteCount.toLocaleString()} votes` : ""}`}</span></p> : null}
               {money && <p className="less"><b>{fmtMoney(money.revenue)}</b><span>made, cost {fmtMoney(money.budget)}</span></p>}
               {t.canPlay && (
-                <button type="button" className="nh-play" onClick={t.play} data-autofocus={was?.person ? undefined : true}><Icon name="play" size={20} /> {playWords(t.playLabel)}</button>
+                <button type="button" className="nh-play" onClick={t.play} data-autofocus={who ? undefined : true}><Icon name="play" size={20} /> {playWords(t.playLabel)}</button>
               )}
             </div>
 
@@ -206,8 +222,8 @@ export function Details({ t, mediaKey, leaving, onTrailer, onClose }: { t: Title
                           p={p}
                           on={shown === p}
                           stop={shown && g.some.includes(shown) ? shown === p : i === 0}
-                          first={was?.person === idOf(p)}
-                          onPoint={() => point(p, DWELL_MS)}
+                          first={who === idOf(p)}
+                          onPoint={() => gone.current > STILL_PX && point(p, DWELL_MS)}
                           onFocus={() => {
                             held.current = p;
                             point(p, DWELL_MS);

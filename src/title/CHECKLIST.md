@@ -65,9 +65,9 @@ same number, and fails when a line has no test.
 |---|---|---|
 | 41 | The film series, how much of it is watched, which part this is | Its own row |
 | 42 | More like this | Its own row |
-| 43 | Cast, characters and voice actors, opening a person | Its own row |
-| 44 | "Behind the camera" | The same row, after the cast |
-| 45 | Director, writer, camera and score | Details, Behind the camera |
+| 43 | Cast, characters and voice actors, opening a person | Details, Cast. The first two are named in the first view, and a name opens Details at that person |
+| 44 | "Behind the camera" | Details, after the cast |
+| 45 | Director, writer, camera and score | Details, Behind the camera. The director or creator is also named in the first view |
 | 46 | Budget against box office | Details, beside the length and rating, and under More facts |
 | 47 | The technical sheet | Details, More facts |
 | 48 | IMDb, official site, where the data is from and how old it is | Details, the end |

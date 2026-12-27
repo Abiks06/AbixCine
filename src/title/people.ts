@@ -1,4 +1,4 @@
-import { crewJobs, type CastMember, type CrewMember } from "../lib/credits";
+import { crewJobs, findCrew, leadJob, type CastMember, type CrewMember } from "../lib/credits";
 import type { PersonTarget } from "../lib/person";
 import type { MediaDetail } from "../lib/types";
 import { largePhoto, realPhoto } from "./photo";
@@ -23,6 +23,9 @@ export interface Group {
   title: string;
   people: Listed[];
 }
+
+/** Which of them it is. Nobody is listed twice in the same part. */
+export const idOf = (p: Listed) => `${p.name}|${p.role}`;
 
 /** Said the way people say it, where the credits use a trade name. */
 const PLAIN: Record<string, string> = {
@@ -61,6 +64,31 @@ export function peopleOf(d: Pick<MediaDetail, "cast" | "crew">, anime: boolean):
     { title: cast.some((p) => p.voice) ? "Characters and voices" : "Cast", people: cast },
     { title: "Behind the camera", people: d.crew.map((c) => behind(c, anime)) },
   ].filter((g) => g.people.length > 0);
+}
+
+export interface Known {
+  /** Who leads it, and what to say before their name. */
+  made?: { words: "Directed by" | "Created by"; person: Listed };
+  /** The first two in it. */
+  leads: Listed[];
+}
+/** What fits on one line of the title page, in the smallest window. */
+const ROOM = 66;
+
+/** The few names that say the most about a title: who made it, and the first two in it. */
+export function knownFor(d: Pick<MediaDetail, "key" | "kind" | "format" | "cast" | "crew">, anime: boolean): Known {
+  const job = leadJob(d);
+  const lead = findCrew(d.crew, job.re)[0];
+  const made = lead && { words: job.label === "Director" ? ("Directed by" as const) : job.label, person: behind(lead, anime) };
+  const leads: Listed[] = [];
+  let long = made ? `${made.words} ${made.person.name}`.length : 0;
+  for (const c of d.cast.filter((c) => c.name !== lead?.name).slice(0, 2)) {
+    long += c.name.length + ", with ".length;
+    // Better one name fewer than one cut short. Someone is always named.
+    if (long > ROOM && (made || leads.length)) break;
+    leads.push(inCast(c, anime));
+  }
+  return { made, leads };
 }
 
 /** How many of a group to show at first. Hiding only a few behind "Show all" would save nobody anything. */

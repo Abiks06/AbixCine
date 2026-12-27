@@ -56,7 +56,7 @@ const side = (page: Page) => page.locator(".nd-side figure.in b");
 async function open(page: Page) {
   await page.goto(`/#/title/${encodeURIComponent(keyOf(FILM))}`);
   await expect(page.locator("html")).toHaveAttribute("data-stage-page", /./);
-  await page.getByRole("button", { name: "More", exact: true }).click();
+  await page.getByRole("button", { name: "Details", exact: true }).click();
   await expect(details(page)).toBeVisible();
 }
 
@@ -98,6 +98,41 @@ test("pointing at someone turns the picture into them, passing over them doesn't
   expect(world.errors).toEqual([]);
 });
 
+test("a name on the title page opens Details at them, and closing it returns to the name", async ({ page, world }) => {
+  await stage(page);
+  await page.goto(`/#/title/${encodeURIComponent(keyOf(FILM))}`);
+  const line = page.locator(".nt-who");
+  await expect(line).toHaveText("Directed by Ada Stone, with Mara Finch and Tomas Reyes");
+  await line.getByRole("button", { name: "Ada Stone" }).click();
+  await expect(name(page, "Ada Stone")).toBeFocused();
+  await expect(name(page, "Ada Stone")).toBeInViewport({ ratio: 1 });
+  await expect(side(page)).toHaveText("Ada Stone");
+
+  // The hand that clicked is over someone else's name now, and never quite still.
+  const other = (await name(page, "Mara Finch").boundingBox())!;
+  await page.evaluate(([x, y]) => {
+    const on = document.elementFromPoint(x, y)!;
+    for (let i = 0; i < 6; i++) on.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerType: "mouse", movementX: i % 2 ? 1 : -1 }));
+  }, [other.x + 60, other.y + 20]);
+  await page.waitForTimeout(300);
+  await expect(side(page)).toHaveText("Ada Stone");
+
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".nd")).toHaveCount(0);
+  await expect(line.getByRole("button", { name: "Ada Stone" })).toBeFocused();
+
+  // The arrows find the names between the top bar and Play.
+  await page.keyboard.press("ArrowRight");
+  await expect(line.getByRole("button", { name: "Mara Finch" })).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(line.getByRole("button", { name: "Ada Stone" })).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(page.getByRole("button", { name: "Back", exact: true })).toBeFocused();
+  expect(world.errors).toEqual([]);
+});
+
 test("coming back from someone's film finds Details open, with them", async ({ page, world }) => {
   await stage(page);
   await open(page);
@@ -118,7 +153,7 @@ test("coming back from someone's film finds Details open, with them", async ({ p
   await page.getByRole("button", { name: "Back", exact: true }).click();
   await expect(page.locator(".nd")).toHaveCount(0);
   await expect(page.getByRole("heading", { name: FILM.title, level: 1 })).toBeVisible();
-  await expect(page.getByRole("button", { name: "More", exact: true })).toBeFocused();
+  await expect(page.getByRole("button", { name: "Details", exact: true })).toBeFocused();
   expect(world.errors).toEqual([]);
 });
 
@@ -243,6 +278,20 @@ for (const [width, height] of [[1440, 900], [1180, 720], [900, 600], [960, 600]]
   test(`fits a window of ${width} by ${height}`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await stage(page);
+    await page.goto(`/#/title/${encodeURIComponent(keyOf(FILM))}`);
+    await expect(page.locator(".nt-who button")).toHaveCount(3);
+    // On the title page the names keep to one line, and nothing is written over anything else.
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const at = [".topbar", ".nh-title", ".nh-facts", ".nt-who", ".nh-plot", ".nh-acts", ".nh-rows"].map((s) => [s, document.querySelector(s)!.getBoundingClientRect()] as const);
+          const out: string[] = at.slice(1).filter(([, r], i) => r.top < at[i][1].bottom - 1).map(([s]) => s);
+          const line = document.querySelector(".nt-who")!;
+          if (line.getBoundingClientRect().height > 30) out.push("the names take two lines");
+          return out;
+        }),
+      )
+      .toEqual([]);
     await open(page);
     await page.waitForTimeout(700);
     const wrong = await page.evaluate(() => {

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildAnilistCrew, buildTmdbCast, buildTmdbCrew } from "../lib/credits";
-import { atFirst, peopleOf } from "./people";
+import { atFirst, knownFor, peopleOf } from "./people";
 import { dimOf, largePhoto, photoDim, realPhoto } from "./photo";
 
 const TMDB = "https://image.tmdb.org/t/p";
@@ -147,5 +147,38 @@ describe("reading a photo's brightness", () => {
     expect(await photoDim("https://p.test/3")).toBe(1);
     vi.stubGlobal("fetch", async () => new Response("x"));
     expect(await photoDim("https://p.test/3")).toBe(0.68);
+  });
+});
+
+describe("the names on the title page", () => {
+  const film = { key: "tmdb:movie:1", kind: "movie" as const, cast: [], crew: [] };
+  const say = (d: Parameters<typeof knownFor>[0], anime = false) => {
+    const { made, leads } = knownFor(d, anime);
+    return [made && `${made.words} ${made.person.name}`, ...leads.map((p) => p.name)];
+  };
+  const cast = (...names: string[]) => names.map((name, id) => ({ id, name }));
+
+  it("are the director and the first two in it", () => {
+    const crew = [{ id: 8, name: "Hans Zimmer", job: "Composer" }, { id: 9, name: "Denis Villeneuve", job: "Director, Screenplay" }];
+    expect(say({ ...film, cast: cast("Zendaya", "Austin Butler", "Florence Pugh"), crew })).toEqual(["Directed by Denis Villeneuve", "Zendaya", "Austin Butler"]);
+    expect(say({ ...film, crew })).toEqual(["Directed by Denis Villeneuve"]);
+    expect(say(film)).toEqual([undefined]);
+  });
+  it("are the same people as in Details, so that it can open at them", () => {
+    const d = { ...film, cast: [{ id: 1, name: "Zendaya", character: "Chani" }], crew: [{ id: 9, name: "Denis Villeneuve", job: "Director", jobs: ["Director", "Screenplay"] }] };
+    const { made, leads } = knownFor(d, false);
+    expect([...leads, made!.person]).toEqual(peopleOf(d, false).flatMap((g) => g.people));
+  });
+  it("are a series' creator, and an anime's director and characters", () => {
+    expect(say({ ...film, kind: "tv", key: "tmdb:tv:1", crew: [{ id: 1, name: "Will Smith", job: "Creator" }, { id: 2, name: "James Hawes", job: "Director" }] })).toEqual(["Created by Will Smith"]);
+    expect(say({ ...film, kind: "anime", key: "anilist:1", cast: [{ id: 1, name: "Frieren", actor: "Atsumi Tanezaki" }], crew: [{ id: 2, name: "Keiichirou Saitou", job: "Director" }] }, true)).toEqual(["Directed by Keiichirou Saitou", "Frieren"]);
+  });
+  it("name someone who directs themselves once", () => {
+    expect(say({ ...film, cast: cast("Greta Gerwig", "Laurie Metcalf"), crew: [{ id: 5, name: "Greta Gerwig", job: "Director" }] })).toEqual(["Directed by Greta Gerwig", "Laurie Metcalf"]);
+  });
+  it("are fewer when they are long, never none", () => {
+    const long = "Bartholomew Maximilian Featherstonehaugh-Cholmondeley the Younger III";
+    expect(say({ ...film, cast: cast("Christopher Mintz-Plasse", "Chloe Grace Moretz"), crew: [{ id: 5, name: "Bartholomew Featherstone", job: "Director" }] })).toEqual(["Directed by Bartholomew Featherstone"]);
+    expect(say({ ...film, cast: cast(long, "Al") })).toEqual([undefined, long]);
   });
 });
