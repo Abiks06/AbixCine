@@ -56,7 +56,8 @@ export function openHls(a: Attach, H: typeof Hls, streamUrl: string, target: Str
     levelLoadingTimeOut: 15_000,
     fragLoadingMaxRetry: isLocal ? 8 : 4,
     fragLoadingRetryDelay: isLocal ? 400 : 700,
-    manifestLoadingMaxRetry: isLocal ? 8 : 3,
+    // A server that passed its check moments ago and now refuses gets two more tries, about 3 s in all.
+    manifestLoadingMaxRetry: isLocal ? 8 : 2,
     levelLoadingMaxRetry: isLocal ? 8 : 3,
     xhrSetup: (xhr) => {
       xhr.withCredentials = false;
@@ -320,8 +321,10 @@ export function openHls(a: Attach, H: typeof Hls, streamUrl: string, target: Str
         loadRetryTimer = loadAgainIn(5000);
         return;
       }
-      // One transient network recovery before moving to another server.
-      if (netRecoveries < 1 && (!httpCode || httpCode >= 500 || httpCode === 429)) {
+      // One transient network recovery before moving to another server. Without the first playlist
+      // there is nothing to go on loading: hls.js would sit there until the start timer ran out.
+      const noPlaylist = d.details === H.ErrorDetails.MANIFEST_LOAD_ERROR || d.details === H.ErrorDetails.MANIFEST_LOAD_TIMEOUT;
+      if (!noPlaylist && netRecoveries < 1 && (!httpCode || httpCode >= 500 || httpCode === 429)) {
         netRecoveries += 1;
         hls.startLoad();
         return;

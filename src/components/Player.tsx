@@ -11,6 +11,8 @@ import { PlayerController, type PlayerSnapshot } from "../player/controller";
 import { createSkipBadge, createToaster } from "../player/feedback";
 import { hasStarted, isWaiting } from "../player/phase";
 import { usePlayerStore } from "../player/usePlayerStore";
+import { serverId } from "../servers/model";
+import { isSuspect } from "../servers/words";
 import { isBelowHd } from "../sources/hd";
 import type { SourceSession } from "../sources/session";
 import { candKey, type StreamCandidate } from "../sources/types";
@@ -93,6 +95,8 @@ function serverPill(s: PlayerSnapshot, candidates: readonly StreamCandidate[], q
   const live = !!cur && hasStarted(s.phase);
   const connecting = !!cur && !live && isWaiting(s.phase);
   const working = candidates.filter((c) => c.probe?.ok);
+  /** Counted as the Servers panel lists them: a server with three sizes is one server. */
+  const servers = (list: StreamCandidate[]) => new Set(list.map(serverId)).size;
   const ms = cur?.probe?.ok ? cur.probe.latencyMs : undefined;
   return {
     name: cur?.providerName ?? "No server",
@@ -102,7 +106,7 @@ function serverPill(s: PlayerSnapshot, candidates: readonly StreamCandidate[], q
       cur?.kind === "embed" && quality && (quality >= 2160 ? "4K" : `${quality}p`),
       ms && ms > 0 && (ms >= 1000 ? `${(ms / 1000).toFixed(1)} s` : `${ms} ms`),
     ].filter(Boolean).join(" · "),
-    ready: Math.max(working.filter((c) => !isBelowHd(c)).length || working.length, live ? 1 : 0),
+    ready: Math.max(servers(working.filter((c) => !isBelowHd(c) && !isSuspect(c))) || servers(working), live ? 1 : 0),
     several: candidates.length > 1,
   };
 }

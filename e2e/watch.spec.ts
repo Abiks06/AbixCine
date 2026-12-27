@@ -154,3 +154,22 @@ test("the film goes on from another server at the same spot, at the chosen speed
   expect(await speed()).toBe(chosen);
   expect(failed).toBeGreaterThan(0);
 });
+
+test("a server that refuses after its check hands over in seconds, not after the whole start time", async ({ page }) => {
+  await offer(page, [
+    { name: "First 1080p", file: "large.m3u8" },
+    { name: "Second 720p", file: "small.m3u8" },
+  ]);
+  await play(page);
+  let refused = 0;
+  await page.route(/media\.test\/small\.m3u8/, (route) => (refused++, route.fulfill({ status: 503, headers: { "access-control-allow-origin": "*" }, body: "" })));
+  await wake(page);
+  await page.getByRole("button", { name: /Test Addon/ }).click();
+  const panel = page.locator(".psheet.open");
+  await panel.getByRole("button", { name: /^Also / }).click();
+  await panel.locator(".sv-version").first().click();
+  await expect.poll(() => refused, { timeout: 5000 }).toBeGreaterThan(0);
+  // The first one again, at the same spot. The timer that notices a silent server takes 20 seconds.
+  await expect.poll(() => video(page).evaluate((v: HTMLVideoElement) => v.readyState >= 3 && v.videoHeight), { timeout: 10_000 }).toBe(360);
+  expect(await at(page)).toBeGreaterThan(0.5);
+});
