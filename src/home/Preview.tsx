@@ -71,12 +71,18 @@ export function Preview({ id, title }: { id?: string; title: string }) {
   /** It goes quiet at once and fades; the player is taken down when nothing of it shows. */
   const fading = useRef<ReturnType<typeof setTimeout>>();
   const end = useCallback(() => {
+    if (fading.current !== undefined) return; // asked again while it fades: that must not put off the end
     tell("pauseVideo");
     setSeen(false);
-    clearTimeout(fading.current);
-    fading.current = setTimeout(() => setPlaying(undefined), FADE_MS);
+    fading.current = setTimeout(() => {
+      fading.current = undefined;
+      setPlaying(undefined);
+    }, FADE_MS);
   }, [tell]);
-  useEffect(() => () => clearTimeout(fading.current), []);
+  useEffect(() => () => {
+    clearTimeout(fading.current);
+    fading.current = undefined;
+  }, []);
 
   useEffect(() => {
     end();
