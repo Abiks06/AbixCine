@@ -105,51 +105,34 @@
 .nt-sheet h3 { margin-bottom: 8px; font-size: 19px; font-weight: 600; letter-spacing: -0.01em; }
 .nt-sheet p { color: rgb(255 255 255 / 0.86); text-wrap: pretty; }
 .nt-sheet p + p { margin-top: 8px; }
-.nt-sheet p a { text-decoration: underline; text-underline-offset: 3px; color: #fff; }
-.nt-sheet .nt-tag { font-size: 19px; color: var(--stage-light, #f3efe6); }
 .nt-sheet .nt-big { font-size: 22px; font-weight: 600; letter-spacing: -0.02em; color: #fff; }
 .nt-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .nt-acts .nh-play, .nt-acts .nh-side { gap: 8px; }
 .nt-sheet section > .nt-acts:not(:first-child) { margin-top: 14px; }
 .nt-sheet section > .nt-acts + p { margin-top: 14px; }
 .nt-sheet .nh-side.bad { color: var(--bad); }
-.nt-do { display: grid; gap: 12px; }
 .nt-sheet section > .nt-acts:empty { display: none; }
-.nt-fold { display: flex; align-items: center; justify-content: space-between; min-height: 52px; padding: 0 18px; border-radius: 12px; font-weight: 600; background-color: rgb(255 255 255 / 0.1); transition: background-color 0.2s; }
-.nt-fold:hover { background-color: rgb(255 255 255 / 0.2); }
-.nt-fold svg { transition: transform 0.2s; }
-.nt-fold[aria-expanded="true"] svg { transform: rotate(90deg); }
 
-/* Controls both looks share, in this one's size and type */
-.nt-sheet .btn.glass { height: auto; min-height: 52px; min-width: 52px; border: 0; border-radius: 12px; font: 600 16px/1.2 var(--f-look); color: #fff; background: rgb(255 255 255 / 0.16); box-shadow: none; }
-.nt-sheet .btn.glass:hover { background: rgb(255 255 255 / 0.28); }
-.nt-sheet .btn.glass.on { color: var(--stage-light, #f3efe6); }
-.nt-sheet .btn.glass.sm { min-height: 40px; min-width: 40px; font-size: 15px; }
-.nt-sheet .chip { min-height: 36px; font: 600 14px/1 var(--f-look); }
+/* Controls both looks share, in this one's size and type. Details (look-details.css) may sit on a light page. */
+:is(.nt-sheet, .nd) .btn.glass { height: auto; min-height: 52px; min-width: 52px; border: 0; border-radius: 12px; font: 600 16px/1.2 var(--f-look); color: var(--fg); background: color-mix(in srgb, var(--fg) 16%, transparent); box-shadow: none; }
+:is(.nt-sheet, .nd) .btn.glass:hover { background: color-mix(in srgb, var(--fg) 28%, transparent); }
+:is(.nt-sheet, .nd) .btn.glass.on { color: var(--tone-ink); }
+:is(.nt-sheet, .nd) .btn.glass.sm { min-height: 40px; min-width: 40px; font-size: 15px; }
+:is(.nt-sheet, .nd) .chip { min-height: 36px; font: 600 14px/1 var(--f-look); }
 .nt-sheet :is(.dl-wrap, .dl-prefs-wrap, .col-pick-wrap) { display: grid; }
 .nt-sheet .col-pick-wrap.open { flex: 1 0 100%; }
-.nt-sheet .dl-split { display: flex; }
+:is(.nt-sheet, .nd) .dl-split { display: flex; }
 .nt-sheet .dl-split .btn.dl-split-main { flex: 1; justify-content: center; }
 /* A list opened in the panel makes room for itself there. */
-.nt-sheet :is(.dl-pop, .dl-prefs-pop, .col-pick-pop) { position: static; width: auto; max-width: none; margin-top: 10px; border: 0; border-radius: 12px; background: rgb(255 255 255 / 0.07); box-shadow: none; backdrop-filter: none; animation: fade 0.2s; }
-.nt-sheet :is(.dl-pop, .dl-prefs-pop, .col-pick-pop, .smart)::after { display: none; }
-.nt-sheet :is(.dl-pop, .dl-prefs-pop, .col-pick-pop, .smart) *, .nt .ep-dl-pop * { font-family: var(--f-look); font-size: 14px; letter-spacing: 0; }
+:is(.nt-sheet, .nd) :is(.dl-pop, .dl-prefs-pop, .col-pick-pop) { position: static; width: auto; max-width: none; margin-top: 10px; border: 0; border-radius: 12px; background: color-mix(in srgb, var(--fg) 7%, transparent); box-shadow: none; backdrop-filter: none; animation: fade 0.2s; }
+:is(.nt-sheet, .nd) :is(.dl-pop, .dl-prefs-pop, .col-pick-pop, .smart)::after { display: none; }
+:is(.nt-sheet, .nd) :is(.dl-pop, .dl-prefs-pop, .col-pick-pop, .smart) *, .nt .ep-dl-pop * { font-family: var(--f-look); font-size: 14px; letter-spacing: 0; }
 .nt-sheet .dl-prefs-pill { justify-self: start; min-height: 44px; margin-top: 12px; padding: 0 16px; border-radius: 12px; font: 600 15px/1 var(--f-look); }
-.nt-sheet .smart { padding: 16px; border-radius: 12px; background: rgb(255 255 255 / 0.07); box-shadow: none; max-width: none; }
+.nd .smart { padding: 16px; border-radius: 12px; background: color-mix(in srgb, var(--fg) 7%, transparent); box-shadow: none; max-width: none; }
 
-.nt-makers { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 0 -10px; }
-.nt-makers button { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 8px 10px; border-radius: 12px; text-align: left; font-weight: 600; transition: background-color 0.2s; }
-.nt-makers button:hover { background-color: rgb(255 255 255 / 0.12); }
-.nt-makers :is(img, b) { flex: none; width: 48px; height: 48px; border-radius: 10px; object-fit: cover; object-position: 50% 20%; background: rgb(255 255 255 / 0.14); display: grid; place-items: center; }
-.nt-makers small { display: block; font-size: 14px; font-weight: 500; color: rgb(255 255 255 / 0.8); }
 .nt-meter { position: relative; height: 6px; margin: 12px 0; border-radius: 6px; overflow: hidden; background: rgb(255 255 255 / 0.2); }
 .nt-meter :is(i, b) { position: absolute; inset: 0; background: rgb(255 255 255 / 0.5); transform-origin: left; transition: transform 0.4s; }
 .nt-meter b { background: var(--stage-light, #f3efe6); }
-.nt-money { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 8px 14px; margin-top: 10px; }
-.nt-money i { display: block; height: 8px; border-radius: 4px; background: var(--stage-light, #f3efe6); transform-origin: left; }
-.nt-facts > div { display: grid; grid-template-columns: 10rem 1fr; gap: 14px; padding: 8px 0; }
-.nt-facts dt { color: rgb(255 255 255 / 0.8); }
-.nt-facts dd { overflow-wrap: anywhere; }
 
 .nt-list { position: absolute; min-width: 260px; max-width: calc(100vw - 32px); overflow: hidden auto; padding: 6px; border-radius: 14px; background: color-mix(in oklab, var(--stage-shade, #0a0908) 90%, #fff); box-shadow: 0 20px 60px rgb(0 0 0 / 0.5); scrollbar-width: thin; transform-origin: 0 0; animation: ntList 0.2s cubic-bezier(0.22, 1, 0.36, 1); }
 .nt-list.up { transform-origin: 0 100%; }
@@ -166,7 +149,7 @@
   .nt-tool span:not(.mini-spin) { display: none; }
   .nt-tool.on span { display: inline; }
 }
-/* Room for Back above the lettering: what doesn't fit on one line is under More. */
+/* Room for Back above the lettering: what doesn't fit on one line is in Details. */
 @media (max-height: 860px) {
   .nt .nh-facts { height: 1.45em; overflow: hidden; }
   .nt .nh-title { height: 15vh; }

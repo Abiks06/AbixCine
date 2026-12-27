@@ -55,6 +55,15 @@ export function newsOf(t: TitleModel): string[] {
   return out;
 }
 
+/** "2017", "2019 to 2023", or "2021 to now" */
+export function yearsOf(d: MediaDetail, film: boolean): string {
+  if (!d.year) return "";
+  if (film) return String(d.year);
+  if (/return|airing|releasing|production/i.test(d.status ?? "")) return `${d.year} to now`;
+  const end = Number(d.endDate?.slice(0, 4));
+  return end > d.year ? `${d.year} to ${end}` : String(d.year);
+}
+
 export const endsWords = (at: Date) => `Ends at ${fmtLocal(at, { hour: "2-digit", minute: "2-digit", hour12: false })}`;
 
 /** "3. The Long Night", or "Episode 3" while it has no name of its own. */

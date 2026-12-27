@@ -15,6 +15,7 @@ import "./styles/stage.css";
 import "./styles/look-base.css";
 import "./styles/look.css";
 import "./styles/look-title.css";
+import "./styles/look-details.css";
 import "./styles/look-browse.css";
 import "./styles/look-pages.css";
 import "./styles/look-popups.css";

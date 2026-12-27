@@ -24,7 +24,8 @@ import { prepareForStage, showOnStage, useCloser, useStagePage } from "../../sta
 import { castPerson, crewPerson } from "../rules";
 import { useTitle, type TitleModel } from "../useTitle";
 import { EpisodeCards, SeasonHead } from "./Episodes";
-import { More } from "./More";
+import { Details } from "./Details";
+import { useDetailsOpen, useLinger } from "./opened";
 import { SeasonPanel } from "./SeasonPanel";
 import { useTab } from "./tab";
 import { endsWords, newsOf, partWay, playWords, whyWords } from "./words";
@@ -80,9 +81,23 @@ function Open({ t, id }: { t: TitleModel; id: string }) {
   const [was] = useState<Left>(() => (popped && left.get(id)) || { at: {} });
   const root = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLDivElement>(null);
-  const [panel, setPanel] = useState<"more" | "season" | null>(null);
+  const [panel, setPanel] = useState<"season" | null>(null);
   const [trailer, setTrailer] = useState(false);
   const [wanted, setWanted] = useState<number | null>(null);
+  const details = useDetailsOpen();
+  const linger = useLinger(details.open);
+  // The focus goes back to where they were. It may have been open before the page was: then to its button.
+  const opener = useRef<HTMLElement | null>(null);
+  const wasOpen = useRef(details.open);
+  const showDetails = () => {
+    opener.current = document.activeElement as HTMLElement | null;
+    details.show();
+  };
+  useEffect(() => {
+    const from = opener.current?.closest(".nh") ? opener.current : root.current?.querySelector<HTMLElement>("[data-details]");
+    if (wasOpen.current && !details.open) from?.focus({ preventScroll: true });
+    wasOpen.current = details.open;
+  }, [details.open]);
 
   /* ------------------------------------------------------------- the picture */
   useEffect(() => {
@@ -161,7 +176,7 @@ function Open({ t, id }: { t: TitleModel; id: string }) {
   };
 
   const now = useRef({ rows, r, focusCard, more: () => {} });
-  now.current = { rows, r, focusCard, more: () => ready && setPanel("more") };
+  now.current = { rows, r, focusCard, more: () => ready && showDetails() };
   useEffect(() => {
     const el = root.current!;
     const steps = new WheelSteps();
@@ -274,8 +289,8 @@ function Open({ t, id }: { t: TitleModel; id: string }) {
 
   return (
     <div className={`nh nt ${season || (!ready && !t.film) ? "shows" : ""}`} ref={root} data-own-arrows>
-      <Preview id={panel || trailer ? undefined : d.trailerYouTubeId} title={d.title} />
-      <First t={t} onMore={() => setPanel("more")} />
+      <Preview id={details.open || panel || trailer ? undefined : d.trailerYouTubeId} title={d.title} />
+      <First t={t} onMore={showDetails} />
       {!ready && !t.failure && <Waiting />}
       <div
         className="nh-rows"
@@ -356,17 +371,7 @@ function Open({ t, id }: { t: TitleModel; id: string }) {
           return line(which, t.anime ? "Characters and crew" : "Cast and crew", (on) => <PeopleCards t={t} start={was.at.people ?? 0} on={on} onTab={keep(which)} />);
         })}
       </div>
-      {panel === "more" && (
-        <More
-          t={t}
-          mediaKey={id}
-          onClose={() => setPanel(null)}
-          onTrailer={() => {
-            setPanel(null);
-            setTrailer(true);
-          }}
-        />
-      )}
+      {linger && <Details t={t} mediaKey={id} leaving={linger === "leaving"} onClose={details.close} onTrailer={() => setTrailer(true)} />}
       {panel === "season" && season?.downloads && <SeasonPanel t={t} s={season} downloads={season.downloads} mediaKey={id} onClose={() => setPanel(null)} />}
       {trailer && isYouTubeId(d.trailerYouTubeId) && <TrailerModal id={d.trailerYouTubeId} title={d.title} onClose={() => setTrailer(false)} />}
     </div>
@@ -440,7 +445,7 @@ function First({ t, onMore }: { t: TitleModel; onMore: () => void }) {
         >
           <Icon name={saved ? "bookmarkOn" : "plus"} size={22} />
         </button>
-        <button type="button" className="nh-side word" onClick={onMore} disabled={!ready} aria-haspopup="dialog" title="Download, servers, trailer, rating and details (I)">More</button>
+        <button type="button" className="nh-side word" data-details onClick={onMore} disabled={!ready} aria-haspopup="dialog" title="Download, servers, trailer, rating and details (I)">More</button>
         {t.audio && <AudioToggle value={t.audio} onChange={t.changeAudio} />}
       </div>
     </section>

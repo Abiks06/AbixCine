@@ -203,6 +203,20 @@ describe("the stage", () => {
       expect(g.attach).toHaveBeenCalledTimes(1);
     });
 
+    it("keeps the shade off a picture that lands while nothing is written over it, until something is", async () => {
+      const { stage, g } = await enter();
+      stage.setLift(1);
+      await stage.leave(shot("b", "b.jpg"));
+      g.arrival = 1;
+      play(300);
+      const lift = () => painter.paint.mock.lastCall![0].lift;
+      expect(stage.showing).toBe("b");
+      expect(lift()).toBe(1);
+      stage.setLift(0);
+      play(300);
+      expect(lift()).toBe(0);
+    });
+
     it("waits on arrival for a slow picture, and forgets one they turned away from", async () => {
       const { stage, g } = await enter();
       let slow!: (p: Picture) => void;

@@ -8,10 +8,10 @@ import { calm } from "../stage/calm";
 
 const LEAVE_MS = 200;
 /** Inside the app, so that the new look's type and measures reach it. */
-const place = () => document.querySelector(".app") ?? document.body;
+export const place = () => document.querySelector(".app") ?? document.body;
 
 /** Escape, for the one in front only. A list or menu open inside it goes first. */
-function useEscape(box: React.RefObject<HTMLElement>, close: () => void) {
+export function useEscape(box: React.RefObject<HTMLElement>, close: () => void) {
   const now = useRef(close);
   now.current = close;
   useEffect(() => {

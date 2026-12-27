@@ -11,6 +11,7 @@ let wanted: Media | null = null;
 let words: [top: number, right: number] | null = null;
 let pages = 0;
 let lean = 0;
+let clear = 0;
 const listeners = new Set<() => void>();
 const changed = () => listeners.forEach((fn) => fn());
 const subscribe = (fn: () => void) => {
@@ -48,6 +49,19 @@ export function useCloser() {
       stage?.setLean(lean);
     };
   }, []);
+}
+
+/** Nothing is written over the picture for now: it is shown without the shade that words need. */
+export function useClearPicture(on: boolean) {
+  useEffect(() => {
+    if (!on) return;
+    clear = 1;
+    stage?.setLift(clear);
+    return () => {
+      clear = 0;
+      stage?.setLift(clear);
+    };
+  }, [on]);
 }
 
 /** The picture that is up, very small, for the mark in the top bar. It outlives the stage. */
@@ -96,6 +110,7 @@ export function StageHost() {
     stage = s;
     if (words) s.words(...words);
     s.setLean(lean);
+    if (clear) s.setLift(clear);
     if (wanted) void s.show(shotFor(wanted));
     changed();
     return () => {

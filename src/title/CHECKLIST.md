@@ -10,12 +10,12 @@ same number, and fails when a line has no test.
 |---|---|---|
 | 1 | Backdrop filling the top of the page, and the room's light | The picture fills the window; the light follows it |
 | 2 | Title lettering, or its name | First view |
-| 3 | Year, age rating, length, minutes per episode, rating | First view, one line. What a short window has no room for is under More |
-| 4 | "Ends 23:14", for films | First view, and More |
-| 5 | Place in this week's chart | First view, and More |
-| 6 | Synopsis, with Read more | First three lines in the first view, all of it under More |
-| 7 | Kind, season label, original title, tagline, status, votes and where the rating is from | More, About |
-| 8 | Genres that open their list | More, About |
+| 3 | Year, age rating, length, minutes per episode, rating | First view, one line. What a short window has no room for is in Details |
+| 4 | "Ends 23:14", for films | First view, and Details, under the length |
+| 5 | Place in this week's chart | First view, and Details, the top line |
+| 6 | Synopsis, with Read more | First three lines in the first view, all of it in Details |
+| 7 | Kind, season label, original title, tagline, status, votes and where the rating is from | Details: kind at the top, votes under the rating, tagline above the synopsis, the rest under More facts |
+| 8 | Genres that open their list | Details, the top line |
 | 9 | "Releases 3 March" | First view |
 | 10 | "In cinemas now", and when it streams | First view |
 | 11 | Next episode, new episode, caught up | First view |
@@ -30,12 +30,12 @@ same number, and fails when a line has no test.
 | 15 | My List | First view |
 | 16 | Sub or dub | First view, for anime |
 | 17 | Back | The top bar's first button, on every page |
-| 18 | Download, with quality, format and server | More |
-| 19 | Servers: their quality, and playing from one of them | More, "Quality and servers". Looks for servers only once it is opened |
-| 20 | Why there are no servers, and "Check anyway" | More, "Quality and servers" |
-| 21 | Trailer | More. It also plays quietly behind the page after a moment |
-| 22 | Loved it, Not for me | More. Not before it is out |
-| 23 | Collections | More |
+| 18 | Download, with quality, format and server | Details |
+| 19 | Servers: their quality, and playing from one of them | Details, "Quality and servers". Looks for servers only once it is opened |
+| 20 | Why there are no servers, and "Check anyway" | Details, "Quality and servers" |
+| 21 | Trailer | Details. It also plays quietly behind the page after a moment |
+| 22 | Loved it, Not for me | Details. Not before it is out |
+| 23 | Collections | Details |
 
 ## Episodes
 
@@ -67,10 +67,10 @@ same number, and fails when a line has no test.
 | 42 | More like this | Its own row |
 | 43 | Cast, characters and voice actors, opening a person | Its own row |
 | 44 | "Behind the camera" | The same row, after the cast |
-| 45 | Director, writer, camera and score | More, Made by |
-| 46 | Budget against box office | More, Box office |
-| 47 | The technical sheet | More, Details |
-| 48 | IMDb, official site, where the data is from and how old it is | More, the end |
+| 45 | Director, writer, camera and score | Details, Behind the camera |
+| 46 | Budget against box office | Details, beside the length and rating, and under More facts |
+| 47 | The technical sheet | Details, More facts |
+| 48 | IMDb, official site, where the data is from and how old it is | Details, the end |
 
 ## When something is missing
 

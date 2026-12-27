@@ -5,7 +5,7 @@ import type { Media } from "../lib/types";
 import { Icon } from "./Icon";
 
 /** "Loved it" and "Not for me": the viewer's own word on a title, which steers every recommendation. */
-export function RateButtons({ media, aliases = [], size }: { media: Media; aliases?: (string | undefined)[]; size?: "sm" }) {
+export function RateButtons({ media, aliases = [], size, named }: { media: Media; aliases?: (string | undefined)[]; size?: "sm"; /** With their names beside them. */ named?: boolean }) {
   const rating = useRating(media.key, ...aliases);
   const rate = (next: Rating, el: HTMLElement) => {
     if (rating === next) return setRating(media, null, aliases);
@@ -19,13 +19,14 @@ export function RateButtons({ media, aliases = [], size }: { media: Media; alias
   const button = (value: Rating, label: string, icon: string) => (
     <button
       type="button"
-      className={`btn glass icon ${size ?? ""} rate-${value} ${rating === value ? "on" : ""}`}
+      className={`btn glass ${named ? "" : "icon"} ${size ?? ""} rate-${value} ${rating === value ? "on" : ""}`}
       aria-pressed={rating === value}
       aria-label={label}
       title={rating === value ? `${label} (click to take back)` : label}
       onClick={(e) => rate(value, e.currentTarget)}
     >
       <Icon name={icon} size={size ? 15 : 16} />
+      {named && <span>{label}</span>}
     </button>
   );
   return (

@@ -46,7 +46,7 @@ vi.mock("../../lib/person", () => ({ useOpenPerson: () => did.person }));
 vi.mock("../../lib/external", () => ({ openExternal: did.external }));
 vi.mock("../../lib/watchlist", async (real) => ({ ...(await real<typeof import("../../lib/watchlist")>()), toggleList: did.list }));
 vi.mock("../../lib/light", async (real) => ({ ...(await real<typeof import("../../lib/light")>()), setStageLight: did.light }));
-vi.mock("../../stage/StageHost", async (real) => ({ ...(await real<typeof import("../../stage/StageHost")>()), useStagePage: () => {}, useCloser: () => {}, showOnStage: did.stage, prepareForStage: () => {} }));
+vi.mock("../../stage/StageHost", async (real) => ({ ...(await real<typeof import("../../stage/StageHost")>()), useStagePage: () => {}, useCloser: () => {}, useClearPicture: () => {}, showOnStage: did.stage, prepareForStage: () => {} }));
 vi.mock("../../home/details", async (real) => ({ ...(await real<typeof import("../../home/details")>()), wantDetails: () => {} }));
 vi.mock("../../components/DownloadQualityModal", () => ({ openQualityReviewModal: did.review }));
 // Parts with a life of their own say only what they were given.
@@ -115,7 +115,7 @@ const press = async (name: string | RegExp, within?: ParentNode) => {
   await act(async () => b.click());
 };
 const more = () => press("More");
-const sheet = () => one(".nt-sheet");
+const sheet = () => one(".nd");
 const facts = () => text(".nh-facts > *");
 const row = (name: string) => document.querySelector<HTMLElement>(`.nh-row[aria-label^="${name}"]`)!;
 const watch = (key: string, query = "") => `/watch/${encodeURIComponent(key)}${query}`;
@@ -175,19 +175,24 @@ describe("What it is", () => {
     await open(FILM);
     expect(facts()).toContain("#3 in Films this week");
     await more();
-    expect(sheet()).toMatch(/#3 in Films this week, Ends at \d\d:\d\d/); // for windows too short to show it all at once
+    expect(text(".nd header span")).toContain("#3 in Films this week"); // for windows too short to show it all at once
+    expect(one(".nd-figures")).toMatch(/^2h 0mEnds at \d\d:\d\d/);
   });
   line(6, async () => {
     const overview = "A long story. ".repeat(40).trim();
     await open(FILM, film({ overview }));
     expect(one(".nh-plot")).toBe(overview); // cut to three lines by its style
     await more();
-    expect(text(".nt-sheet p")).toContain(overview);
+    expect(text(".nd p")).toContain(overview);
   });
   line(7, async () => {
     await open(FILM, film({ tagline: "Look closer.", originalTitle: "Obstgarten", seasonLabel: "Winter 2020" }));
     await more();
-    expect(text(".nt-sheet p")).toEqual(expect.arrayContaining(["Look closer.", "Original title: Obstgarten", expect.stringMatching(/^Film, Winter 2020, released$/i), "Rated 7.9 out of 10 on TMDB from 1,840 votes"]));
+    expect(text(".nd-plot p")).toEqual(["Look closer.", "What it is about."]);
+    expect(text(".nd header span")).toContain("Film, 2020");
+    expect(text(".nd-figures p")).toContain("7.9out of 10, 1,840 votes");
+    expect(text(".nd-facts > div")).toEqual(expect.arrayContaining(["Original titleObstgarten", "SeasonWinter 2020", "StatusReleased"]));
+    expect(text(".nd-from")[0]).toMatch(/^Data from TMDB/);
   });
   line(8, async () => {
     await open(FILM);
@@ -303,10 +308,9 @@ describe("What can be done with it", () => {
     await open(FILM, film({ trailerYouTubeId: YT }));
     expect(one("[data-part=preview]")).toBe(YT);
     await more();
-    expect(one("[data-part=preview]")).toBe(""); // nothing plays behind a panel
-    await press("Watch trailer");
+    expect(one("[data-part=preview]")).toBe(""); // nothing plays behind it
+    await press("Trailer");
     expect(one("[data-part=trailer]")).toBe(YT);
-    expect(document.querySelector(".nt-sheet")).toBeNull();
   });
   line(22, async () => {
     await open(FILM);
@@ -444,7 +448,7 @@ describe("Episodes", () => {
     await press(/^Season downloads: 1 of 5 saved/);
     expect(one(".nt-big")).toBe("1 of 5 episodes on this PC");
     expect(one(".nt-sheet [role=status]")).toMatch(/^\d+%, 1 downloading, 1 waiting for you to choose, 1 paused, 1 failed, .*MB\/s$/);
-    expect(sheet()).toContain("Saved in 1080p");
+    expect(one(".nt-sheet")).toContain("Saved in 1080p");
     const scope = { canonicalKey: SHOW, season: 1 };
     await press("Pause");
     await press("Resume", document.querySelector(".nt-sheet")!);
@@ -523,21 +527,22 @@ describe("Around it", () => {
   line(45, async () => {
     await open(FILM, film({ crew: [{ id: 2, name: "Ada Stone", job: "Director" }, { id: 4, name: "Bo Reed", job: "Screenplay" }] }));
     await more();
-    expect(text(".nt-makers button")).toEqual(["ADirectorAda Stone", "BWritten byBo Reed"]);
-    await press(/Written by/);
+    expect(text(".nd-names button")).toEqual(["ASAda StoneDirector", "BRBo ReedScreenplay"]);
+    await press(/Bo Reed/, document.querySelector(".nd")!);
     expect(did.person).toHaveBeenCalledWith(expect.objectContaining({ id: 4 }));
   });
   line(46, async () => {
     await open(FILM, film({ budget: 1e7, revenue: 5e7 }));
     await more();
-    expect(sheet()).toMatch(/Box office5\.0× what it costCost\$10M?.*Made\$50M?/);
+    expect(text(".nd-figures p")).toContain("$50Mmade, cost $10M");
+    expect(text(".nd-facts > div")).toContain("Box office$50M · 5.0× budget");
   });
   line(47, async () => {
     await open(FILM, film({ director: "Ada Stone" } as Partial<MediaDetail>));
     await more();
     const { factsOf } = await import("../rules");
-    expect(text(".nt-facts > div")).toEqual(factsOf(world.detail as MediaDetail, false).map(([k, v]) => k + v));
-    expect(text(".nt-facts > div").length).toBeGreaterThan(2);
+    expect(text(".nd-facts > div")).toEqual(factsOf(world.detail as MediaDetail, false).map(([k, v]) => k + v));
+    expect(text(".nd-facts > div").length).toBeGreaterThan(2);
   });
   line(48, async () => {
     await open(FILM, film({ imdbId: "tt1", homepage: "https://example.com", fetchedAt: NOW.getTime() - 3_600_000 }));
@@ -545,7 +550,7 @@ describe("Around it", () => {
     await press("IMDb");
     await press("Official site");
     expect(did.external.mock.calls).toEqual([["https://www.imdb.com/title/tt1/"], ["https://example.com"]]);
-    expect(text(".nt-sheet p").at(-1)).toMatch(/^Data from TMDB, updated 1/);
+    expect(text(".nd p").at(-1)).toMatch(/^Data from TMDB, updated 1/);
   });
 });
 
@@ -582,6 +587,55 @@ describe("When something is missing", () => {
     await press("Try again");
     await settle();
     expect(button("Play")).toBeTruthy();
+  });
+});
+
+describe("Details", () => {
+  const names = () => text(".nd-names button");
+  const people = (n: number) => Array.from({ length: n }, (_, i) => ({ id: i + 1, name: `Person ${i + 1}`, character: `Part ${i + 1}` }));
+  const at = () => document.querySelector(".nd:not(.leaving)");
+
+  it("opens with its address, and closing it then stays on the title", async () => {
+    await open(FILM, film(), "?details=1");
+    expect(at()).toBeTruthy();
+    await press("Close");
+    await settle(300);
+    expect(document.querySelector(".nd")).toBeNull();
+    expect(one("h1")).toBe("Glass Orchard");
+  });
+  it("closes once, however often Close is pressed", async () => {
+    await open(FILM);
+    await more();
+    const close = button("Close")!;
+    await act(async () => {
+      close.click();
+      close.click();
+    });
+    await settle(300);
+    expect(one("h1")).toBe("Glass Orchard");
+  });
+  it("shows twelve of a long list, and the rest when asked", async () => {
+    await open(FILM, film({ cast: people(20) }));
+    await more();
+    expect(names()).toHaveLength(13);
+    await press("Show all 20");
+    expect(names()).toHaveLength(20);
+  });
+  it("says who gives each character their voice, and opens that person", async () => {
+    await open(ANIME, show({ key: ANIME, kind: "anime", cast: [{ id: 30, name: "Rin", character: "Main", actor: "Aya Mori" }] }));
+    await more();
+    expect(names()).toEqual(["RRinVoiced by Aya Mori"]);
+    await press(/Voiced by Aya Mori/, at()!);
+    expect(did.person).toHaveBeenCalledWith(expect.objectContaining({ name: "Aya Mori", role: "Voice of Rin" }));
+  });
+  it("shows which episodes of each season are watched", async () => {
+    world.detail = show({ seasons: [season(1, 4), season(2, 40)] });
+    await watched({ season: 1, episode: 3, position: 100, episodes: Object.fromEntries([1, 2].map((e) => [`s1:e${e}`, { season: 1, episode: e, position: 2880, duration: 2880, updatedAt: 1, completed: true }])) });
+    await open(SHOW);
+    await more();
+    expect(text(".nd-seasons li")).toEqual(["Season 1 2 of 4 watched", "Season 2 40 episodes"]);
+    expect([...document.querySelectorAll(".nd-blocks i")].map((i) => i.className)).toEqual(["seen", "seen", "here", ""]);
+    expect(document.querySelectorAll(".nd-bar")).toHaveLength(1);
   });
 });
 

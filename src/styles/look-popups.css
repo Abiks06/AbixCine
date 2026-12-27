@@ -90,7 +90,7 @@
 :where(.new-look) .trailer-frame { border: 0; }
 
 /* In a collection already: said by the count beside it, in plain ink on a lifted fill. */
-.nt-sheet .col-pick-btn.on, :where(.new-look) .btn.glass.col-pick-btn.on { color: var(--fg); }
+:is(.nt-sheet, .nd) .col-pick-btn.on, :where(.new-look) .btn.glass.col-pick-btn.on { color: var(--fg); }
 :where(.new-look) .col-pick-btn small { color: var(--fg); background: var(--ink-08); }
 
 /* ---------- short windows ---------- */

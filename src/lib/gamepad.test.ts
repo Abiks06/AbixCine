@@ -51,5 +51,8 @@ describe("ownArrows", () => {
     expect(ownArrows()).toBe(true);
     document.body.innerHTML += '<aside aria-modal="true"></aside>';
     expect(ownArrows()).toBe(false);
+    // A dialog may move by itself too.
+    document.body.innerHTML = '<aside aria-modal="true" data-own-arrows></aside>';
+    expect(ownArrows()).toBe(true);
   });
 });

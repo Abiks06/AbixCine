@@ -105,9 +105,11 @@ function inPlayerSurface(): boolean {
   return !a || a === document.body || a.tagName === "VIDEO";
 }
 
-/** A page that moves by itself (the new Home): unless something is open over it, it gets the arrows. */
+/** A page or dialog that moves by itself: unless something is open over it, it gets the arrows. */
 export function ownArrows(): boolean {
-  return document.querySelector("[data-own-arrows]") !== null && document.querySelector('[aria-modal="true"], .menu-scrim') === null;
+  if (document.querySelector(".menu-scrim")) return false;
+  const modal = topModal() ?? document.querySelector('[aria-modal="true"]');
+  return modal ? modal.hasAttribute("data-own-arrows") : document.querySelector("[data-own-arrows]") !== null;
 }
 
 export function installGamepad(): () => void {

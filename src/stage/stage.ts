@@ -139,6 +139,8 @@ export class Stage {
   private readonly sharp = new Glide(0, 6);
   private readonly lean = new Glide(0, 4.5);
   private readonly lift = new Glide(0, 5);
+  /** What it goes back to once no guest is in the way: 1 while nothing is written over the picture. */
+  private clear = 0;
   private readonly veil = new Glide(0.8, 5);
   private readonly shade = [new Glide(0.03, 5), new Glide(0.03, 5), new Glide(0.03, 5)];
   private readonly fade = [new Glide(0.5, 5), new Glide(0.9, 5)];
@@ -422,7 +424,7 @@ export class Stage {
     this.guest = null;
     this.visiting = false;
     this.leaving = null;
-    this.lift.to = 0;
+    this.lift.to = this.clear;
   }
 
   /** Whether a tile shows all of this picture, so one can turn into the other without a seam. */
@@ -450,7 +452,7 @@ export class Stage {
     }
     const view: [number, number] = [this.host.clientWidth, this.host.clientHeight];
     const moving = guest.step(dt, time, view, this.poseOf(p, 1.03));
-    if (l && guest.arrival > 0.5) this.lift.to = 0;
+    if (l && guest.arrival > 0.5) this.lift.to = this.clear;
     if (l && guest.arrival > NEARLY) {
       l.near?.();
       l.near = undefined;
@@ -491,7 +493,7 @@ export class Stage {
       this.painter!.hang(p.image);
       this.wear(p);
     } else if (!same) this.painter!.keep();
-    this.lift.to = 0;
+    this.lift.to = this.clear;
     this.settle(p);
     l.gone?.();
   }
@@ -502,7 +504,8 @@ export class Stage {
     this.wake();
   }
   setLift(v: number) {
-    this.lift.to = v;
+    this.clear = v;
+    if (!this.visiting) this.lift.to = v;
     this.host.style.setProperty("--stage-lift", String(v));
     this.wake();
   }

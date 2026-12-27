@@ -61,6 +61,47 @@ export function watchedState(f: SeasonFacts): { aired: Episode[]; all: boolean }
   };
 }
 
+/** One season at a glance, for Details. */
+export interface SeasonStrip {
+  number: number;
+  name: string;
+  total: number;
+  seen: number;
+  /** One for each episode, or null when there are too many to tell apart. */
+  blocks: ("seen" | "here" | "")[] | null;
+  /** The one they are in. */
+  now: boolean;
+}
+
+const MOST_BLOCKS = 30;
+
+/** Every season that is out, and which of its episodes they have seen. It needs no episode lists. */
+export function seasonStrips({ d, canonicalKey, progress, progressKeys }: Pick<SeasonFacts, "d" | "canonicalKey" | "progress" | "progressKeys">): SeasonStrip[] {
+  const map = getEpisodesMap(canonicalKey, [d.key, ...progressKeys]);
+  const done = Object.entries(map).flatMap(([key, p]) => {
+    const [, s, e] = key.match(/^s(\d+):e(\d+)$/) ?? [];
+    return e && seen(p) ? [{ season: Number(s) || 1, episode: Number(e) }] : [];
+  });
+  let before = 0;
+  return (d.seasons ?? []).map((s) => {
+    const total = s.episodeCount;
+    const here = progress?.episode != null && (progress.season || 1) === s.number ? progress.episode : null;
+    const numbers = done.filter((x) => x.season === s.number).map((x) => x.episode);
+    // Some long shows count on from the season before.
+    const from = [...numbers, here ?? 0].some((n) => n > total) ? before : 0;
+    before += total;
+    const inIt = new Set(numbers.map((n) => n - from).filter((n) => n >= 1 && n <= total));
+    return {
+      number: s.number,
+      name: s.name || `Season ${s.number}`,
+      total,
+      seen: inIt.size,
+      blocks: total > MOST_BLOCKS ? null : Array.from({ length: total }, (_, i) => (inIt.has(i + 1) ? "seen" : here === i + 1 + from ? "here" : "")),
+      now: here !== null,
+    };
+  });
+}
+
 export type SeasonAction =
   /** Some are on their way. */
   | { kind: "stop"; done: number; total: number }

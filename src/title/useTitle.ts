@@ -31,7 +31,7 @@ import { useAsync } from "../lib/useAsync";
 import { useHotRank } from "../lib/useHotRank";
 import { toggleList, useSaved } from "../lib/watchlist";
 import { airingNote, lengthOf, nameOf, placeInSeasons, playLabel, titleKeys, type Start } from "./rules";
-import { episodeRows, hasAired, PAGE, pagesOf, seasonDownloads, watchedState, type EpisodeRow, type SeasonFacts } from "./season";
+import { episodeRows, hasAired, PAGE, pagesOf, seasonDownloads, seasonStrips, watchedState, type EpisodeRow, type SeasonFacts } from "./season";
 
 /** The old episodes slide out before those with the other sound slide in. */
 const SWAP_MS = 200;
@@ -346,6 +346,8 @@ export function useTitle(key: string) {
         : null,
     page,
     season: episodic && ready ? buildSeason() : null,
+    /** Every season at once, for whoever asks. */
+    strips: () => (film ? [] : seasonStrips({ d, canonicalKey, progress, progressKeys })),
     saga:
       collection && collection.parts.length >= 2
         ? { name: collection.name, parts: collection.parts.map((media) => ({ media, here: media.key === d.key, seen: Boolean(progressStore[media.key]?.finished) })) }
