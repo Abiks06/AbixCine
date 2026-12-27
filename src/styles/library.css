@@ -1,0 +1,110 @@
+/* =========================================================
+   AbixCine — Library: On this PC (src/library/OnThisPc.tsx) and Downloads (src/library/Downloads.tsx).
+   Both looks draw from the shared names; the buttons are the shared ones.
+   ========================================================= */
+
+.ls :is(ol, ul), .tf ul { margin: 0; padding: 0; list-style: none; }
+.ls, .tf { display: grid; gap: 26px; align-content: start; }
+.ls-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; }
+.ls-bar .dlv-search { flex: 0 1 300px; max-width: 300px; }
+.ls-shelf > h2, .tf-part h2 { font: var(--t-title); letter-spacing: -0.02em; color: var(--fg); }
+.ls-shelf > h2 small { margin-left: 4px; font: 500 var(--fs-3, 14px)/1 var(--f-ui); letter-spacing: 0; color: var(--fg3); }
+.ls-shelf > .shelf-note { margin-top: 4px; }
+.ls .notice { flex-wrap: wrap; line-height: 1.5; }
+.ls .notice > span:not(.two-step) { flex: 1 1 340px; }
+.ls .notice strong { color: var(--fg); }
+
+.two-step { display: inline-flex; flex: none; gap: 6px; }
+
+/* ---------- the shelf ---------- */
+/* Dense: the opened title takes the whole next row, and the cards after it fill the row it is on. */
+.lc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(clamp(132px, 10.5vw, 190px), 1fr)); grid-auto-flow: row dense; gap: 26px 18px; margin-top: 14px; }
+.lc { position: relative; min-width: 0; }
+.lc-hit { display: block; width: 100%; text-align: left; color: var(--fg); }
+.lc-hit:focus-visible { outline: none; }
+.lc-pic { position: relative; display: block; aspect-ratio: 2 / 3; border-radius: var(--r-card); overflow: hidden; background: var(--s2); transition: transform 0.35s var(--ease-out), box-shadow 0.2s; }
+.lc-pic > .art { position: absolute; inset: 0; width: 100%; height: 100%; }
+.lc-pic .prog { position: absolute; left: 0; right: 0; bottom: 0; }
+.lc-hit:focus-visible .lc-pic, .lc.open .lc-pic { box-shadow: 0 0 0 3px var(--bg), 0 0 0 6px var(--fg); }
+.lc-hit:active .lc-pic { transform: scale(0.985); }
+.lc-blank { position: absolute; inset: 0; display: grid; align-content: center; justify-items: center; gap: 12px; padding: 14px; text-align: center; color: var(--fg2); }
+.lc-blank b { font-size: var(--fs-3, 14px); font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
+.lc-t { display: block; margin-top: 10px; font-size: var(--fs-3, 14px); font-weight: 600; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lc-m { display: block; margin-top: 2px; min-height: 1.35em; font-size: var(--fs-2, 13px); line-height: 1.35; color: var(--fg3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lc-wait { aspect-ratio: 2 / 3; border-radius: var(--r-card); }
+/* Over the picture's lower corner: 100% of the width is its height times two thirds. */
+.lc-play { position: absolute; right: 10px; top: 0; margin-top: calc(150% - 54px); width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%; background: #fff; color: #0d0c0b; opacity: 0; transition: opacity 0.16s, transform 0.16s var(--ease-out); }
+.lc-play:focus-visible, .lc-hit:focus-visible + .lc-play { opacity: 1; }
+.lc-play:active { transform: scale(0.94); }
+@media (hover: hover) and (pointer: fine) {
+  .lc:hover .lc-pic { transform: scale(1.025); }
+  .lc:hover .lc-play { opacity: 1; }
+}
+@media (hover: none) { .lc-play { opacity: 1; } }
+
+/* ---------- a title, opened ---------- */
+.lo { position: relative; grid-column: 1 / -1; min-width: 0; overflow: hidden; border-radius: calc(var(--r-card) + 6px); background: var(--pane, var(--s1)); scroll-margin: calc(var(--top) + 24px) 0 24px; animation: loIn 0.26s var(--ease-out); }
+@keyframes loIn { from { opacity: 0; transform: translateY(-10px); } }
+.lo-pic { position: absolute; top: 0; right: 0; width: min(58%, 860px); height: 320px; -webkit-mask-image: linear-gradient(90deg, transparent, #000 60%), linear-gradient(#000 40%, transparent); mask-image: linear-gradient(90deg, transparent, #000 60%), linear-gradient(#000 40%, transparent); -webkit-mask-composite: source-in; mask-composite: intersect; }
+.lo-pic > .art { width: 100%; height: 100%; }
+.lo-close.icon-btn { position: absolute; z-index: 2; top: 14px; right: 14px; background: var(--s1); }
+.lo-head { position: relative; display: grid; justify-items: start; gap: 8px; width: min(100%, 620px); min-height: 250px; align-content: end; padding: 30px 30px 24px; }
+.lo-head h3 { font: var(--t-large); letter-spacing: -0.03em; text-wrap: balance; overflow-wrap: anywhere; }
+.lo-meta { font-size: var(--fs-3, 14px); color: var(--fg2); }
+.lo-story { max-width: 54ch; font-size: var(--fs-3, 14px); line-height: 1.5; color: var(--fg2); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.lo-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+.lo-more { display: flex; flex-wrap: wrap; gap: 4px 18px; }
+.lo-more:empty { display: none; }
+.lo-eps { position: relative; padding: 0 18px 18px; }
+.lo-seasons { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 0 12px 10px; }
+.lo-seasons h4 { font: var(--t-head); }
+.lo-eps ol { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 430px), 1fr)); gap: 2px 14px; }
+.lo-ep { display: flex; align-items: center; gap: 2px; min-width: 0; padding-right: 6px; border-radius: 12px; }
+.lo-ep:hover, .lo-ep:focus-within { background: var(--ink-08); }
+.lo-ep-play { position: relative; flex: 1; min-width: 0; min-height: 60px; display: flex; align-items: center; gap: 14px; padding: 8px 12px; border-radius: 12px; text-align: left; color: var(--fg); }
+.lo-ep-play > b { flex: none; width: 26px; text-align: center; font-size: 17px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--fg2); }
+.lo-ep-play > span { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.lo-ep-play strong { font-size: var(--fs-3, 14px); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lo-ep-play small { font-size: var(--fs-2, 13px); color: var(--fg3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lo-ep-play > svg { flex: none; opacity: 0; transition: opacity 0.12s; }
+.lo-ep.next .lo-ep-play > svg, .lo-ep-play:hover > svg, .lo-ep-play:focus-visible > svg { opacity: 1; }
+.lo-ep-play:disabled > svg { opacity: 0; }
+.lo-ep.next { background: var(--ink-08); }
+.lo-ep.seen strong { font-weight: 500; color: var(--fg2); }
+.lo-part { position: absolute; left: 52px; right: 12px; bottom: 3px; height: 3px; border-radius: 2px; background: var(--tone-ink); transform-origin: left; }
+.lo-ep > .icon-btn { flex: none; color: var(--fg3); }
+.lo-ep > .icon-btn:is(:hover, :focus-visible) { color: var(--fg); }
+.lo-ep > .icon-btn.on { color: var(--fg); background: var(--ink-08); }
+.lo-ep .two-step { padding-left: 6px; }
+
+/* ---------- downloads ---------- */
+.tf-now { font: var(--t-head); font-variant-numeric: tabular-nums; }
+.tf-part > header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 44px; }
+.tf-part > ul { display: grid; gap: 8px; margin-top: 8px; }
+.tf-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 12px 14px 12px 12px; border-radius: 14px; background: var(--pane, var(--s1)); }
+.tf-pic { flex: none; align-self: start; width: 52px; aspect-ratio: 2 / 3; display: grid; place-items: center; overflow: hidden; border-radius: 8px; background: var(--s3); color: var(--fg3); }
+.tf-pic > .art { width: 100%; height: 100%; }
+.tf-main { flex: 1 1 280px; min-width: 0; display: grid; gap: 4px; }
+.tf-main > strong { font-size: var(--fs-4, 15px); font-weight: 600; overflow-wrap: anywhere; }
+.tf-main > p { font-size: var(--fs-2, 13px); line-height: 1.45; color: var(--fg2); font-variant-numeric: tabular-nums; }
+.tf-main > .dl-bar { margin-top: 5px; }
+.tf-pct { flex: none; min-width: 3.2ch; text-align: right; font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.tf-acts { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; }
+.tf-row.failed > .tf-main > p { color: var(--bad); }
+.tf-row.done { background: none; padding-block: 6px; }
+.tf-row.done .tf-pic { width: 40px; }
+.tf .tf-eps { flex: 1 0 100%; display: grid; padding-left: 68px; border-top: 1px solid var(--line); }
+.tf-eps > li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.tf-eps > li:last-child { padding-bottom: 2px; border-bottom: 0; }
+
+/* The bars above each other end at the same place, whatever the buttons say. */
+@media (min-width: 1101px) { .tf-pct + .tf-acts { min-width: 272px; } }
+@media (max-width: 900px) {
+  .tf .tf-eps { padding-left: 0; }
+  .lo-pic { width: 100%; opacity: 0.35; }
+  .ls-bar .dlv-search { flex: 1 1 100%; max-width: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lo { animation: none; }
+  .lc:hover .lc-pic, .lc-hit:active .lc-pic { transform: none; }
+}

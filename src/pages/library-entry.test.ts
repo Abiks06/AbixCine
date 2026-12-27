@@ -6,10 +6,12 @@ describe("libraryTabFrom", () => {
   it("honours an explicit tab", () => {
     expect(libraryTabFrom("history", true)).toBe("history");
     expect(libraryTabFrom("offline", true)).toBe("offline");
+    expect(libraryTabFrom("downloads", true)).toBe("downloads");
     expect(libraryTabFrom("list", false)).toBe("list");
   });
 
-  it("opens on what still plays when offline, and on My List otherwise", () => {
+  it("opens on what is on this PC, and on My List when there is nothing", () => {
+    expect(libraryTabFrom(null, true, true)).toBe("offline");
     expect(libraryTabFrom(null, true)).toBe("list");
     expect(libraryTabFrom(null, false)).toBe("offline");
     expect(libraryTabFrom("bogus", true)).toBe("list");

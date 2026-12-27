@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { clearDriveMatch, setDriveMatch, useDriveMatches } from "../lib/driveMatch";
-import type { DriveTitle } from "../lib/library";
+import { plainReason } from "../lib/errorText";
 import { peekSearch, searchAll } from "../lib/search";
 import type { Media } from "../lib/types";
 import { useModalFocusTrap } from "../lib/useModalFocusTrap";
@@ -9,11 +8,24 @@ import { Art } from "./Art";
 import { kindLabel } from "./Card";
 import { Icon } from "./Icon";
 
+interface Props {
+  /** What the file's own name says, to start the search with. */
+  name: string;
+  file: string;
+  path?: string;
+  count?: number;
+  onPick: (m: Media) => void | Promise<void>;
+  /** Takes back an earlier choice. */
+  reset?: { label: string; run: () => void | Promise<void> };
+  onClose: () => void;
+}
+
 /** Choose the title a file on this PC belongs to, when its name didn't say or said it wrong. */
-export function DriveMatchDialog({ title: t, onClose }: { title: DriveTitle; onClose: () => void }) {
-  const [q, setQ] = useState(t.title);
+export function TitlePicker({ name, file, path, count = 1, onPick, reset, onClose }: Props) {
+  const [q, setQ] = useState(name);
   const [state, setState] = useState<{ busy: boolean; failed?: boolean; results: Media[] }>({ busy: true, results: [] });
-  const chosen = useDriveMatches()[t.id];
+  const [saving, setSaving] = useState(false);
+  const [problem, setProblem] = useState<string>();
   const box = useRef<HTMLDivElement>(null);
   useModalFocusTrap(true, box);
 
@@ -49,7 +61,19 @@ export function DriveMatchDialog({ title: t, onClose }: { title: DriveTitle; onC
     };
   }, [q]);
 
-  const file = t.files[0]?.name;
+  const save = async (act: () => void | Promise<void>) => {
+    if (saving) return;
+    setSaving(true);
+    setProblem(undefined);
+    try {
+      await act();
+      onClose();
+    } catch (e) {
+      setProblem(plainReason(e));
+      setSaving(false);
+    }
+  };
+
   return createPortal(
     <div className="dl-modal-scrim" role="dialog" aria-modal="true" aria-labelledby="dm-title" onClick={(e) => e.target === e.currentTarget && onClose()}>
       <div className="dl-modal glass" ref={box} tabIndex={-1}>
@@ -58,21 +82,15 @@ export function DriveMatchDialog({ title: t, onClose }: { title: DriveTitle; onC
           <h2 id="dm-title">What is this?</h2>
           <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}><Icon name="x" size={16} /></button>
         </div>
-        <p className="dl-modal-copy dm-file" title={t.files[0]?.path}>{file}{t.files.length > 1 ? ` and ${t.files.length - 1} more` : ""}</p>
+        <p className="dl-modal-copy dm-file" title={path}>{file}{count > 1 ? ` and ${count - 1} more` : ""}</p>
         <div className="dlv-search">
           <Icon name="search" size={14} />
           <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search for the title…" aria-label="Search for the title" autoFocus />
         </div>
-        <ul className="dm-results" aria-busy={state.busy}>
+        <ul className="dm-results" aria-busy={state.busy || saving}>
           {state.results.slice(0, 12).map((m) => (
             <li key={m.key}>
-              <button
-                type="button"
-                onClick={() => {
-                  setDriveMatch(t.id, m);
-                  onClose();
-                }}
-              >
+              <button type="button" disabled={saving} onClick={() => void save(() => onPick(m))}>
                 <span className="th"><Art media={m} size="sm" /></span>
                 <span><strong>{m.title}</strong><small>{[kindLabel(m.kind, m.format), m.year].filter(Boolean).join(" · ")}</small></span>
               </button>
@@ -82,9 +100,10 @@ export function DriveMatchDialog({ title: t, onClose }: { title: DriveTitle; onC
         {!state.busy && !state.results.length && (
           <p className="muted" role="status">{state.failed ? "Search isn't available right now. Check your connection and try again." : q.trim().length < 2 ? "Type a title to search." : "Nothing found. Try the original title."}</p>
         )}
-        {chosen && (
+        {problem && <p className="muted" role="alert">That couldn't be saved: {problem}</p>}
+        {reset && (
           <div className="dl-modal-acts">
-            <button type="button" className="btn glass sm" onClick={() => { clearDriveMatch(t.id); onClose(); }}>Match automatically instead</button>
+            <button type="button" className="btn glass sm" disabled={saving} onClick={() => void save(reset.run)}>{reset.label}</button>
           </div>
         )}
       </div>

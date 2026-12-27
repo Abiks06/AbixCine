@@ -378,6 +378,7 @@ pub struct DownloadJobView {
     pub fallbacks_remaining: usize,
     pub tried_providers: Vec<String>,
     pub failover_notes: Vec<String>,
+    pub poster_url: Option<String>,
     pub created_at: u64,
     pub updated_at: u64,
 }
@@ -400,6 +401,7 @@ impl From<&DownloadJob> for DownloadJobView {
             quality: j.quality,
             preferred_quality: j.preferred_quality,
             requested_quality: j.requested_quality.or(j.preferred_quality),
+            poster_url: j.poster_url.clone(),
             preferred_format: j.preferred_format.clone(),
             quality_policy: j.quality_policy.clone(),
             available_quality: j.available_quality,

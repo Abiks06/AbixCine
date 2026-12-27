@@ -3,10 +3,13 @@
 use super::*;
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct LibFile {
     pub(crate) path: String,
     pub(crate) name: String,
     pub(crate) size: u64,
+    /// When it was put there or last changed, in milliseconds: "recently added" goes by it.
+    pub(crate) added_at: Option<u64>,
     /// Sidecar subtitle files next to the video whose name starts with the video's
     /// ("Movie.srt", "Movie.en.srt", "Movie.English.forced.vtt").
     pub(crate) subs: Vec<String>,
@@ -199,6 +202,18 @@ pub(crate) fn attach_matching_subs(out_subs: &mut Vec<String>, candidates: &[Pat
     }
 }
 
+/// A copied file keeps its old "modified" date and gets a new "created" one: the later of the two.
+fn added_at(entry: &std::fs::DirEntry) -> Option<u64> {
+    let meta = entry.metadata().ok()?;
+    let ms = |t: std::io::Result<std::time::SystemTime>| {
+        t.ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|d| d.as_millis() as u64)
+    };
+    ms(meta.created()).max(ms(meta.modified()))
+}
+
 pub(crate) fn walk(dir: &Path, out: &mut Vec<LibFile>, seen: &mut HashSet<PathBuf>, depth: u32) {
     if depth > MAX_DEPTH || out.len() >= MAX_FILES {
         return;
@@ -239,6 +254,7 @@ pub(crate) fn walk(dir: &Path, out: &mut Vec<LibFile>, seen: &mut HashSet<PathBu
                     .unwrap_or_default(),
                 path: path.to_string_lossy().into_owned(),
                 size,
+                added_at: added_at(&entry),
                 subs: Vec::new(),
             });
         }

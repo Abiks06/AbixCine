@@ -95,6 +95,7 @@ export interface DownloadJob {
   fallbacksRemaining?: number;
   triedProviders?: string[];
   failoverNotes?: string[];
+  posterUrl?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -320,6 +321,16 @@ export function useDownloadedItems(): DownloadedEntry[] {
     },
     () => state.items,
   );
+}
+
+/** Files that were saved and aren't where they were; immune to download ticks. */
+export function useMissingDownloads(): DownloadedEntry[] {
+  return useSyncExternalStore(subscribeDownloads, () => state.missing);
+}
+
+/** The whole downloads folder can't be reached: its drive is unplugged. */
+export function useRootMissing(): boolean {
+  return useSyncExternalStore(subscribeDownloads, () => state.rootMissing);
 }
 
 /** The open downloads folder; immune to download ticks. */
@@ -2033,7 +2044,7 @@ export function naturalCompare(a: string, b: string): number {
   return NATURAL_COLLATOR.compare(a, b);
 }
 
-export type DownloadVaultSort = "watching" | "recent" | "title" | "year" | "size" | "quality";
+export type DownloadVaultSort = "watching" | "recent" | "title" | "year" | "size";
 
 export interface DownloadedTitleGroup {
   canonicalKey: string;
@@ -2096,30 +2107,6 @@ export function groupDownloadedTitles(items: DownloadedEntry[] = state.items): D
   return groups.sort((a, b) => b.latestAt - a.latestAt || naturalCompare(a.media.title, b.media.title));
 }
 
-/** Sort offline vault groups by recency, natural title, year, size, or quality. */
-export function sortDownloadedGroups(
-  groups: DownloadedTitleGroup[],
-  sortBy: DownloadVaultSort,
-): DownloadedTitleGroup[] {
-  const copy = [...groups];
-  switch (sortBy) {
-    case "title":
-      return copy.sort((a, b) => naturalCompare(a.media.title, b.media.title) || b.latestAt - a.latestAt);
-    case "year":
-      return copy.sort((a, b) => (b.media.year ?? 0) - (a.media.year ?? 0) || naturalCompare(a.media.title, b.media.title));
-    case "size":
-      return copy.sort((a, b) => b.totalSize - a.totalSize || naturalCompare(a.media.title, b.media.title));
-    case "quality":
-      return copy.sort(
-        (a, b) => (b.bestQuality ?? 0) - (a.bestQuality ?? 0) || b.latestAt - a.latestAt || naturalCompare(a.media.title, b.media.title),
-      );
-    case "recent":
-    case "watching": // needs watch progress: see sortForBinge in vaultOrder.ts
-    default:
-      return copy.sort((a, b) => b.latestAt - a.latestAt || naturalCompare(a.media.title, b.media.title));
-  }
-}
-
 export interface OrganizeVaultResult {
   snapshot: DownloadSnapshot;
   movedFiles: number;
@@ -2128,10 +2115,10 @@ export interface OrganizeVaultResult {
 }
 
 /** Tidy download vault folders: normalize paths into Movies/Series/Anime and adopt unindexed video files. */
-export async function organizeDownloadedVault(): Promise<OrganizeVaultResult | null> {
+export async function organizeDownloadedVault({ move = true }: { move?: boolean } = {}): Promise<OrganizeVaultResult | null> {
   if (!isTauri()) return null;
   try {
-    const res = await invoke<OrganizeVaultResult>("download_organize_vault");
+    const res = await invoke<OrganizeVaultResult>("download_organize_vault", { moveFiles: move });
     applySnapshot(res.snapshot);
     return res;
   } catch (e: unknown) {

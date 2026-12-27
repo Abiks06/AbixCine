@@ -55,8 +55,6 @@
   .reel-lead,
   .filmreel,
   .top-hit,
-  .dlv-setup,
-  .dlv-queue,
   .ep-season-prog,
   .hover-preview,
   .more,
@@ -65,7 +63,7 @@
     -webkit-backdrop-filter: none !important;
     background-image: none;
   }
-  .panel, .facts, .file, .notice, .source-block, .source-tile, .preset-card, .dlv-card, .theme-card, .race-grid-wrap {
+  .panel, .facts, .file, .notice, .source-block, .source-tile, .preset-card, .theme-card, .race-grid-wrap {
     background-image: none;
   }
   /* Not in the new look: its buttons are plain fills already, with nothing to see through. */
@@ -130,10 +128,7 @@
   .reel-lead,
   .filmreel,
   .top-hit,
-  .dlv-setup,
-  .dlv-queue,
   .ep-season-prog,
-  .dlv-card,
   .theme-popover,
   .dl-queue-pop,
   .dl-pop,

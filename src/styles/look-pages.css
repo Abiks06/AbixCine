@@ -26,15 +26,10 @@
 :where(.new-look) .drive-note { margin: 6px 0 18px; }
 :where(.new-look) .file .th { border: 0; }
 :where(.new-look) .dl-prefs-pill { height: 44px; padding: 0 14px; border: 0; border-radius: 12px; background: var(--mat-thin); }
-:where(.new-look) .dlv-qrow { border-color: transparent; background: var(--s2); }
-:where(.new-look) .dlv-qrow.failed { border-color: transparent; background: color-mix(in oklab, var(--bad) 14%, var(--s2)); }
-:where(.new-look) .dlv-ov-stat { border-color: transparent; background: var(--s1); border-radius: 14px; }
 :where(.new-look) .dlq-badge-q { border: 0; }
 :where(.new-look) .dlq-badge-dim { color: var(--fg2); }
-:where(.new-look) .dlv-qrow.failed .chip:not(.danger) { color: var(--fg); }
 /* On a light panel a tint of green under green letters is too faint: the letters go darker. */
 :root.new-look[data-mode="light"]:not(.over-picture) :is(.dlq-badge-q.verified, .badge.on) { color: color-mix(in oklab, var(--ok) 72%, #000); }
-:where(.new-look) .dlv-title { padding: 3px 0; }
 
 /* ---------- Settings ---------- */
 /* The list beside it is headed with the same word. */

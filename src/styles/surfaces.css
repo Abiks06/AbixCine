@@ -7,7 +7,7 @@
    ========================================================= */
 
 /* ---------- cards ---------- */
-.panel, .facts, .file, .source-block, .source-tile, .preset-card, .dlv-card, .theme-card, .smart, .tp-telemetry-card, .nw-spotlight, .lp-card, .spread-lead, .filmreel, .top-hit, .dlv-setup, .dlv-queue, .ep-season-prog, .ml-stats {
+.panel, .facts, .file, .source-block, .source-tile, .preset-card, .theme-card, .smart, .tp-telemetry-card, .nw-spotlight, .lp-card, .spread-lead, .filmreel, .top-hit, .ep-season-prog, .ml-stats {
   position: relative;
   background-color: color-mix(in oklab, var(--s0) 84%, transparent);
   background-image: none;
@@ -16,7 +16,7 @@
   border: 1px solid var(--line);
   box-shadow: inset 0 1px 0 var(--ink-08), var(--card-shadow);
 }
-a.file:hover, .preset-card:hover, .theme-card:hover, .dlv-card:hover {
+a.file:hover, .preset-card:hover, .theme-card:hover {
   background-color: color-mix(in oklab, var(--s1) 90%, transparent);
   border-color: var(--line-3);
   box-shadow: inset 0 1px 0 var(--ink-08), var(--card-hover-shadow);
@@ -107,21 +107,7 @@ a.file:hover, .preset-card:hover, .theme-card:hover, .dlv-card:hover {
   background-size: 100% 100%, 100% 100%;
   background-repeat: no-repeat, no-repeat;
 }
-:is(
-  .smart,
-  .tp-telemetry-card,
-  .nw-spotlight,
-  .lp-card,
-  .spread-lead,
-  .reel-lead,
-  .filmreel,
-  .panel,
-  .dlv-card,
-  .dlv-setup,
-  .dlv-queue,
-  .ep-season-prog,
-  .top-hit
-).lit {
+:is(.smart, .tp-telemetry-card, .nw-spotlight, .lp-card, .spread-lead, .reel-lead, .filmreel, .panel, .ep-season-prog, .top-hit).lit {
   background-image: radial-gradient(300px circle at var(--gx, 50%) var(--gy, 0%), color-mix(in oklab, var(--tone) 8%, transparent), transparent 68%);
   background-size: 100% 100%;
   background-repeat: no-repeat;

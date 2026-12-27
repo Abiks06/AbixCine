@@ -56,7 +56,7 @@ for (const [name, colour, how] of [["a light page", ORANGE, "full"], ["a dark pa
     await visit(page, colour, how);
     const bad: string[] = [];
 
-    for (const [tab, least] of [["list", 25], ["history", 15], ["offline", 40]] as const) {
+    for (const [tab, least] of [["list", 25], ["history", 15], ["offline", 25], ["downloads", 40]] as const) {
       await page.goto(`/#/library?tab=${tab}`);
       await expect(page.getByLabel("Library sections").getByRole("tab", { selected: true })).toBeVisible();
       bad.push(...(await unread(page, `Library, ${tab}`, ".app", least)));
@@ -142,7 +142,8 @@ for (const [name, colour, how] of [["a light page", ORANGE, "full"], ["a dark pa
         await page.keyboard.press("Escape");
         await expect(page.locator(".dl-modal")).toHaveCount(0);
       }
-      await page.getByRole("button", { name: /^Choose (the|another) title for/ }).first().click();
+      await page.locator(".lc-hit", { hasText: "Dune" }).click();
+      await page.getByRole("button", { name: /^(What is this|Wrong title)/ }).click();
       bad.push(...(await unread(page, "Which title is this file", ".dl-modal", 3)));
       await page.keyboard.press("Escape");
 

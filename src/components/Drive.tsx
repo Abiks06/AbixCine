@@ -1,15 +1,15 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useState } from "react";
 import { Link } from "react-router-dom";
 import { encodeKey } from "../lib/catalog";
+import { clearDriveMatch, setDriveMatch, useDriveMatches } from "../lib/driveMatch";
 import { openDossier, registerMedia } from "../lib/dossier";
-import { fmtSize, qualityBadge, sortDriveGroups, useDrive, type DriveSort, type DriveTitle } from "../lib/library";
+import { fmtSize, qualityBadge, useDrive, type DriveTitle } from "../lib/library";
 import { previewLight } from "../lib/light";
 import { useSettings } from "../lib/settings";
-import { useGrowingList } from "../lib/useGrowingList";
 import { Art } from "./Art";
-import { DriveMatchDialog } from "./DriveMatchDialog";
 import { Icon } from "./Icon";
 import { SectionHead } from "./SectionHead";
+import { TitlePicker } from "./TitlePicker";
 import { folderLabel } from "./TitleBar";
 import { say } from "../stage/look";
 
@@ -80,54 +80,24 @@ export function DriveTile({ t, i = 0, onMatch }: { t: DriveTitle; i?: number; on
   );
 }
 
-/** Physical Media Vault: local drives & matched master files playing instantly with zero network latency. */
-export function DriveSection({ limit, rescan = 0, bare = false }: { limit?: number; rescan?: number; bare?: boolean }) {
+/** The viewer's own folders, on the classic Home. The whole list is in Library. */
+export function DriveSection({ limit }: { limit: number }) {
   const s = useSettings();
-  const drive = useDrive(rescan);
-  const [query, setQuery] = useState("");
-  const [kindFilter, setKindFilter] = useState<"all" | "movie" | "show">("all");
-  const [sortBy, setSortBy] = useState<DriveSort>("title");
-
-  const where = s.libraryPaths.length === 1 ? folderLabel(s.libraryPaths[0]) : s.libraryPaths.length ? `${s.libraryPaths.length} folders` : "your drive";
-
-  const filtered = useMemo(() => {
-    if (limit) return drive.titles;
-    const q = query.trim().toLowerCase();
-    const matched = drive.titles.filter((t) => {
-      if (kindFilter === "movie" && t.isShow) return false;
-      if (kindFilter === "show" && !t.isShow) return false;
-      if (q && !t.title.toLowerCase().includes(q) && !String(t.year ?? "").includes(q)) return false;
-      return true;
-    });
-    return sortDriveGroups(matched, sortBy);
-  }, [drive.titles, limit, query, kindFilter, sortBy]);
-
-  const shown = limit ? filtered.slice(0, limit) : filtered;
-  const grid = useGrowingList(shown, `${query}|${kindFilter}|${sortBy}|${where}`);
+  const drive = useDrive();
+  const chosen = useDriveMatches();
   const [asking, setAsking] = useState<DriveTitle | null>(null);
   const closeAsking = useCallback(() => setAsking(null), []);
-  const showToolbar = !limit && drive.titles.length > 0;
+  const where = s.libraryPaths.length === 1 ? folderLabel(s.libraryPaths[0]) : s.libraryPaths.length ? `${s.libraryPaths.length} folders` : "your drive";
 
   return (
     <section className="shelf vault-bay" id="drive">
-      {bare ? (
-        drive.files ? <p className="shelf-note drive-note">{say("LOCAL FIRST · ZERO LATENCY · ", "")}{drive.files.toLocaleString()} {say("FILES · SCANNED", drive.files === 1 ? "file in your folders, checked" : "files in your folders, checked")} {ago(drive.at)}</p> : null
-      ) : (
-        <SectionHead
-          title="Vault:"
-          accentWord={where}
-          to={limit && drive.titles.length > limit ? "/library?tab=offline" : undefined}
-          right={drive.files ? <span className="shelf-note">{drive.files.toLocaleString()} FILES · {ago(drive.at)}</span> : null}
-        />
-      )}
-      {s.libraryPaths.length === 0 && bare ? (
-        <div className="empty">
-          <span className="empty-ic"><Icon name="folder" size={26} /></span>
-          <h3>No folders yet</h3>
-          <p>Point AbixCine at the films and shows already on this PC. They're matched to the catalog automatically and play first, before any server, with no internet needed.</p>
-          <Link to="/settings#sources" className="btn play sm" viewTransition><Icon name="plus" size={16} /> Add a media folder</Link>
-        </div>
-      ) : s.libraryPaths.length === 0 ? (
+      <SectionHead
+        title="Vault:"
+        accentWord={where}
+        to={drive.titles.length > limit ? "/library?tab=offline" : undefined}
+        right={drive.files ? <span className="shelf-note">{drive.files.toLocaleString()} FILES · {ago(drive.at)}</span> : null}
+      />
+      {s.libraryPaths.length === 0 ? (
         <Link to="/settings#sources" className="drive-empty" viewTransition>
           <span className="drive-empty-ic"><Icon name="folder" size={22} /></span>
           <div>
@@ -137,65 +107,25 @@ export function DriveSection({ limit, rescan = 0, bare = false }: { limit?: numb
           <Icon name="arrowR" size={16} />
         </Link>
       ) : drive.loading && !drive.titles.length ? (
-        <div className="drive">{Array.from({ length: limit ?? 6 }, (_, i) => <div key={i} className="file skeleton" />)}</div>
+        <div className="drive">{Array.from({ length: limit }, (_, i) => <div key={i} className="file skeleton" />)}</div>
       ) : drive.error || (drive.warning && !drive.titles.length) ? (
         <p className="muted">Couldn't scan: {drive.error ?? drive.warning}</p>
       ) : drive.titles.length === 0 ? (
         <p className="muted drive-note">No video files found in {where} yet. Names like “Movie (2021).mkv” or “Show S01E02.mp4” are picked up on the next scan.</p>
       ) : (
-        <>
-          {showToolbar && (
-            <div className="dlv-toolbar drive-toolbar">
-              <div className="dlv-search">
-                <Icon name="search" size={14} />
-                <input
-                  type="search"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Filter local titles…"
-                  aria-label="Filter local files"
-                />
-              </div>
-              <div className="dlv-filters" role="tablist" aria-label="Filter local files by kind">
-                {(
-                  [
-                    ["all", "All"],
-                    ["movie", "Films"],
-                    ["show", "Series"],
-                  ] as const
-                ).map(([id, label]) => (
-                  <button
-                    key={id}
-                    type="button"
-                    role="tab"
-                    aria-selected={kindFilter === id}
-                    className={`chip ${kindFilter === id ? "on" : ""}`}
-                    onClick={() => setKindFilter(id)}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-              <select
-                className="ep-q-pick dlv-sort"
-                aria-label="Sort local library"
-                value={sortBy}
-                onChange={(e) => setSortBy(e.target.value as DriveSort)}
-              >
-                <option value="title">Title A–Z</option>
-                <option value="count">Most files</option>
-                <option value="size">Largest</option>
-              </select>
-            </div>
-          )}
-          {shown.length === 0 ? (
-            <p className="muted drive-note">No local titles match “{query}”.</p>
-          ) : (
-            <div className="drive">{grid.shown.map((t, i) => <DriveTile key={t.id} t={t} i={i} onMatch={setAsking} />)}{grid.more}</div>
-          )}
-        </>
+        <div className="drive">{drive.titles.slice(0, limit).map((t, i) => <DriveTile key={t.id} t={t} i={i} onMatch={setAsking} />)}</div>
       )}
-      {asking && <DriveMatchDialog title={asking} onClose={closeAsking} />}
+      {asking && (
+        <TitlePicker
+          name={asking.title}
+          file={asking.files[0]?.name ?? asking.title}
+          path={asking.files[0]?.path}
+          count={asking.files.length}
+          onPick={(m) => setDriveMatch(asking.id, m)}
+          reset={chosen[asking.id] && { label: "Match automatically instead", run: () => clearDriveMatch(asking.id) }}
+          onClose={closeAsking}
+        />
+      )}
     </section>
   );
 }

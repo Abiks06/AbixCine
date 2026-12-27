@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useLocation } from "react-router-dom";
 import {
   resolveBatchQualityPrompt,
   syncSeasonQualityOverride,
@@ -84,6 +85,13 @@ export function DownloadQualityModal() {
       return changed ? next : prev;
     });
   }, [awaitingAll]);
+
+  // The Downloads page asks the same on each row, so there the question is already put.
+  const { pathname, search } = useLocation();
+  const asked = pathname === "/library" && new URLSearchParams(search).get("tab") === "downloads";
+  useEffect(() => {
+    if (asked && awaitingAll.length) setDismissedIds(new Set(awaitingAll.map((j) => j.id)));
+  }, [asked, awaitingAll]);
 
   const unacknowledged = useMemo(
     () => awaitingAll.filter((j) => !dismissedIds.has(j.id)),

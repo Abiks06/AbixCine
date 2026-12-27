@@ -3,7 +3,6 @@ import { ActiveReel } from "../components/ActiveReel";
 import { CatalogActions, catalogReason } from "../components/CatalogNeeded";
 import { AiringStrip } from "../components/AiringStrip";
 import { ChartLedger, type ChartTab } from "../components/ChartLedger";
-import { DownloadsVault } from "../components/DownloadsVault";
 import { DriveSection } from "../components/Drive";
 import { Hero } from "../components/Hero";
 import { HomeWelcome, type HomeLens } from "../components/HomeWelcome";
@@ -24,8 +23,9 @@ import { hasTmdb } from "../lib/tmdb";
 import { type Media } from "../lib/types";
 import { useHomePicks, useHomeTitles, usePersonalRows } from "../lib/useHome";
 import { useNearViewport } from "../lib/useRecommendations";
+import { SavedStrip } from "../library/SavedStrip";
 
-function DeferredDrive({ limit }: { limit?: number }) {
+function DeferredDrive({ limit }: { limit: number }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const [ready, setReady] = useState(() => typeof IntersectionObserver === "undefined");
   useEffect(() => {
@@ -183,7 +183,7 @@ export function Home() {
       />
 
       <div className="shelves pad">
-        {!isOnline && hasDownloads && <DownloadsVault compact limit={8} />}
+        {!isOnline && hasDownloads && <SavedStrip limit={8} />}
 
         {!catalog && (
           <div className="notice">
@@ -261,7 +261,7 @@ export function Home() {
           />
         )}
 
-        {isOnline && hasDownloads && <DownloadsVault compact limit={6} />}
+        {isOnline && hasDownloads && <SavedStrip limit={6} />}
 
         <DeferredDrive limit={6} />
 

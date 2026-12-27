@@ -16,6 +16,8 @@ export interface LibFile {
   path: string;
   name: string;
   size: number;
+  /** When it was put there (milliseconds), where Windows says. */
+  addedAt?: number;
   /** Sidecar .srt/.vtt/.ass/.ssa files found next to the video (or in Subs/ subfolders). */
   subs?: string[];
 }

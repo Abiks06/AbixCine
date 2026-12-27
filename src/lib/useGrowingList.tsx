@@ -5,10 +5,11 @@ const STEP = 120;
 /**
  * Draw a long grid in steps as it is scrolled, so a library of thousands opens as fast as one of
  * a hundred. Render `more` after the last item. `resetKey` (tab, filter, sort) starts over.
+ * `atLeast`: how many must be there from the start, for an item that is opened from a link.
  */
-export function useGrowingList<T>(list: T[], resetKey: string) {
+export function useGrowingList<T>(list: T[], resetKey: string, atLeast = 0) {
   const [state, setState] = useState({ key: resetKey, n: STEP });
-  const n = state.key === resetKey ? state.n : STEP;
+  const n = Math.max(state.key === resetKey ? state.n : STEP, atLeast);
   const observer = useRef<IntersectionObserver>();
   const size = useRef({ n, resetKey });
   size.current = { n, resetKey };

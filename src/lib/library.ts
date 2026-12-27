@@ -65,22 +65,6 @@ export function groupDrive(files: LibFile[]): DriveTitle[] {
   return [...map.values()].sort((a, b) => naturalCompare(a.title, b.title));
 }
 
-export type DriveSort = "title" | "count" | "size";
-
-/** Sort grouped Drive library entries by natural title, episode/file count, or disk size. */
-export function sortDriveGroups(titles: DriveTitle[], sortBy: DriveSort): DriveTitle[] {
-  const copy = [...titles];
-  switch (sortBy) {
-    case "count":
-      return copy.sort((a, b) => b.files.length - a.files.length || naturalCompare(a.title, b.title));
-    case "size":
-      return copy.sort((a, b) => b.size - a.size || naturalCompare(a.title, b.title));
-    case "title":
-    default:
-      return copy.sort((a, b) => naturalCompare(a.title, b.title));
-  }
-}
-
 /** Find the catalog entry for a title on disk, cached for a week. */
 export async function matchDrive(t: DriveTitle): Promise<Media | undefined> {
   return cached(`drive:${t.id}`, 7 * 24 * 3600_000, async () => {

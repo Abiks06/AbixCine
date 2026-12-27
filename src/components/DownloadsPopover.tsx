@@ -202,8 +202,8 @@ function DownloadsPopoverBody({ onClose }: { onClose: () => void }) {
                     Folder
                   </button>
                 )}
-                <Link to="/library?tab=offline" className="link-btn" onClick={() => setOpen(false)} viewTransition>
-                  {say("Vault", "On this PC")}
+                <Link to="/library?tab=downloads" className="link-btn" onClick={() => setOpen(false)} viewTransition>
+                  All downloads
                 </Link>
               </span>
             </div>
