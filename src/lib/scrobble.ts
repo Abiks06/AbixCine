@@ -156,7 +156,11 @@ const itemId = (w: Watched) =>
 /* Sending                                                             */
 /* ------------------------------------------------------------------ */
 
-class Offline extends Error {}
+class Offline extends Error {
+  constructor(why: string, readonly status = 0) {
+    super(why);
+  }
+}
 /** The sign-in ran out: what was watched waits until the viewer connects again. */
 class SignedOut extends Error {}
 
@@ -167,7 +171,7 @@ async function call(url: string, headers: Record<string, string>, method = "GET"
   } catch {
     throw new Offline("unreachable");
   }
-  if (r.status === 0 || r.status >= 500 || r.status === 429) throw new Offline(`HTTP ${r.status}`);
+  if (r.status === 0 || r.status >= 500 || r.status === 429) throw new Offline(`HTTP ${r.status}`, r.status);
   let json: unknown = null;
   try {
     json = r.body ? JSON.parse(r.body) : null;
@@ -189,6 +193,12 @@ async function anilistGql(token: string, query: string, variables: Record<string
     throw new Error(why);
   }
   if (r.status !== 200) throw new Error(`AniList answered ${r.status}`);
+  // It also says 200 when something went wrong. Taken for an answer, that would read as an empty list.
+  const wrong = r.json?.errors?.[0];
+  if (wrong) {
+    if (wrong.status === 429 || wrong.status >= 500) throw new Offline(`AniList: ${wrong.message}`, wrong.status);
+    throw new Error(`AniList: ${wrong.message ?? "that didn't work"}`);
+  }
   return r.json?.data as Record<string, any>;
 }
 
@@ -235,7 +245,7 @@ export interface DeviceCode {
   done: Promise<void>;
 }
 
-function poll(intervalMs: number, expiresAt: number, signal: AbortSignal | undefined, step: () => Promise<"wait" | "slow" | "done">) {
+function poll(intervalMs: number, expiresAt: number, signal: AbortSignal | undefined, step: () => Promise<"wait" | "done">) {
   return new Promise<void>((resolve, reject) => {
     let wait = intervalMs;
     const tick = async () => {
@@ -244,9 +254,9 @@ function poll(intervalMs: number, expiresAt: number, signal: AbortSignal | undef
       try {
         const r = await step();
         if (r === "done") return resolve();
-        if (r === "slow") wait += 1000;
       } catch (e) {
         if (!(e instanceof Offline)) return reject(e);
+        if (e.status === 429) wait += 1000; // asked too often
       }
       setTimeout(tick, wait);
     };
@@ -273,7 +283,6 @@ export async function connectTrakt(clientId: string, clientSecret: string, signa
       return "done";
     }
     if (t.status === 400) return "wait"; // not approved yet
-    if (t.status === 429) return "slow";
     if (t.status === 418) throw new Error("The code was denied on Trakt.");
     if (t.status === 410 || t.status === 404) throw new Error("The code expired. Start again.");
     if (t.status === 409) throw new Error("That code was already used.");
@@ -292,6 +301,10 @@ async function traktToken(c: Connection): Promise<Connection> {
     grant_type: "refresh_token",
   });
   if (r.status !== 200 || !r.json?.access_token) return c;
+  // Disconnected or connected anew while Trakt was answering: that stands.
+  const current = store.conns.trakt;
+  if (!current) throw new Offline("disconnected meanwhile");
+  if (current.token !== c.token) return current;
   const next = { ...c, token: r.json.access_token, refreshToken: r.json.refresh_token ?? c.refreshToken, expiresAt: Date.now() + (num(r.json.expires_in) ?? 7776000) * 1000 };
   save({ ...store, conns: { ...store.conns, trakt: next } });
   return next;

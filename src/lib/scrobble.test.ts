@@ -102,6 +102,61 @@ describe("sending to trackers", () => {
     expect(sent.filter((x) => x.url.includes("simkl"))).toHaveLength(2);
   });
 
+  const connect = (conns: object) => localStorage.setItem("abx.scrobble.v1", JSON.stringify({ conns, sent: [], queue: [] }));
+  const anime = { title: "Show", film: false, anilistId: 201, episode: 3, entryEpisode: 3, at: 1 };
+  const last = () => JSON.parse(localStorage.getItem("abx.scrobble.v1")!).last?.anilist;
+
+  it("doesn't take AniList's 200 with an error in it for an answer", async () => {
+    connect({ anilist: { clientId: "c", token: "t" } });
+    let error: object = { message: "Internal Server Error", status: 500 };
+    answer = () => ({ status: 200, body: JSON.stringify({ data: null, errors: [error] }) });
+    const s = await import("./scrobble");
+    s.scrobble(anime);
+    await settle();
+    expect(queue()).toEqual(["Show"]); // for next time
+    expect(sent).toHaveLength(1); // nothing written to a list it couldn't read
+    error = { message: "Not Found.", status: 404 };
+    s.kick();
+    await settle();
+    expect(queue()).toEqual([]);
+    expect(sent).toHaveLength(2);
+    expect(last()).toMatchObject({ ok: false, note: "AniList: Not Found." });
+  });
+
+  it("leaves Trakt disconnected when that happens while its sign-in is being renewed", async () => {
+    connect({ trakt: { clientId: "c", clientSecret: "s", token: "old", refreshToken: "r", expiresAt: Date.now() + 1000 }, simkl: { clientId: "c", token: "t" } });
+    const s = await import("./scrobble");
+    answer = (url) => {
+      if (url.includes("/oauth/token")) s.disconnect("trakt");
+      return { status: 200, body: JSON.stringify({ access_token: "new" }) };
+    };
+    s.scrobble(film(1));
+    await settle();
+    expect(s.connection("trakt")).toBeUndefined();
+    expect(sent.some((x) => x.url.includes("trakt") && x.url.includes("history"))).toBe(false);
+  });
+
+  it("asks Trakt less often when it says it is asked too often", async () => {
+    vi.useFakeTimers();
+    try {
+      answer = (url) => (url.includes("device/code") ? { status: 200, body: JSON.stringify({ device_code: "d", user_code: "u", interval: 5, expires_in: 600 }) } : { status: 429, body: "" });
+      const s = await import("./scrobble");
+      const stop = new AbortController();
+      const code = await s.connectTrakt("c", "s", stop.signal);
+      code.done.catch(() => {});
+      const asked = () => sent.filter((x) => x.url.includes("device/token")).length;
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(asked()).toBe(1);
+      await vi.advanceTimersByTimeAsync(5500);
+      expect(asked()).toBe(1);
+      await vi.advanceTimersByTimeAsync(600);
+      expect(asked()).toBe(2);
+      stop.abort();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("tells Trakt about anime found through AniList, in TMDB's numbering", async () => {
     answer = () => ({ status: 201, body: "{}" });
     const s = await import("./scrobble");
