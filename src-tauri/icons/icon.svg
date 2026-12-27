@@ -1,42 +1,22 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 64 64">
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 100 100">
+  <!-- The mark of src/components/Logo.tsx, in red. After a change: npx tauri icon src-tauri/icons/icon.svg -->
   <defs>
-    <radialGradient id="abx-tile" cx="30%" cy="18%" r="85%">
-      <stop offset="0%" stop-color="#221d2d" />
-      <stop offset="100%" stop-color="#09080c" />
+    <clipPath id="tile"><rect width="100" height="100" rx="22.5" /></clipPath>
+    <radialGradient id="light" cx="50%" cy="74%" r="66%">
+      <stop offset="0" stop-color="#fffdf7" />
+      <stop offset="0.5" stop-color="#ffecca" />
+      <stop offset="1" stop-color="#ffbf78" />
     </radialGradient>
-    <radialGradient id="abx-glow" cx="50%" cy="62%" r="48%">
-      <stop offset="0%" stop-color="#e2b14c" stop-opacity="0.22" />
-      <stop offset="100%" stop-color="#e2b14c" stop-opacity="0" />
-    </radialGradient>
-    <linearGradient id="abx-blade" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#fbf8f1" />
-      <stop offset="100%" stop-color="#cfc7b7" />
-    </linearGradient>
-    <linearGradient id="abx-beam" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#f8dc94" />
-      <stop offset="100%" stop-color="#e2b14c" />
-    </linearGradient>
+    <g id="side">
+      <path fill="#711028" d="M-99 -1H50.3C50 40 42 74 9 101V102H-99Z" />
+      <path fill="#b11634" d="M-99 -1H38C37.4 44.1 23.5 74.5 -15.5 101V102H-99Z" />
+      <path fill="#e83e4a" d="M-99 -1H26C25.2 49.9 2.8 76.5 -47.7 101V102H-99Z" />
+      <path fill="#fe7a67" d="M-99 -1H13.5C12.5 37 -6.5 59 -39.5 73V102H-99Z" />
+    </g>
   </defs>
-
-  <rect
-    x="2"
-    y="2"
-    width="60"
-    height="60"
-    rx="15"
-    fill="url(#abx-tile)"
-    stroke="#ffffff"
-    stroke-opacity="0.14"
-    stroke-width="1.2"
-  />
-  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#abx-glow)" />
-
-  <path d="M 28.8 12 H 35.2 L 51.5 51 H 42.0 L 32 26 L 22.0 51 H 12.5 Z" fill="url(#abx-blade)" />
-  <path
-    d="M 28.8 41.2 L 37.2 45.8 L 28.8 50.4 Z"
-    fill="url(#abx-beam)"
-    stroke="url(#abx-beam)"
-    stroke-width="1.5"
-    stroke-linejoin="round"
-  />
+  <g clip-path="url(#tile)">
+    <rect width="100" height="100" fill="url(#light)" />
+    <use xlink:href="#side" />
+    <use xlink:href="#side" transform="matrix(-1 0 0 1 100 0)" />
+  </g>
 </svg>
