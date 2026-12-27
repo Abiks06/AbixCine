@@ -86,6 +86,16 @@ describe("the colours of the title last opened", () => {
     app.pictureUp("b", ORANGE);
     expect(page()).toBe(ORANGE.full.page);
   });
+  it("stay when the title's picture can't be had, as without a connection", async () => {
+    const app = await start();
+    app.pictureUp("a", NAVY);
+    app.titleOpened("a");
+    app.pictureUp("a", ORANGE, true); // the same title on Home, with a glow drawn in place of its picture
+    app.markLook(true, "/library");
+    expect(page()).toBe(NAVY.full.page);
+    app.pictureUp("a", ORANGE);
+    expect(page()).toBe(ORANGE.full.page);
+  });
   it("leave the colours of a picture that fills the window alone", async () => {
     const app = await start();
     app.pictureUp("a", NAVY);

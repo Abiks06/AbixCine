@@ -186,6 +186,7 @@ test("the colours change when a title is opened, not when one is pointed at, and
   for (const k of ["ArrowDown", "ArrowRight", "ArrowRight"]) await page.keyboard.press(k);
   await page.waitForTimeout(600);
   await page.goto("/#/library?tab=list");
+  await expect(page.getByLabel("Library sections")).toBeVisible();
   expect(await ground(page)).toBe(orange);
 
   // From the first thing drawn, before any picture has been asked for.

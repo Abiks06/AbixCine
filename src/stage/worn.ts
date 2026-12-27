@@ -36,7 +36,7 @@ function read(): Worn | null {
 }
 
 let worn = read();
-let up: { key: string; colours: PictureColours } | null = null;
+let up: { key: string; colours: PictureColours; standIn: boolean } | null = null;
 let opened: string | null = null;
 
 /** Drawn large enough that the window can stretch it without showing its cells. */
@@ -68,12 +68,12 @@ function wear({ shade, light, glow, full }: PictureColours) {
 
 function settle() {
   // The very first picture will do until a title has been opened.
-  if (up && (up.key === opened || !worn)) wear(up.colours);
+  if (up && (!worn || (up.key === opened && !up.standIn))) wear(up.colours);
 }
 
-/** This title's picture fills the window now. */
-export function pictureUp(key: string, colours: PictureColours) {
-  up = { key, colours };
+/** This title's picture fills the window now. A `standIn` is drawn when there is none to be had: the last colours stay. */
+export function pictureUp(key: string, colours: PictureColours, standIn = false) {
+  up = { key, colours, standIn };
   settle();
 }
 

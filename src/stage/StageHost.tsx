@@ -112,7 +112,7 @@ export function StageHost() {
       onMode: changed,
       onPicture: (p) => {
         shrink(p);
-        if (s.showing) pictureUp(s.showing, p.colours);
+        if (s.showing) pictureUp(s.showing, p.colours, !p.src);
       },
     });
     stage = s;
