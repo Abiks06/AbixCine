@@ -550,3 +550,30 @@ Mid-screen sign
     expect(loaded.assMode).toBe("clean");
   });
 });
+
+describe("a broken or hostile subtitle file", () => {
+  const cue = (text: string) => `1\n00:00:01,000 --> 00:00:02,000\n${text}\n`;
+
+  it.each(["{\\", "<script", "<style", "<font", "<b", "</font", "<script>"])("is read in no time when it opens %s thousands of times", (open) => {
+    // 512 KB of it. These took from several seconds to over a minute.
+    const raw = cue(open.repeat(Math.ceil((512 * 1024) / open.length)));
+    const began = performance.now();
+    parseSubtitles(raw, "srt");
+    toVtt(raw);
+    expect(performance.now() - began).toBeLessThan(2000);
+  });
+
+  it("is read in no time when one tag never ends", () => {
+    const began = performance.now();
+    parseSubtitles(cue(`<${"a".repeat(512 * 1024)}`), "srt");
+    expect(performance.now() - began).toBeLessThan(2000);
+  });
+
+  it("still loses its scripts, and keeps its words and styles", () => {
+    const words = (text: string) => parseSubtitles(cue(text), "srt").cues[0]?.text;
+    expect(words("One <script type='x'>bad()</script>two <STYLE>b{}</STYLE>three")).toBe("One two three");
+    expect(words("{\\an8}Up {\\i1}there{\\i0}")).toBe("Up there");
+    expect(words('<font color="#ff0000">Red</font> <c.loud>word</c>')).toBe("Red word");
+    expect(parseSubtitles(cue('<font color="#ff0000">Red</font>'), "srt").cues[0].spans?.[0].color).toBeTruthy();
+  });
+});

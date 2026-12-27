@@ -992,6 +992,28 @@ function decodeHtmlEntities(s: string): string {
     .replace(/&amp;/gi, "&");
 }
 
+/*
+ * A subtitle file can be broken, or made to be: thousands of tags that open and never close. So no
+ * pattern here may look for a tag's end past the start of the next one, or it would read to the end
+ * of the file again for each of them, and the window would stand still for minutes.
+ */
+const ASS_OVERRIDE_RX = /\{\\[^{}]*\}/g;
+
+/** Without `<name>…</name>`, and everything in between. */
+function dropElement(text: string, name: "script" | "style"): string {
+  const start = new RegExp(`<${name}\\b`, "gi");
+  const end = new RegExp(`</${name}>`, "gi");
+  let out = "";
+  let from = 0;
+  for (let m; (m = start.exec(text)); ) {
+    end.lastIndex = m.index;
+    if (!end.exec(text)) break;
+    out += text.slice(from, m.index);
+    from = start.lastIndex = end.lastIndex;
+  }
+  return out + text.slice(from);
+}
+
 function parseVttInlineText(rawText: string): { spans: CueSpan[]; alignOverride?: CueAlign; posOverride?: { xPct: number; yPct: number } } {
   // Handle optional ASS-style overrides sometimes embedded inside SRT cues (e.g. {\an8}, {\b1}).
   let cleaned = rawText;
@@ -1001,7 +1023,7 @@ function parseVttInlineText(rawText: string): { spans: CueSpan[]; alignOverride?
   const dummyBase: AssStyle = { bold: false, italic: false, underline: false, strike: false, align: 2 };
 
   // Convert ASS inline formatting tags in SRT into safe HTML markers or capture alignment/position, stripping unknown {\...}.
-  cleaned = cleaned.replace(/\{\\[^}]*\}/g, (match) => {
+  cleaned = cleaned.replace(ASS_OVERRIDE_RX, (match) => {
     const inner = match.slice(1, -1);
     let out = "";
     for (const tok of tokenizeAssTags(inner)) {
@@ -1026,10 +1048,7 @@ function parseVttInlineText(rawText: string): { spans: CueSpan[]; alignOverride?
   const posOverride = assMeta.pos;
 
   // Strip dangerous script/style elements outright and normalize <br>.
-  cleaned = cleaned
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, "")
-    .replace(/<br\s*\/?>/gi, "\n");
+  cleaned = dropElement(dropElement(cleaned, "script"), "style").replace(/<br\s*\/?>/gi, "\n");
 
   interface StackFrame {
     tag: string;
@@ -1042,7 +1061,7 @@ function parseVttInlineText(rawText: string): { spans: CueSpan[]; alignOverride?
 
   const stack: StackFrame[] = [];
   const rawSpans: CueSpan[] = [];
-  const tagRx = /<(\/?)([a-zA-Z][a-zA-Z0-9._-]*)([^>]*)>|<\d{1,2}:\d{2}(?::\d{2})?\.\d{1,3}>/g;
+  const tagRx = /<(\/?)([a-zA-Z][a-zA-Z0-9._-]*)(?![a-zA-Z0-9._-])([^<>]*)>|<\d{1,2}:\d{2}(?::\d{2})?\.\d{1,3}>/g;
   let lastIdx = 0;
 
   const currentStyle = () => {
@@ -1313,9 +1332,9 @@ export function toVtt(text: string): string {
     // 00:00:01,000 --> 00:00:02,000  becomes  00:00:01.000 --> 00:00:02.000
     .replace(/(\d{1,2}:\d{2}:\d{2}),(\d{1,3})/g, "$1.$2")
     // ASS-style override tags some SRTs carry, e.g. {\an8}
-    .replace(/\{\\[^}]*\}/g, "")
+    .replace(ASS_OVERRIDE_RX, "")
     // <font ...> isn't WebVTT; keep the text.
-    .replace(/<\/?font[^>]*>/gi, "");
+    .replace(/<\/?font[^<>]*>/gi, "");
   return `WEBVTT\n\n${body.trim()}\n`;
 }
 
