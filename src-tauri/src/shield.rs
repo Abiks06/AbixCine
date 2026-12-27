@@ -671,6 +671,11 @@ pub(crate) fn normalize_referer_url(referer: Option<&str>) -> String {
     DEFAULT_EMBED_REFERER.to_string()
 }
 
+/// What DevTools' `Page.navigate` is asked, to open `url` as if from `referer`.
+pub(crate) fn navigation_from(url: &str, referer: &str) -> String {
+    serde_json::json!({ "url": url, "referrer": normalize_referer_url(Some(referer)) }).to_string()
+}
+
 /// Document-start script injected into every frame of a sniff window so embeds running
 /// top-level still observe iframe ancestry, an embedder referrer, and a working `window.open`
 /// probe stub without modifying genuine nested sub-iframes.
@@ -1166,25 +1171,32 @@ mod win {
         }
     }
 
-    /// Navigate to `url` with an explicit initial `Referer` request header when WebView2
-    /// supports `ICoreWebView2Environment9` + `ICoreWebView2_10`.
-    pub fn navigate_with_referer(pw: &tauri::webview::PlatformWebview, url: &str, referer: &str) -> bool {
-        let ref_val = normalize_referer_url(Some(referer));
+    /// Open `url` as if a link on `referer` led there. Through DevTools, because WebView2 leaves out a
+    /// `Referer` given to it as a request header, without saying so. Should DevTools refuse, the page is
+    /// opened without one.
+    pub fn navigate_with_referer(pw: &tauri::webview::PlatformWebview, url: &str, referer: &str) {
         unsafe {
-            let Ok(core) = pw.controller().CoreWebView2() else { return false };
-            let env = pw.environment();
-            let Ok(env9) = env.cast::<ICoreWebView2Environment9>() else { return false };
-            let Ok(core10) = core.cast::<ICoreWebView2_10>() else { return false };
-            let headers = HSTRING::from(format!("Referer: {ref_val}\r\n"));
-            let Ok(req) = env9.CreateWebResourceRequest(
-                &HSTRING::from(url),
-                &HSTRING::from("GET"),
-                None,
-                &headers,
-            ) else {
-                return false;
+            let Ok(core) = pw.controller().CoreWebView2() else { return };
+            let plain = {
+                let (core, url) = (core.clone(), HSTRING::from(url));
+                move || {
+                    let _ = core.Navigate(&url);
+                }
             };
-            core10.NavigateWithWebResourceRequest(&req).is_ok()
+            let refused = plain.clone();
+            let asked = core.CallDevToolsProtocolMethod(
+                &HSTRING::from("Page.navigate"),
+                &HSTRING::from(super::navigation_from(url, referer)),
+                &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |done, _| {
+                    if done.is_err() {
+                        refused();
+                    }
+                    Ok(())
+                })),
+            );
+            if asked.is_err() {
+                plain();
+            }
         }
     }
 
@@ -1624,11 +1636,6 @@ pub fn install(_pw: &tauri::webview::PlatformWebview, _main: bool, _sniff: Optio
 #[cfg(not(windows))]
 pub fn install_with_options(_pw: &tauri::webview::PlatformWebview, _main: bool, _sniff: Option<SniffInstallOptions>) {}
 
-#[cfg(not(windows))]
-pub fn navigate_with_referer(_pw: &tauri::webview::PlatformWebview, _url: &str, _referer: &str) -> bool {
-    false
-}
-
 /// Runs in every frame of a sniff window: mute everything and keep nudging
 /// the player to start (most embeds request their playlist only once playback begins).
 const NUDGE_JS: &str = r#"
@@ -1932,15 +1939,13 @@ async fn sniff_inner(app: AppHandle, target: url::Url, timeout_ms: Option<u64>, 
     let _ = ready_rx.await;
     dbg("shield ready");
     drop(tx);
-    let nav_url = target.to_string();
-    let nav_ok = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let nav_ok2 = Arc::clone(&nav_ok);
-    let _ = win.with_webview(move |pw| {
-        nav_ok2.store(navigate_with_referer(&pw, &nav_url, DEFAULT_EMBED_REFERER), Ordering::Relaxed);
-    });
-    if !nav_ok.load(Ordering::Relaxed) {
-        let _ = win.navigate(target.clone());
+    #[cfg(windows)]
+    {
+        let url = target.to_string();
+        let _ = win.with_webview(move |pw| navigate_with_referer(&pw, &url, DEFAULT_EMBED_REFERER));
     }
+    #[cfg(not(windows))]
+    let _ = win.navigate(target.clone());
 
     // Many players only fetch their stream after a real click on "play". Script clicks don't
     // count as a user gesture and can't reach cross-origin or script-written frames, so send

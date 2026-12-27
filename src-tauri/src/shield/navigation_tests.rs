@@ -39,3 +39,14 @@ fn provider_pages_stay_off_this_pc_and_its_network() {
         assert!(!is_refused_local_request(uri, true, None), "{uri}");
     }
 }
+
+/// As the `Referer` of a request header it never arrived: it has to be DevTools' own `referrer`.
+#[test]
+fn a_providers_page_is_opened_from_somewhere() {
+    let asked = super::navigation_from("https://provider.example/embed?a=\"b\"", "https://www.themoviedb.org/");
+    let asked: serde_json::Value = serde_json::from_str(&asked).unwrap();
+    assert_eq!(asked["url"], "https://provider.example/embed?a=\"b\"");
+    assert_eq!(asked["referrer"], "https://www.themoviedb.org/");
+    let odd: serde_json::Value = serde_json::from_str(&super::navigation_from("https://provider.example/", "about:blank")).unwrap();
+    assert_eq!(odd["referrer"], "https://www.themoviedb.org/");
+}
