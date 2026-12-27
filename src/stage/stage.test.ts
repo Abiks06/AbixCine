@@ -18,7 +18,7 @@ const { Stage } = await import("./stage");
 
 const picture = (src: string): Picture => ({
   src, w: 1280, h: 720, composed: false, image: { close: vi.fn() } as unknown as ImageBitmap,
-  colours: { interest: new Float32Array(48).fill(1), shadeRgb: [0, 0, 0.1], shade: "hsl(200 50% 7%)", light: "white", veil: 0.8, full: { day: true, page: "rgb(250 150 60)", ink: "rgb(40 10 0)", accent: "rgb(90 20 0)" } },
+  colours: { interest: new Float32Array(48).fill(1), shadeRgb: [0, 0, 0.1], shade: "hsl(200 50% 7%)", light: "white", veil: 0.8, full: { day: true, page: "rgb(250 150 60)", ink: "rgb(40 10 0)", accent: "rgb(90 20 0)" }, glow: new Uint8ClampedArray(16 * 9 * 4) },
 });
 const shot = (key: string, ...sources: string[]) => ({ key, sources: async () => sources, blank: async () => picture("blank") });
 

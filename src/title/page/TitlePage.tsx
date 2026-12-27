@@ -20,6 +20,7 @@ import { setStageLight } from "../../lib/light";
 import { isYouTubeId } from "../../lib/trailer";
 import { calm } from "../../stage/calm";
 import { prepareForStage, showOnStage, useCloser, useStagePage } from "../../stage/StageHost";
+import { titleOpened } from "../../stage/worn";
 import { idOf, knownFor, type Listed } from "../people";
 import { useTitle, type TitleModel } from "../useTitle";
 import { EpisodeCards, SeasonHead } from "./Episodes";
@@ -104,6 +105,7 @@ function Open({ t, id }: { t: TitleModel; id: string }) {
   /* ------------------------------------------------------------- the picture */
   useEffect(() => {
     showOnStage(d);
+    titleOpened(d.key);
     const light = setTimeout(() => setStageLight(d), 800);
     return () => clearTimeout(light);
   }, [d.key, d.backdrop]); // eslint-disable-line react-hooks/exhaustive-deps

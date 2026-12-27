@@ -1,15 +1,12 @@
 /* =========================================================
    AbixCine — the new look on what opens over a page: quick view, person cards, previews, search,
-   menus, download panels, dialogs and messages. Over a picture they take its colours (look.css),
-   over Library and Settings the theme's.
+   menus, download panels, dialogs and messages. Their colours are look-colour.css's.
    ========================================================= */
 
 /* ---------- quick view ---------- */
 :where(.new-look) .qd-head { padding: 12px 12px 12px 20px; border-bottom: 0; background: none; }
 :where(.new-look) .qd-pass-id b { font-size: 17px; font-weight: 600; letter-spacing: 0; color: var(--fg); }
 :where(.new-look) .qd-frame { border-bottom: 0; }
-/* A title's lettering is usually white: on a light panel it is drawn in ink. */
-.new-look[data-mode="light"]:not(.over-picture) .qd-body .title-logo { filter: brightness(0); }
 :where(.new-look) .qd-overview { font-size: 16px; }
 :where(.new-look) .qd-credits { border: 0; padding: 0; }
 :where(.new-look) :is(.qd-credits, .hp-credits) b { color: var(--fg3); }
@@ -65,7 +62,7 @@
 :where(.new-look) .dl-pop-head { border-bottom: 0; padding: 4px 4px 0; }
 :where(.new-look) .dl-pop-head .link-btn { font-size: 14px; }
 :where(.new-look) :is(.dlq-row, .dlq-saved-row, .dl-opt, .dl-qbar, .dl-active-card, .dlq-batch, .dlq-season-bar, .dl-fmt-opt, .col-pick-item, .dl-tree, .dl-default-box, .dl-qmodal-list, .dl-qmodal-policy, .dl-quick-cta, .dl-saved-card) { border-color: transparent; border-radius: 12px; background: var(--mat-thin); }
-:where(.new-look) .dlq-row.failed, :where(.new-look) .dl-active-card.failed { border-color: transparent; background: color-mix(in oklab, var(--bad) 16%, transparent); }
+:where(.new-look) .dlq-row.failed, :where(.new-look) .dl-active-card.failed { border-color: transparent; background: color-mix(in oklab, var(--bad) 10%, transparent); }
 :where(.new-look) :is(.dl-opt, .dl-quick-cta):hover:not(:disabled) { background: var(--mat-thin-hi); border-color: transparent; }
 :where(.new-look) :is(.dl-fmt-opt, .col-pick-item).on { background: var(--mat-thin-hi); border-color: transparent; }
 :where(.new-look) :is(.dlq-sb-stop, .ep-sp-stop) { height: auto; min-height: 36px; }
@@ -106,3 +103,4 @@
 @media (prefers-contrast: more) {
   :where(.new-look) :is(.person-modal, .trailer-pane, .col-pick-pop, .dl-prefs-pop, .ep-dl-pop) { border: 1px solid var(--fg); }
 }
+:where(.new-look) .pal-label mark { background: none; text-decoration: underline 2px var(--line-3); text-underline-offset: 4px; }

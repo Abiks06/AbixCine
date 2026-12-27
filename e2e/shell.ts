@@ -1,21 +1,29 @@
 import type { Page } from "@playwright/test";
 
+/** What is there already: downloads under way, films on the disk, loose files, a new version. */
+export interface Seed {
+  jobs?: Record<string, unknown>[];
+  items?: Record<string, unknown>[];
+  files?: Record<string, unknown>[];
+  update?: Record<string, unknown>;
+}
+
 /**
  * Stands in for the desktop side (the Rust commands) so the parts of the app that only exist there
  * can run: downloads, mostly. It answers like the real engine but does no work: a download moves
  * only when the test calls `progress`.
  */
-export async function desktopShell(page: Page) {
-  await page.addInitScript(() => {
+export async function desktopShell(page: Page, seed: Seed = {}) {
+  await page.addInitScript((seed) => {
     type Job = Record<string, unknown> & { id: string; status: string };
     const root = "C:\\Films";
-    let jobs: Job[] = [];
+    let jobs = (seed.jobs ?? []) as Job[];
     const calls: string[] = [];
     const callbacks = new Map<number, (data: unknown) => void>();
     const listeners = new Map<string, number[]>();
     let nextId = 1;
 
-    const snapshot = () => ({ root, jobs: jobs.map((j) => ({ ...j })), items: [] });
+    const snapshot = () => ({ root, jobs: jobs.map((j) => ({ ...j })), items: seed.items ?? [] });
     const tell = (job: Job) => {
       for (const id of listeners.get("abx://download-progress") ?? []) callbacks.get(id)?.({ event: "abx://download-progress", id, payload: { ...job } });
     };
@@ -39,6 +47,8 @@ export async function desktopShell(page: Page) {
       library_copy_load: () => [],
       app_ready: () => ({ safeMode: false }),
       is_portable: () => false,
+      "plugin:updater|check": () => seed.update ?? null,
+      scan_library: () => ({ files: seed.files ?? [], errors: [] }),
       shield_stats: () => 0,
       get_window_fullscreen: () => false,
       set_window_fullscreen: (a) => a.fullscreen,
@@ -80,7 +90,7 @@ export async function desktopShell(page: Page) {
       __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
       __shell: { calls, progress: (percent: number) => jobs.forEach((j) => j.status === "downloading" && change(j.id, { percent, bytesDownloaded: percent * 1e6, totalBytes: 1e8, speedBps: 2e6 })) },
     });
-  });
+  }, seed);
 
   type Shell = { calls: string[]; progress(percent: number): void };
   const shell = <T>(fn: (s: Shell, arg: never) => T, arg?: unknown) =>

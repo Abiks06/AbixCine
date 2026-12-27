@@ -1,6 +1,6 @@
 /* =========================================================
-   AbixCine — the new look: its top bar, and Home (src/home). Its colours come from the picture, never
-   from the theme: --stage-shade is the picture's own darkest colour, --stage-light its light.
+   AbixCine — the new look: its top bar, and Home (src/home). --stage-shade is the picture's own darkest
+   colour, --stage-light its light (look-colour.css).
    ========================================================= */
 
 .app.look {
@@ -10,39 +10,6 @@
 }
 /* Under a full-window picture the room's light is never seen. */
 .app.look:has(.stage) .light { display: none; }
-
-.nh, .topbar.lb.on-picture, .nt-over,
-.over-picture :is(.qd-scrim, .person-scrim, .trailer-scrim, .palette-scrim, .dl-modal-scrim, .hover-preview, .toast, .update-toast) {
-  --bg: var(--stage-shade, #0a0908);
-  --s0: color-mix(in oklab, var(--stage-shade, #0a0908) 94%, #fff);
-  --s1: color-mix(in oklab, var(--stage-shade, #0a0908) 90%, #fff);
-  --s2: color-mix(in oklab, var(--stage-shade, #0a0908) 84%, #fff);
-  --s3: color-mix(in oklab, var(--stage-shade, #0a0908) 78%, #fff);
-  --fg: #fff;
-  --fg2: rgb(255 255 255 / 0.86);
-  --fg3: rgb(255 255 255 / 0.76);
-  --on-fg: #0d0c0b;
-  --tone: var(--stage-light, #f3efe6);
-  --tone-ink: var(--stage-light, #f3efe6);
-  --on-tone: #0d0c0b;
-  --line: rgb(255 255 255 / 0.1);
-  --line-2: rgb(255 255 255 / 0.18);
-  --line-3: rgb(255 255 255 / 0.3);
-  --ink-04: rgb(255 255 255 / 0.05);
-  --ink-08: rgb(255 255 255 / 0.1);
-  --ink-14: rgb(255 255 255 / 0.18);
-  --mat-thin: rgb(255 255 255 / 0.12);
-  --mat-thin-hi: rgb(255 255 255 / 0.2);
-  --glass-bg: var(--s1);
-  --glass-bg-strong: var(--s1);
-  --glass-bg-subtle: rgb(255 255 255 / 0.08);
-  --glass-sheen: none;
-  --ok: oklch(0.84 0.17 155);
-  --warn: oklch(0.84 0.14 82);
-  --bad: oklch(0.76 0.16 22);
-  --gold: oklch(0.87 0.13 88);
-  color: #fff;
-}
 
 /* ---------- top bar ---------- */
 .topbar.lb { padding-left: var(--gut); justify-content: flex-start; gap: clamp(16px, 2.4vw, 40px); font: 500 15px/1 var(--f-look); }

@@ -1,0 +1,130 @@
+/* =========================================================
+   AbixCine — the new look's colours. They come from a title, never from a theme: --stage-* is written
+   on :root by the picture that is up (stage/stage.ts), or by the title last opened where there is no
+   picture (stage/worn.ts). Every other sheet draws from the shared names below.
+   data-colour is the choice in Settings, "How much colour": tint, glow or full. It is for the pages
+   without a picture and for what opens over any page. Over the picture itself, words are white.
+   ========================================================= */
+
+/* The picture's darkest colour, lifted with white. This is Tint, and what Afterglow starts from. */
+.new-look body {
+  color-scheme: dark;
+  --bg: var(--stage-shade, #0a0908);
+  --away: #fff;
+  --s0: color-mix(in oklab, var(--bg) 94%, #fff);
+  --s1: color-mix(in oklab, var(--bg) 90%, #fff);
+  --s2: color-mix(in oklab, var(--bg) 84%, #fff);
+  --s3: color-mix(in oklab, var(--bg) 78%, #fff);
+  --fg: #fff;
+  --fg2: rgb(255 255 255 / 0.86);
+  --fg3: rgb(255 255 255 / 0.76);
+  --on-fg: #0d0c0b;
+  --tone: var(--stage-light, #f3efe6);
+  --tone-2: var(--tone);
+  --tone-ink: var(--tone);
+  --tone-deep: color-mix(in oklab, var(--tone) 24%, var(--bg));
+  --on-tone: #0d0c0b;
+  --line: rgb(255 255 255 / 0.1);
+  --line-2: rgb(255 255 255 / 0.18);
+  --line-3: rgb(255 255 255 / 0.3);
+  --ink-04: rgb(255 255 255 / 0.05);
+  --ink-08: rgb(255 255 255 / 0.1);
+  --ink-14: rgb(255 255 255 / 0.18);
+  --ok: oklch(0.84 0.17 155);
+  --warn: oklch(0.84 0.14 82);
+  --bad: oklch(0.76 0.16 22);
+  --gold: oklch(0.87 0.13 88);
+  /* Behind a face drawn in one colour */
+  --face: var(--stage-light, #b9a48c);
+}
+
+/* What differs between a dark page and a light one, in Full colour. */
+:root[data-colour="full"] {
+  --page-scheme: dark;
+  /* Buttons and menus are set off away from the ink: whatever is written on them gains by it. */
+  --page-away: #000;
+  /* Strong enough to be read on a tint of themselves, which is how most labels use them. */
+  --page-ok: oklch(0.92 0.1 155);
+  --page-warn: oklch(0.92 0.09 85);
+  --page-bad: oklch(0.9 0.06 22);
+  --page-gold: oklch(0.89 0.12 88);
+  --page-face: var(--stage-accent, #b9a48c);
+}
+:root[data-colour="full"][data-stage-page="light"] {
+  --page-scheme: light;
+  --page-away: #fff;
+  --page-ok: oklch(0.29 0.075 155);
+  --page-warn: oklch(0.3 0.075 60);
+  --page-bad: oklch(0.34 0.13 25);
+  --page-gold: oklch(0.34 0.07 80);
+  --page-face: color-mix(in oklab, var(--stage-page) 40%, #fff);
+}
+/* Full colour: the page in the picture's own colour, everything on it drawn from that and its ink. */
+:root[data-colour="full"]:not(.over-picture) body,
+:root[data-colour="full"].over-picture :is(.nd, .nt-over, .qd-scrim, .person-scrim, .trailer-scrim, .palette-scrim, .dl-modal-scrim, .hover-preview, .toast, .update-toast, .topbar .menu, .topbar .dl-queue-pop, .nh .ep-dl-pop),
+:root[data-colour="full"].over-picture .app.look:has(.nd:not(.leaving)) .topbar.lb.on-picture :is(.lb-back, .lb-mark, .lb-nav) {
+  color-scheme: var(--page-scheme);
+  --bg: var(--stage-page, #171210);
+  --fg: var(--stage-ink, #fff);
+  --away: var(--page-away);
+  --s0: color-mix(in oklab, var(--bg) 94%, var(--away));
+  --s1: color-mix(in oklab, var(--bg) 88%, var(--away));
+  --s2: color-mix(in oklab, var(--bg) 80%, var(--away));
+  --s3: color-mix(in oklab, var(--bg) 72%, var(--away));
+  --fg2: color-mix(in srgb, var(--fg) 92%, var(--bg));
+  --fg3: color-mix(in srgb, var(--fg) 86%, var(--bg));
+  --on-fg: var(--bg);
+  --tone: var(--fg);
+  --tone-2: var(--fg);
+  --tone-ink: var(--fg);
+  --tone-deep: var(--s3);
+  --on-tone: var(--bg);
+  --line: color-mix(in srgb, var(--fg) 14%, transparent);
+  --line-2: color-mix(in srgb, var(--fg) 22%, transparent);
+  --line-3: color-mix(in srgb, var(--fg) 34%, transparent);
+  --ink-04: color-mix(in srgb, var(--away) 10%, transparent);
+  --ink-08: color-mix(in srgb, var(--away) 20%, transparent);
+  --ink-14: color-mix(in srgb, var(--away) 32%, transparent);
+  --mat-thin: color-mix(in srgb, var(--away) 22%, transparent);
+  --mat-thin-hi: color-mix(in srgb, var(--away) 38%, transparent);
+  --mat-regular: var(--bg);
+  --mat-thick: var(--s1);
+  --grad-brand: linear-gradient(var(--fg), var(--fg));
+  --glass-bg: var(--s1);
+  --glass-bg-strong: var(--s1);
+  --glass-bg-subtle: var(--ink-08);
+  --glass-bg-pane: var(--s0);
+  --ok: var(--page-ok);
+  --warn: var(--page-warn);
+  --bad: var(--page-bad);
+  --gold: var(--page-gold);
+  --face: var(--page-face);
+  color: var(--fg);
+}
+:root[data-colour="full"] .light { background: var(--bg); }
+
+/* Afterglow: the picture's light, with its shapes gone, fills the room. Panels are dark glass in it. */
+:root[data-colour="glow"] .light { background: var(--stage-glow, none) 0 0 / 100% 100% no-repeat, var(--bg); }
+:root[data-colour="glow"]:not(.over-picture) .main {
+  --pane: color-mix(in srgb, var(--bg) 46%, transparent);
+  --pane-in: rgb(255 255 255 / 0.08);
+}
+:root[data-colour="glow"]:not(.over-picture) .topbar.lb::before { background: var(--stage-glow, none) 0 0 / 100vw 100vh no-repeat, var(--bg); }
+:root[data-colour="glow"] .nd-sheet { background: linear-gradient(color-mix(in srgb, var(--bg) 40%, transparent) 0 0), var(--stage-glow, none) 0 0 / 100% 100% no-repeat, var(--bg); }
+
+/* A title's lettering is usually white: on a light panel it is drawn in ink. */
+:root[data-colour="full"][data-stage-page="light"] .qd-body .title-logo { filter: brightness(0); }
+
+/* ---------- the choice, in Settings ---------- */
+.how { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-bottom: 10px; }
+.how button { display: grid; align-content: start; gap: 2px; padding: 10px 10px 14px; border-radius: 16px; text-align: left; color: var(--fg); transition: background-color 0.2s; }
+.how button:hover { background-color: var(--mat-thin); }
+.how button[aria-checked="true"] { background-color: var(--mat-thin); box-shadow: 0 0 0 3px var(--tone-ink); }
+.how strong { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 10px 4px 0; font-size: 17px; font-weight: 700; }
+.how button > span:last-child { margin: 0 4px; font-size: 15px; line-height: 1.4; color: var(--fg2); }
+/* The app, very small, as it would be */
+.how-app { position: relative; display: flex; align-items: flex-end; gap: 7px; height: 104px; padding: 12px; border-radius: 10px; overflow: hidden; box-shadow: 0 0 0 1px var(--line-2); --bar: var(--stage-light, #f3efe6); --box: rgb(255 255 255 / 0.2); background: var(--stage-shade, #0a0908); }
+.how-app.glow { background: var(--stage-glow, none) 0 0 / 100% 100% no-repeat, var(--stage-shade, #0a0908); }
+.how-app.full { --bar: var(--stage-ink, #fff); --box: color-mix(in oklab, var(--stage-ink, #fff) 20%, transparent); background: var(--stage-page, #171210); }
+.how-app i { flex: 1; height: 54%; border-radius: 6px; background: var(--box); }
+.how-app::before { content: ""; position: absolute; left: 12px; top: 14px; width: 38%; height: 10px; border-radius: 4px; background: var(--bar); }

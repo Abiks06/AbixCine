@@ -1,13 +1,14 @@
+import { glowOf } from "./glow";
 import { readPage, type PageColours } from "./page";
+import { READ_H, READ_W } from "./size";
+
+export { READ_H, READ_W };
 
 /**
  * What the big picture tells the page around it, read from a 48 × 27 copy of it: the shade that goes
  * behind words, the light for buttons and highlights, how strong the shade must be for white text to
  * stay readable, and where across the picture its subject is.
  */
-export const READ_W = 48;
-export const READ_H = 27;
-
 export interface PictureColours {
   /** How much there is to look at in each of the 48 columns (see framing.ts). */
   interest: Float32Array;
@@ -19,6 +20,8 @@ export interface PictureColours {
   veil: number;
   /** For a page painted in the picture's own colour. */
   full: PageColours;
+  /** The light it throws into a room, 16 × 9 (see glow.ts). */
+  glow: Uint8ClampedArray;
 }
 
 type Hsl = [h: number, s: number, l: number];
@@ -113,5 +116,6 @@ export function readColours(d: Uint8ClampedArray): PictureColours {
     light: top.w > 6 ? `oklch(0.86 0.11 ${okHue(hue).toFixed(0)})` : "oklch(0.95 0.012 90)",
     veil: Math.min(1, 0.62 + (left / n) * 0.95),
     full: readPage(d),
+    glow: glowOf(d),
   };
 }

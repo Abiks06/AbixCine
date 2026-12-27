@@ -43,5 +43,11 @@ describe("themes", () => {
     applyThemeToDom("washi", true);
     expect(document.documentElement.dataset.theme).toBe("washi");
     expect(document.documentElement.dataset.mode).toBe("light");
+
+    // The new look's pages are as light as the title they wear, whatever the theme kept for the old one.
+    document.documentElement.classList.add("new-look");
+    applyThemeToDom("noir", true);
+    expect(document.documentElement.dataset.mode).toBe("light");
+    document.documentElement.classList.remove("new-look");
   });
 });

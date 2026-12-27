@@ -4,7 +4,6 @@
    while something plays: the player keeps its own look.
    `:where(.new-look)` adds no weight: a rule here ties with the one it replaces and wins by coming
    later, and the viewing modes, which come last, still win over both.
-   Library and Settings keep the colours of the chosen theme.
    ========================================================= */
 
 :root.new-look {
@@ -25,9 +24,12 @@
   --r-lg: 14px;
   --r-xl: 18px;
   --r-card: 12px;
-  /* Surfaces are flat and solid: no glass, bevel, glow or gradient. */
-  --mat-thin: color-mix(in oklab, var(--fg) 11%, transparent);
-  --mat-thin-hi: color-mix(in oklab, var(--fg) 19%, transparent);
+}
+/* Surfaces are flat and solid: no glass, bevel, glow or gradient. On <body> as well, where the
+   colours they are mixed from are (look-colour.css). */
+:root.new-look, .new-look body {
+  --mat-thin: color-mix(in srgb, var(--fg) 12%, transparent);
+  --mat-thin-hi: color-mix(in srgb, var(--fg) 20%, transparent);
   --mat-regular: var(--bg);
   --mat-thick: var(--s1);
   --blur-thin: none;
@@ -58,7 +60,7 @@
 :where(.new-look) :focus-visible { outline: 3px solid var(--fg); outline-offset: 3px; }
 :where(.new-look) :is(.btn, .chip):focus-visible { outline: 3px solid var(--fg); outline-offset: 3px; }
 :where(.new-look) .app::after { display: none; }
-/* One quiet wash of the theme's colour from above, in place of the lit room. */
+/* One quiet wash of the title's light from above, in place of the lit room. */
 :where(.new-look) .light { background: linear-gradient(180deg, color-mix(in oklab, var(--tone) 9%, var(--bg)), var(--bg) 46vh); }
 :where(.new-look) .light[data-art]::before, :where(.new-look) .light[data-art]::after { opacity: 0; }
 
@@ -83,6 +85,10 @@
 :where(.new-look) button.chip { height: auto; min-height: 44px; padding: 0 16px; font-size: var(--fs-3); }
 :where(.new-look) button.chip:hover:not(.on):not(:disabled) { background-color: var(--mat-thin-hi); box-shadow: none; }
 :where(.new-look) .chip:is(.hi, .score) { box-shadow: none; }
+:where(.new-look) .chip.danger { background: color-mix(in oklab, var(--bad) 12%, transparent); }
+:where(.new-look) .chip small { opacity: 1; }
+/* A hint has to be read before anything is typed, on any colour. */
+:root.new-look ::placeholder { color: var(--fg3); opacity: 1; }
 :where(.new-look) .chip.cert { min-height: 26px; padding: 0 8px; }
 :where(.new-look) :is(.seg-pills, .seg3, .sub-seg) { --ind-r: 9px; padding: 3px; border-radius: 12px; }
 :where(.new-look) :is(.seg-pills, .seg3, .sub-seg) button { height: auto; min-height: 40px; padding: 0 16px; border-radius: 9px; font-size: var(--fs-3); }
@@ -110,8 +116,8 @@
 :where(.new-look) .overline::before, :where(.new-look) h5::before { display: none; }
 
 /* ---------- surfaces ---------- */
-:where(.new-look) :is(.panel, .facts, .file, .source-block, .source-tile, .preset-card, .dlv-card, .theme-card, .smart, .dlv-setup, .dlv-queue, .ml-stats, .ep-season-prog, .top-hit) { background-color: var(--s1); border-color: transparent; border-radius: 14px; box-shadow: none; }
-:where(.new-look) .panel :is(.source-block, .source-tile, .preset-card, .theme-card, .facts, .file) { background-color: var(--s2); border-radius: 12px; }
+:where(.new-look) :is(.panel, .facts, .file, .source-block, .source-tile, .preset-card, .dlv-card, .theme-card, .smart, .dlv-setup, .dlv-queue, .ml-stats, .ep-season-prog, .top-hit) { background-color: var(--pane, var(--s1)); border-color: transparent; border-radius: 14px; box-shadow: none; }
+:where(.new-look) .panel :is(.source-block, .source-tile, .preset-card, .theme-card, .facts, .file) { background-color: var(--pane-in, var(--s2)); border-radius: 12px; }
 :where(.new-look) :is(a.file, .preset-card, .theme-card, .dlv-card):hover { background-color: var(--s3); border-color: transparent; box-shadow: none; }
 :where(.new-look) :is(.palette, .qd-drawer, .auth-card, .person-modal, .trailer-pane, .dl-modal, .hover-preview) { border-radius: 18px; background-color: var(--s1); box-shadow: var(--glass-shadow); }
 :where(.new-look) :is(.menu, .theme-popover, .dl-queue-pop, .col-pick-pop, .dl-pop, .dl-prefs-pop, .ep-dl-pop, .update-toast) { padding: 10px; background-color: var(--s1); border: 0; border-radius: 14px; box-shadow: 0 20px 60px rgb(0 0 0 / 0.45); }

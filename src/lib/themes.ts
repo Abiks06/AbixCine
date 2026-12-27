@@ -95,6 +95,7 @@ export function applyThemeToDom(theme: ThemeId, dynamicLight: boolean) {
   const resolved = resolveTheme(theme);
   const root = document.documentElement;
   root.dataset.theme = resolved;
-  root.dataset.mode = isLightTheme(resolved) ? "light" : "dark";
+  // The new look has no themes: its pages say for themselves whether they are light (stage/look.ts).
+  if (!root.classList.contains("new-look")) root.dataset.mode = isLightTheme(resolved) ? "light" : "dark";
   root.dataset.dynamicLight = dynamicLight ? "1" : "0";
 }

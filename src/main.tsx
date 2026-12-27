@@ -13,6 +13,7 @@ import "./styles/trailer.css";
 import "./styles/sources.css";
 import "./styles/stage.css";
 import "./styles/look-base.css";
+import "./styles/look-colour.css";
 import "./styles/look.css";
 import "./styles/look-title.css";
 import "./styles/look-details.css";
@@ -28,9 +29,12 @@ import { hasLibraryCopyMark, startLibraryCopy } from "./lib/libraryCopy";
 import { kick as retryScrobbles } from "./lib/scrobble";
 import { getSettings } from "./lib/settings";
 import { applyThemeToDom, resolveTheme } from "./lib/themes";
+import { markLook, newLook } from "./stage/look";
 
 const initialSettings = getSettings();
 applyThemeToDom(resolveTheme(initialSettings.theme), initialSettings.dynamicLight !== false);
+// Before anything is drawn, so the app opens in the colours it was closed in.
+markLook(newLook(), window.location.hash.slice(1).split("?")[0] || "/");
 
 installPointerLight();
 installGamepad();

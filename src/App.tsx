@@ -28,7 +28,9 @@ import { getLogPath, installErrorLog, isChunkLoadError, logFrontendError, reload
 import { installTvMode, setTvMode } from "./lib/tvMode";
 import { Auth } from "./pages/Auth";
 import { Home } from "./pages/Home";
-import { markLook, newLook, useNewLook } from "./stage/look";
+import { decodeKey } from "./lib/catalog";
+import { markLook, newLook, useHowMuch, useNewLook } from "./stage/look";
+import { titlePlayed } from "./stage/worn";
 
 /**
  * Every screen but Home is its own chunk. The router's `lazy` waits for the chunk before it
@@ -204,11 +206,15 @@ function Shell() {
   const loc = useLocation();
   const s = useSettings();
   const isNew = useNewLook();
+  const how = useHowMuch();
   const { user, guest } = useAuth();
   const inApp = !!user || !!guest;
   const watching = loc.pathname.startsWith("/watch/");
   // Signed out there is no picture, only the sign-in screen.
-  useLayoutEffect(() => markLook(isNew, inApp ? loc.pathname : "/sign-in"), [isNew, inApp, loc.pathname]);
+  useLayoutEffect(() => markLook(isNew, inApp ? loc.pathname : "/sign-in"), [isNew, how, inApp, loc.pathname]);
+  useEffect(() => {
+    if (isNew && watching) titlePlayed(decodeKey(loc.pathname.slice("/watch/".length)));
+  }, [isNew, watching, loc.pathname]);
   useEffect(() => {
     if (!watching) keepSleepTimer(null);
   }, [watching]);

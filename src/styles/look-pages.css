@@ -103,3 +103,5 @@
 :where(.new-look) .sub-preview-bar button.chip:not(.on):hover:not(:disabled) { color: #fff; background: rgb(255 255 255 / 0.34); }
 :where(.new-look) .sub-preview-bar button.chip.on { color: #0d0c0b; background: #fff; }
 :where(.new-look) .sub-swatch { width: 40px; height: 40px; border-radius: 10px; }
+/* What isn't known about a server is still something to read, and so is one that is off. */
+:where(.new-look) .srv-none, :where(.new-look) .srv-row.off :is(.srv-rel, .srv-lat) { opacity: 1; }

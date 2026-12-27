@@ -1,8 +1,9 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { findSettings, SECTION_NAMES, SETTINGS, settingRow } from "./settingsIndex";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setNewLook } from "../stage/look";
+import { findSettings, SECTION_NAMES, settingRow, settingsHere } from "./settingsIndex";
 
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => false, convertFileSrc: (p: string) => p, invoke: async () => undefined }));
 
@@ -21,7 +22,7 @@ describe("findSettings", () => {
   });
 });
 
-describe("the index matches the Settings page", () => {
+describe.each(["old", "new"])("the index matches the Settings page, %s look", (look) => {
   const open = async (at: { pathname: string; hash?: string; state?: unknown }) => {
     const { Settings } = await import("../pages/Settings");
     const root = createRoot(document.body.appendChild(document.createElement("div")));
@@ -30,11 +31,13 @@ describe("the index matches the Settings page", () => {
   beforeEach(async () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     document.body.replaceChildren();
+    setNewLook(look === "new");
     await open({ pathname: "/settings" });
   });
+  afterEach(() => setNewLook(false));
 
   it("finds every indexed setting on the page", () => {
-    expect(SETTINGS.filter((ref) => !settingRow(ref)).map((r) => r.label)).toEqual([]);
+    expect(settingsHere().filter((ref) => !settingRow(ref)).map((r) => r.label)).toEqual([]);
     const row = settingRow({ section: "subtitles", label: "Background" });
     expect(row?.querySelector("strong")?.textContent).toBe("Background");
   });
@@ -56,7 +59,7 @@ describe("the index matches the Settings page", () => {
     // Addon and plugin rows are the viewer's own, and About's row names the version.
     const rows = [...document.querySelectorAll(".setting-line strong")].filter((el) => !el.closest("#extensions, #about"));
     expect(rows.length).toBeGreaterThan(20);
-    const known = new Set(SETTINGS.map((r) => r.label));
+    const known = new Set(settingsHere().map((r) => r.label));
     expect(rows.map((el) => el.textContent ?? "").filter((t) => !known.has(t))).toEqual([]);
     expect([...document.querySelectorAll(".set-body > section")].map((el) => el.id).filter((id) => !SECTION_NAMES[id])).toEqual([]);
   });

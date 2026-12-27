@@ -4,6 +4,7 @@ import type { Media } from "../lib/types";
 import { shotFor } from "./art";
 import type { Picture } from "./pictures";
 import { Stage, type Entrance } from "./stage";
+import { pictureUp } from "./worn";
 
 /** What pages ask of the stage. It is remembered, so the picture is back after a film. */
 let stage: Stage | null = null;
@@ -106,7 +107,14 @@ export function StageHost() {
   const host = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!inUse || !host.current) return;
-    const s = new Stage(host.current, { plain, onMode: changed, onPicture: shrink });
+    const s: Stage = new Stage(host.current, {
+      plain,
+      onMode: changed,
+      onPicture: (p) => {
+        shrink(p);
+        if (s.showing) pictureUp(s.showing, p.colours);
+      },
+    });
     stage = s;
     if (words) s.words(...words);
     s.setLean(lean);

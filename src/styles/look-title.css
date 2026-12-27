@@ -44,7 +44,6 @@
 .nt-pick svg { transform: rotate(90deg); }
 .nt-jump { display: flex; align-items: center; gap: 8px; height: 40px; margin-left: 10px; padding: 0 12px; border-radius: 10px; background-color: color-mix(in srgb, color-mix(in oklab, var(--stage-shade, #0a0908) 84%, #fff) 84%, transparent); }
 .nt-jump input { width: 8.5em; height: 100%; background: none; border: 0; outline: 0; font: 500 15px/1 var(--f-look); color: #fff; }
-.nt-jump input::placeholder { color: rgb(255 255 255 / 0.8); }
 .nt .nt-jump input:focus-visible { outline: none; }
 .nt-jump:focus-within { box-shadow: 0 0 0 3px #fff; }
 .nt-gap { flex: 1; }
@@ -95,30 +94,33 @@
 
 /* ---------- over the page ---------- */
 .nt-over { font: 500 16px/1.45 var(--f-look); letter-spacing: 0; }
-.nt-over :focus-visible { outline: 3px solid #fff; outline-offset: 2px; border-radius: 12px; }
+.nt-over :focus-visible { outline: 3px solid var(--fg); outline-offset: 2px; border-radius: 12px; }
 .nt-scrim { position: fixed; inset: 0; z-index: var(--z-modal); }
 .nt-scrim.dim { background: rgb(0 0 0 / 0.36); animation: fade 0.25s; transition: opacity 0.2s; }
 .nt-scrim.leaving { opacity: 0; pointer-events: none; }
-.nt-sheet { position: absolute; inset: 0 0 0 auto; width: min(30rem, 100vw); overflow: hidden auto; overscroll-behavior: contain; padding: 18px 28px 40px; display: flex; flex-direction: column; gap: 26px; background: color-mix(in oklab, var(--stage-shade, #0a0908) 94%, #fff); box-shadow: -30px 0 80px rgb(0 0 0 / 0.4); scrollbar-width: thin; animation: ntIn 0.38s cubic-bezier(0.22, 1, 0.36, 1); transition: transform 0.2s ease-in; }
+.nt-sheet { position: absolute; inset: 0 0 0 auto; width: min(30rem, 100vw); overflow: hidden auto; overscroll-behavior: contain; padding: 18px 28px 40px; display: flex; flex-direction: column; gap: 26px; background: var(--s0); box-shadow: -30px 0 80px rgb(0 0 0 / 0.4); scrollbar-width: thin; animation: ntIn 0.38s cubic-bezier(0.22, 1, 0.36, 1); transition: transform 0.2s ease-in; }
 .nt-over .nt-sheet:focus { outline: none; }
 @keyframes ntIn { from { transform: translateX(60px); opacity: 0; } }
 .leaving .nt-sheet { transform: translateX(40px); }
 .nt-sheet header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .nt-sheet h2 { padding-top: 10px; font-size: 26px; line-height: 1.15; font-weight: 700; letter-spacing: -0.025em; text-wrap: balance; }
 .nt-sheet h3 { margin-bottom: 8px; font-size: 19px; font-weight: 600; letter-spacing: -0.01em; }
-.nt-sheet p { color: rgb(255 255 255 / 0.86); text-wrap: pretty; }
+.nt-sheet p { color: var(--fg2); text-wrap: pretty; }
 .nt-sheet p + p { margin-top: 8px; }
-.nt-sheet .nt-big { font-size: 22px; font-weight: 600; letter-spacing: -0.02em; color: #fff; }
+.nt-sheet .nt-big { font-size: 22px; font-weight: 600; letter-spacing: -0.02em; color: var(--fg); }
 .nt-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .nt-acts .nh-play, .nt-acts .nh-side { gap: 8px; }
 .nt-sheet section > .nt-acts:not(:first-child) { margin-top: 14px; }
 .nt-sheet section > .nt-acts + p { margin-top: 14px; }
+.nt-sheet .nh-play { color: var(--on-fg); background-color: var(--tone-ink); }
+.nt-sheet .nh-side { background-color: var(--ink-14); }
+.nt-sheet .nh-side:hover { background-color: var(--mat-thin-hi); }
 .nt-sheet .nh-side.bad { color: var(--bad); }
 .nt-sheet section > .nt-acts:empty { display: none; }
 
 /* Controls both looks share, in this one's size and type. Details (look-details.css) may sit on a light page. */
-:is(.nt-sheet, .nd) .btn.glass { height: auto; min-height: 52px; min-width: 52px; border: 0; border-radius: 12px; font: 600 16px/1.2 var(--f-look); color: var(--fg); background: color-mix(in srgb, var(--fg) 16%, transparent); box-shadow: none; }
-:is(.nt-sheet, .nd) .btn.glass:hover { background: color-mix(in srgb, var(--fg) 28%, transparent); }
+:is(.nt-sheet, .nd) .btn.glass { height: auto; min-height: 52px; min-width: 52px; border: 0; border-radius: 12px; font: 600 16px/1.2 var(--f-look); color: var(--fg); background: var(--ink-14); box-shadow: none; }
+:is(.nt-sheet, .nd) .btn.glass:hover { background: var(--mat-thin-hi); }
 :is(.nt-sheet, .nd) .btn.glass.on { color: var(--tone-ink); }
 :is(.nt-sheet, .nd) .btn.glass.sm { min-height: 40px; min-width: 40px; font-size: 15px; }
 :is(.nt-sheet, .nd) .chip { min-height: 36px; font: 600 14px/1 var(--f-look); }
@@ -127,23 +129,23 @@
 :is(.nt-sheet, .nd) .dl-split { display: flex; }
 .nt-sheet .dl-split .btn.dl-split-main { flex: 1; justify-content: center; }
 /* A list opened in the panel makes room for itself there. */
-:is(.nt-sheet, .nd) :is(.dl-pop, .dl-prefs-pop, .col-pick-pop) { position: static; width: auto; max-width: none; margin-top: 10px; border: 0; border-radius: 12px; background: color-mix(in srgb, var(--fg) 7%, transparent); box-shadow: none; backdrop-filter: none; animation: fade 0.2s; }
+:is(.nt-sheet, .nd) :is(.dl-pop, .dl-prefs-pop, .col-pick-pop) { position: static; width: auto; max-width: none; margin-top: 10px; border: 0; border-radius: 12px; background: var(--ink-08); box-shadow: none; backdrop-filter: none; animation: fade 0.2s; }
 :is(.nt-sheet, .nd) :is(.dl-pop, .dl-prefs-pop, .col-pick-pop, .smart)::after { display: none; }
 :is(.nt-sheet, .nd) :is(.dl-pop, .dl-prefs-pop, .col-pick-pop, .smart) *, .nt .ep-dl-pop * { font-family: var(--f-look); font-size: 14px; letter-spacing: 0; }
 .nt-sheet .dl-prefs-pill { justify-self: start; min-height: 44px; margin-top: 12px; padding: 0 16px; border-radius: 12px; font: 600 15px/1 var(--f-look); }
-.nd .smart { padding: 16px; border-radius: 12px; background: color-mix(in srgb, var(--fg) 7%, transparent); box-shadow: none; max-width: none; }
+.nd .smart { padding: 16px; border-radius: 12px; background: var(--ink-08); box-shadow: none; max-width: none; }
 
-.nt-meter { position: relative; height: 6px; margin: 12px 0; border-radius: 6px; overflow: hidden; background: rgb(255 255 255 / 0.2); }
-.nt-meter :is(i, b) { position: absolute; inset: 0; background: rgb(255 255 255 / 0.5); transform-origin: left; transition: transform 0.4s; }
-.nt-meter b { background: var(--stage-light, #f3efe6); }
+.nt-meter { position: relative; height: 6px; margin: 12px 0; border-radius: 6px; overflow: hidden; background: color-mix(in srgb, var(--fg) 20%, transparent); }
+.nt-meter :is(i, b) { position: absolute; inset: 0; background: color-mix(in srgb, var(--fg) 50%, transparent); transform-origin: left; transition: transform 0.4s; }
+.nt-meter b { background: var(--tone-ink); }
 
-.nt-list { position: absolute; min-width: 260px; max-width: calc(100vw - 32px); overflow: hidden auto; padding: 6px; border-radius: 14px; background: color-mix(in oklab, var(--stage-shade, #0a0908) 90%, #fff); box-shadow: 0 20px 60px rgb(0 0 0 / 0.5); scrollbar-width: thin; transform-origin: 0 0; animation: ntList 0.2s cubic-bezier(0.22, 1, 0.36, 1); }
+.nt-list { position: absolute; min-width: 260px; max-width: calc(100vw - 32px); overflow: hidden auto; padding: 6px; border-radius: 14px; background: var(--s1); box-shadow: 0 20px 60px rgb(0 0 0 / 0.5); scrollbar-width: thin; transform-origin: 0 0; animation: ntList 0.2s cubic-bezier(0.22, 1, 0.36, 1); }
 .nt-list.up { transform-origin: 0 100%; }
 @keyframes ntList { from { transform: scale(0.96); opacity: 0; } }
 .nt-list button { display: flex; align-items: center; gap: 14px; width: 100%; min-height: 48px; padding: 0 14px; border-radius: 10px; text-align: left; font-weight: 600; white-space: nowrap; }
-.nt-list button:not(:disabled):hover { background-color: rgb(255 255 255 / 0.14); }
-.nt-list button:disabled { color: rgb(255 255 255 / 0.62); cursor: default; }
-.nt-list small { margin-left: auto; font-size: 14px; font-weight: 500; color: rgb(255 255 255 / 0.8); }
+.nt-list button:not(:disabled):hover { background-color: var(--mat-thin); }
+.nt-list button:disabled { color: color-mix(in srgb, var(--fg) 62%, transparent); cursor: default; }
+.nt-list small { margin-left: auto; font-size: 14px; font-weight: 500; color: var(--fg2); }
 .nt-list svg { flex: none; }
 
 /* ---------- smaller windows ---------- */

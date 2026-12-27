@@ -70,7 +70,7 @@
   }
   /* Not in the new look: its buttons are plain fills already, with nothing to see through. */
   :where(:root:not(.new-look)) .navtabs, :where(:root:not(.new-look)) .topbar-search, :where(:root:not(.new-look)) .topbar-theme, :where(:root:not(.new-look)) .topbar-dl, :where(:root:not(.new-look)) .btn.glass, :where(:root:not(.new-look)) .chip, :where(:root:not(.new-look)) .hero-pause { backdrop-filter: none; -webkit-backdrop-filter: none; background-color: var(--s2); }
-  .app[data-scrolled] .topbar::before, :root[data-mode="light"] .topbar::before, .menu, .theme-popover, .dl-queue-pop, .col-pick-pop, .palette, .qd-drawer, .auth-card, .person-modal, .still-watching, .upnext { backdrop-filter: none; -webkit-backdrop-filter: none; background-color: var(--s1); }
+  .app[data-scrolled] .topbar:not(.lb)::before, :root[data-mode="light"] .topbar:not(.lb)::before, .menu, .theme-popover, .dl-queue-pop, .col-pick-pop, .palette, .qd-drawer, .auth-card, .person-modal, .still-watching, .upnext { backdrop-filter: none; -webkit-backdrop-filter: none; background-color: var(--s1); }
 }
 
 @media (prefers-contrast: more) {
@@ -176,7 +176,8 @@
   --glass-bg-pane: var(--s0);
 }
 
-:root.safe-gpu .app[data-scrolled] .topbar::before, :root.safe-gpu[data-mode="light"] .topbar::before { background-color: var(--s1); }
+/* The new look's bar is as solid as its page already, and in the page's own colour. */
+:root.safe-gpu .app[data-scrolled] .topbar:not(.lb)::before, :root.safe-gpu[data-mode="light"] .topbar:not(.lb)::before { background-color: var(--s1); }
 /* The player's panels have a solid colour of their own. */
 :root.safe-gpu .player, :root.safe-gpu .player.is-paused { --hud: var(--hud-solid); }
 :root.safe-gpu :is(.psheet, .race-grid-wrap) { background-color: var(--hud-solid); }

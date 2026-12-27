@@ -20,7 +20,6 @@
 .nb-box > svg { flex: none; }
 .nb-box input { flex: 1; min-width: 0; height: 56px; border: 0; background: none; color: #fff; font: 500 21px/1.2 var(--f-look); letter-spacing: -0.01em; }
 .nh .nb-box input:focus-visible { outline: none; }
-.nb-box input::placeholder { color: rgb(255 255 255 / 0.76); }
 .nb-box > button { flex: none; width: 44px; height: 44px; border-radius: 10px; display: grid; place-items: center; transition: background-color 0.2s; }
 .nb-box > button:hover { background-color: rgb(255 255 255 / 0.16); }
 

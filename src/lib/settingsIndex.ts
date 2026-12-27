@@ -1,3 +1,5 @@
+import { newLook } from "../stage/look";
+
 /**
  * Every setting by name, so Settings search and Ctrl+K can find one without the page being open.
  * `label` is the text shown on the page (settingsIndex.test.ts checks the two match); `words` are
@@ -8,6 +10,8 @@ export interface SettingRef {
   section: string;
   label: string;
   words?: string;
+  /** Only on the page in this look. */
+  look?: "old" | "new";
 }
 
 export const SECTION_NAMES: Record<string, string> = {
@@ -24,14 +28,15 @@ export const SECTION_NAMES: Record<string, string> = {
   about: "About",
 };
 
-const inSection = (section: string, rows: [label: string, words?: string][]): SettingRef[] =>
-  rows.map(([label, words]) => ({ section, label, ...(words ? { words } : {}) }));
+const inSection = (section: string, rows: [label: string, words?: string, look?: SettingRef["look"]][]): SettingRef[] =>
+  rows.map(([label, words, look]) => ({ section, label, ...(words ? { words } : {}), ...(look ? { look } : {}) }));
 
 export const SETTINGS: readonly SettingRef[] = [
   ...inSection("account", [["Account", "sign in out login name profile avatar email sync"]]),
   ...inSection("appearance", [
-    ["Appearance & Theme", "colour color dark light mode palette"],
-    ["Dynamic poster light", "glow ambient accent colour color"],
+    ["How much colour", "theme color palette dark light bright night mode tint afterglow full appearance", "new"],
+    ["Appearance & Theme", "colour color dark light mode palette", "old"],
+    ["Dynamic poster light", "glow ambient accent colour color", "old"],
     ["New look (early test)", "redesign picture preview beta home"],
     ["Trailer previews", "autoplay video home sound"],
   ]),
@@ -98,6 +103,9 @@ export const SETTINGS: readonly SettingRef[] = [
   ...inSection("about", [["About", "version check for updates"]]),
 ];
 
+/** The ones on the page as it is now. */
+export const settingsHere = () => SETTINGS.filter((ref) => !ref.look || ref.look === (newLook() ? "new" : "old"));
+
 const plain = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
 
 /** Settings matching every word typed, best first: by name, then by other names. */
@@ -106,7 +114,7 @@ export function findSettings(q: string, max = 8): SettingRef[] {
   if (needle.length < 2) return [];
   const words = needle.split(" ");
   const hits: { ref: SettingRef; rank: number }[] = [];
-  for (const ref of SETTINGS) {
+  for (const ref of settingsHere()) {
     const label = plain(ref.label);
     const all = `${label} ${ref.words ?? ""} ${plain(SECTION_NAMES[ref.section])}`;
     if (!words.every((w) => all.includes(w))) continue;
