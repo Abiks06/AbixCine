@@ -217,6 +217,44 @@ describe("the stage", () => {
       expect(lift()).toBe(0);
     });
 
+    it("takes its own picture back when the guest's page is gone, and shows the next page's", async () => {
+      const { stage, g } = await enter();
+      stage.setLift(0);
+      painter.hang.mockClear();
+      expect(stage.dismiss()).toBe(true);
+      expect(stage).toMatchObject({ showing: "a", hosting: false });
+      expect(painter.hang).toHaveBeenCalledTimes(1);
+      await stage.show(shot("b", "b.jpg"));
+      expect(stage.showing).toBe("b");
+      play(300);
+      expect(painter.paint.mock.lastCall![0].lift).toBe(0);
+      expect(stage.enter(g)).toBe(true); // and it can be asked in again
+      expect(stage.dismiss()).toBe(true);
+      expect(stage.dismiss()).toBe(false);
+    });
+
+    it("opens no title once the page it was picked on is gone", async () => {
+      const { stage, g } = await enter();
+      const landed = vi.fn();
+      await stage.leave(shot("b", "b.jpg"), { landed });
+      play(5);
+      expect(stage.dismiss()).toBe(true);
+      g.arrival = 1;
+      play(300);
+      expect(landed).not.toHaveBeenCalled();
+      expect(stage).toMatchObject({ showing: "a", hosting: false });
+    });
+
+    it("still arrives when the title it lands on takes its page away", async () => {
+      const { stage, g } = await enter();
+      let cut: boolean | undefined;
+      await stage.leave(shot("b", "b.jpg"), { landed: () => (cut = stage.dismiss()) });
+      g.arrival = 1;
+      play(300);
+      expect(cut).toBe(false);
+      expect(stage).toMatchObject({ showing: "b", hosting: false });
+    });
+
     it("waits on arrival for a slow picture, and forgets one they turned away from", async () => {
       const { stage, g } = await enter();
       let slow!: (p: Picture) => void;

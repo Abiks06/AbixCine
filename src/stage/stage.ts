@@ -416,6 +416,25 @@ export class Stage {
     this.wake();
   }
 
+  /**
+   * The page the guest came with is gone. Unless the guest is already flying into a picture, the one it
+   * grew out of comes back, and other pages can show theirs. True when that cut its visit short.
+   */
+  dismiss(): boolean {
+    const l = this.leaving;
+    if (!this.visiting || this.closed || (l && !l.landed)) return false;
+    this.visiting = false;
+    this.leaving = null;
+    this.lift.to = this.clear;
+    if (this.shown && this.painter) {
+      this.painter.hang(this.shown.image);
+      this.change = { began: now(), ms: SOFT_MS, soft: true, from: [0.5, 0.5], way: 0 };
+      this.wear(this.shown);
+    }
+    this.wake();
+    return true;
+  }
+
   /** Something the guest shows has changed. */
   poke = () => this.wake();
 
@@ -471,8 +490,9 @@ export class Stage {
       this.shadeNow(),
     );
     if (l && guest.arrival >= 1) {
-      l.landed?.();
-      l.landed = undefined;
+      const { landed } = l;
+      l.landed = undefined; // first: the page it opens may take this guest's page away at once
+      landed?.();
       if (this.leaving === l && p && (!l.hung || this.sharp.resting)) this.arrive(l, p);
     }
     return moving || this.leaving !== null || come < 1;

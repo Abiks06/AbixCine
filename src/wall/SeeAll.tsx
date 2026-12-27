@@ -137,6 +137,11 @@ export function SeeAll(props: Props) {
     leaveInto(origin, { near: () => latest.current.onNear(), gone: () => latest.current.onGone() });
   }, [open, canDraw]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Another page took over, from the top bar say, with the wall still up or on its way into a title.
+  useEffect(() => () => {
+    if (theStage()?.dismiss()) opened = null;
+  }, []);
+
   const nav = useNavigate();
   const goTo = useCallback((m: Media) => nav(`/title/${encodeKey(m.key)}`, { viewTransition: true, state: { ...seedState(m), morph: "title" } }), [nav]);
 

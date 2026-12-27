@@ -79,6 +79,41 @@ test("See all steps back to the wall, opens a title from it, and comes back to t
   expect(world.errors).toEqual([]);
 });
 
+test("another page opened from the wall shows its own picture, not the wall", async ({ page, world }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" }); // nothing drifts, so two pictures can be compared
+  await fill(page);
+  await page.goto("/");
+  await expect(page.locator(".stage[data-up]")).toHaveCount(1);
+  test.skip((await page.locator(".stage").getAttribute("data-mode")) !== "gl", "no graphics card here");
+  const films = page.locator(".lb-nav").getByRole("link", { name: "Films" });
+  /** The part of the window with nothing but the picture in it. */
+  const picture = async () => {
+    await page.mouse.move(720, 450);
+    return (await page.screenshot({ clip: { x: 1000, y: 120, width: 380, height: 260 } })).toString("base64");
+  };
+  await films.click();
+  await expect(page).toHaveURL(/movies/);
+  await expect(hero(page)).toBeVisible();
+  await page.waitForTimeout(1200);
+  const right = await picture();
+
+  await page.locator(".lb-nav").getByRole("link", { name: "Home" }).click();
+  await seeAll(page).click();
+  await expect(name(page)).toBeFocused();
+  await page.waitForTimeout(800);
+  expect(await picture()).not.toBe(right);
+  await films.click();
+  await expect(hero(page)).toBeVisible();
+  await expect(name(page)).toHaveCount(0);
+  await expect.poll(picture).toBe(right);
+
+  // And the wall can be opened again.
+  await page.locator(".lb-nav").getByRole("link", { name: "Home" }).click();
+  await seeAll(page).click();
+  await expect(name(page)).toBeFocused();
+  expect(world.errors).toEqual([]);
+});
+
 test("a wider window shows more titles, and a tall one the next row as well", async ({ page, world }) => {
   await fill(page);
   await page.setViewportSize({ width: 1280, height: 720 });
