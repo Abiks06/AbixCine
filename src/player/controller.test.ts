@@ -102,6 +102,18 @@ class FakeVideo extends EventTarget {
     this.say("durationchange", "loadedmetadata");
     if (!this.paused) this.say("playing");
   }
+  /** Moved to a spot that isn't loaded, or loaded up to `sec` past it. */
+  jump(to: number, sec = 0) {
+    this.currentTime = to;
+    this.readyState = sec ? 4 : 1;
+    this.has(sec ? to : 0, sec ? to + sec : 60);
+    this.say("seeking");
+    if (sec) this.say("seeked", "canplay");
+  }
+  has(from: number, to: number) {
+    this.buffered = { length: 1, start: () => from, end: () => to };
+    this.say("progress");
+  }
   breaks(code = 4) {
     this.error = { code };
     this.say("error");
@@ -328,6 +340,157 @@ describe("PlayerController", () => {
     pc.play();
     video.say("playing");
     expect(pc.snap).toMatchObject({ phase: "playing", paused: false });
+  });
+
+  describe("when the server stops answering while the film is paused", () => {
+    const A = "https://a.test/film.mp4";
+    const B = "https://b.test/film.mp4";
+    const pausedAt = async (list: StreamCandidate[]) => {
+      const t = mounted(list);
+      await settle();
+      t.video.start();
+      t.video.has(0, 60);
+      t.pc.pause();
+      return t;
+    };
+
+    it("moves to another one at the spot the viewer went to, and stays paused", async () => {
+      const { pc, video, session } = await pausedAt([server("a"), server("b")]);
+      video.jump(2000);
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(session.report).toHaveBeenCalledWith(A, false, expect.anything());
+      expect(pc.snap.sourceKey).toBe(B);
+      video.start();
+      expect(video).toMatchObject({ currentTime: 2000, paused: true });
+    });
+
+    it("notices when the pause came while it was already waiting", async () => {
+      const { pc, video } = mounted([server("a"), server("b")]);
+      await settle();
+      video.start();
+      video.readyState = 2;
+      video.say("waiting");
+      pc.pause();
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(pc.snap.sourceKey).toBe(B);
+    });
+
+    it("leaves a server alone that is slow but sending, that has the spot, or that has only to skip a gap", async () => {
+      const { pc, video, session } = await pausedAt([server("a"), server("b")]);
+      video.jump(2000);
+      for (let sec = 60; sec < 66; sec++) {
+        await vi.advanceTimersByTimeAsync(20_000);
+        video.has(0, sec + 1);
+      }
+      video.jump(2100, 30);
+      await vi.advanceTimersByTimeAsync(120_000);
+      // Film on both sides of a hole: it is there, and playing steps over it.
+      video.jump(2200);
+      video.has(2201, 2240);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(session.failover).not.toHaveBeenCalled();
+      expect(pc.snap.sourceKey).toBe(A);
+    });
+
+    it("keeps waiting while there is nowhere else to go, and moves once there is", async () => {
+      const dead = server("b", { probe: { ok: false, latencyMs: 0 } });
+      const { pc, video, session, change } = await pausedAt([server("a"), dead]);
+      video.jump(2000);
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(session.failover).not.toHaveBeenCalled();
+      expect(pc.snap.failure).toBeNull();
+      change([pc.snap.source!, server("b")]);
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(pc.snap.sourceKey).toBe(B);
+    });
+
+    it("blames nobody when it is the viewer's own connection", async () => {
+      const { pc, video, session } = await pausedAt([server("a"), server("b")]);
+      video.jump(2000);
+      net.up = false;
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(pc.snap).toMatchObject({ phase: "offline", sourceKey: A });
+      net.up = true;
+      net.back!(true);
+      await settle();
+      video.start();
+      expect(video).toMatchObject({ currentTime: 2000, paused: true });
+      expect(session.failover).not.toHaveBeenCalled();
+    });
+
+    it("leaves a film alone that stopped at its end, and files on this PC", async () => {
+      const { video, session } = await pausedAt([server("a"), server("b")]);
+      Object.assign(video, { ended: true, readyState: 2, currentTime: 6000 });
+      video.say("pause");
+      await vi.advanceTimersByTimeAsync(120_000);
+      stop!();
+      const saved = await pausedAt([server("a", { localPath: "D:/Film.mp4", url: "D:/Film.mp4", localWebReady: true }), server("b")]);
+      saved.video.jump(2000);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(session.failover).not.toHaveBeenCalled();
+      expect(saved.session.failover).not.toHaveBeenCalled();
+    });
+
+    it("gives it the usual time again from the moment the viewer presses play", async () => {
+      const { pc, video, session } = await pausedAt([server("a"), server("b")]);
+      video.jump(2000);
+      await vi.advanceTimersByTimeAsync(10_000);
+      pc.play();
+      video.say("waiting");
+      await vi.advanceTimersByTimeAsync(14_000);
+      expect(session.failover).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(session.failover).toHaveBeenCalledTimes(1);
+    });
+
+    it("counts the silence from before the film ran out", async () => {
+      const { pc, video, session } = await pausedAt([server("a"), server("b")]);
+      pc.play();
+      const asked = performance.now();
+      pc.attach!.silentFor = () => performance.now() - asked;
+      /** Plays on: a clock that stands still is another kind of trouble. */
+      const plays = async (sec: number) => {
+        for (let i = 0; i < sec * 2; i++) {
+          video.currentTime += 0.5;
+          await vi.advanceTimersByTimeAsync(500);
+        }
+      };
+      await plays(10);
+      const starve = () => {
+        video.readyState = 2;
+        video.say("waiting");
+      };
+      starve();
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(session.failover).not.toHaveBeenCalled();
+      // An answer after all.
+      video.readyState = 4;
+      video.say("canplay", "playing");
+      await plays(20);
+      expect(session.failover).not.toHaveBeenCalled();
+      // Silent for longer than it may be: only a last moment, not 15 more seconds.
+      starve();
+      await vi.advanceTimersByTimeAsync(2900);
+      expect(session.failover).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(session.failover).toHaveBeenCalledTimes(1);
+    });
+
+    it("shows the film's own picture again once the other server has it, before play is pressed", async () => {
+      const { pc, video } = await pausedAt([server("a"), server("b")]);
+      expect(pc.snap.still).toBe(false);
+      video.jump(2000);
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(pc.snap.still).toBe(false);
+      video.start();
+      // Still on its way to the spot: the frame that is there now is another one.
+      video.seeking = true;
+      video.say("loadeddata");
+      expect(pc.snap.still).toBe(false);
+      video.seeking = false;
+      video.say("seeked");
+      expect(pc.snap).toMatchObject({ phase: "idle", still: true });
+    });
   });
 
   it("says so when nothing else plays, and Retry on a server leaves that behind", async () => {

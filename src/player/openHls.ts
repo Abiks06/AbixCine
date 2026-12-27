@@ -1,6 +1,7 @@
 import type Hls from "hls.js";
 import type { Fragment } from "hls.js";
 import { bufferedAhead } from "../components/player/shared";
+import { checkReachable } from "../lib/connectivity";
 import { normalizeVideoResolution } from "../lib/downloadRank";
 import { bufferGoal, createLadder, FULL_BUFFER_SEC } from "../lib/qualityLadder";
 import { getSettings } from "../lib/settings";
@@ -17,6 +18,8 @@ const PACE_MS = 500;
 const CODEC_CHANGE_MARGIN_SEC = 1;
 /** With more than this in the buffer, a stream that stops loading isn't given up on yet. */
 const KEEP_TRYING_ABOVE_SEC = 12;
+/** ...but not for ever while the film is paused: the buffer never runs low then. */
+const PAUSED_PATIENCE_MS = 30_000;
 
 export interface HlsOptions {
   startPosition?: number;
@@ -76,9 +79,16 @@ export function openHls(a: Attach, H: typeof Hls, streamUrl: string, target: Str
   let loading: Fragment | null = null;
   let lastLevel = -1;
   let playedSec = 0;
+  /** When the request was made that has had no answer yet, 0 when there is none. */
+  let askedAt = 0;
+  let tickedAt = performance.now();
+  a.silentFor = () => (askedAt && !loading?.stats.loaded ? performance.now() - askedAt : 0);
   // Twice a second: let the buffer grow, and give up a segment that can't arrive in time.
   const pace = setInterval(() => {
     if (!isLive()) return clearInterval(pace);
+    // The computer slept: nobody could answer meanwhile.
+    if (askedAt && performance.now() - tickedAt > 5000) askedAt = performance.now();
+    tickedAt = performance.now();
     const auto = ladder?.auto;
     if (!isLocal) {
       if (!v.paused && !v.seeking && v.readyState >= 3) playedSec += PACE_MS / 1000;
@@ -122,7 +132,10 @@ export function openHls(a: Attach, H: typeof Hls, streamUrl: string, target: Str
     }
   });
   hls.on(H.Events.FRAG_LOADING, (_, d) => {
-    if (d.frag.type === "main" && d.frag.sn !== "initSegment") loading = d.frag;
+    if (d.frag.type !== "main" || d.frag.sn === "initSegment") return;
+    loading = d.frag;
+    // Asked again after a timeout is still the same silence.
+    askedAt ||= performance.now();
   });
   hls.on(H.Events.INIT_PTS_FOUND, (_, d) => {
     if (!isLive()) return;
@@ -175,7 +188,10 @@ export function openHls(a: Attach, H: typeof Hls, streamUrl: string, target: Str
   hls.on(H.Events.FRAG_LOADED, (_, d) => {
     if (!isLive()) return;
     const main = d.frag.type === "main" && d.frag.sn !== "initSegment";
-    if (main) loading = null;
+    if (main) {
+      loading = null;
+      askedAt = 0;
+    }
     // A version that wouldn't load made hls.js move to another by itself, and back to its own rules:
     // carry on from there with ours, also when the viewer had picked the one that failed.
     const given = hls.autoLevelEnabled;
@@ -194,6 +210,7 @@ export function openHls(a: Attach, H: typeof Hls, streamUrl: string, target: Str
     }
     lastNetErrCode = undefined;
     netRecoveries = 0;
+    failingSince = 0;
     // Repairs are for a burst of trouble: after 15 s of healthy playback the budget is restored,
     // so three isolated hiccups across a long film don't add up to a failover.
     if (recoveries && performance.now() - lastRecoveryAt > 15_000) recoveries = 0;
@@ -246,6 +263,8 @@ export function openHls(a: Attach, H: typeof Hls, streamUrl: string, target: Str
   let loadRetryTimer: ReturnType<typeof setTimeout> | undefined;
   let renewing = false;
   let lastNetErrCode: number | undefined;
+  /** When loading broke off for good, 0 while it works. */
+  let failingSince = 0;
   const loadAgainIn = (ms: number) =>
     setTimeout(() => {
       if (isLive()) hls.startLoad();
@@ -319,6 +338,13 @@ export function openHls(a: Attach, H: typeof Hls, streamUrl: string, target: Str
       if (pc.started && bufferedAhead(v) - v.currentTime > KEEP_TRYING_ABOVE_SEC) {
         clearTimeout(loadRetryTimer);
         loadRetryTimer = loadAgainIn(5000);
+        const since = (failingSince ||= performance.now());
+        // Paused all the while, with another server ready: move now, while nobody is watching.
+        if (v.paused && performance.now() - since > PAUSED_PATIENCE_MS && pc.backupReady()) {
+          void checkReachable().then((up) => {
+            if (up && v.paused && failingSince === since) a.fail(httpCode ? `${d.details} (${httpCode})` : d.details);
+          });
+        }
         return;
       }
       // One transient network recovery before moving to another server. Without the first playlist

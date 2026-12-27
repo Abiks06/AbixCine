@@ -1,5 +1,6 @@
+import { stage } from "./picture";
 import { test, expect, offer, FILM, keyOf } from "./world";
-import type { Page } from "@playwright/test";
+import type { Page, Route } from "@playwright/test";
 
 const video = (page: Page) => page.locator("video").first();
 const at = (page: Page) => video(page).evaluate((v: HTMLVideoElement) => v.currentTime);
@@ -25,6 +26,29 @@ test("a film plays, in the best version, and seeks", async ({ page, world }) => 
   await page.keyboard.press("ArrowLeft");
   await expect.poll(() => at(page)).toBeLessThan(10);
   expect(world.errors).toEqual([]);
+});
+
+test("the title's picture covers the player until the film has a frame, never black in between", async ({ page }) => {
+  await stage(page);
+  let answer!: () => void;
+  const held = new Promise<void>((r) => (answer = r));
+  // The server passed its check; its film is slow to come.
+  await page.route(/media\.test\/.*\.m4s/, async (route) => {
+    await held;
+    await route.fallback();
+  });
+  await page.goto(`/#/title/${encodeURIComponent(keyOf(FILM))}`);
+  await page.getByRole("button", { name: "Play", exact: true }).click();
+  const cover = page.locator(".popen");
+  await expect(cover.locator("img").first()).toBeVisible({ timeout: 15_000 });
+  await expect(cover).toHaveCSS("opacity", "1");
+  await expect.poll(() => cover.locator("img").first().evaluate((i: HTMLImageElement) => i.complete && i.naturalWidth)).toBeGreaterThan(0);
+  // Nothing in it can be pressed by mistake, and it says what it is waiting for.
+  await expect(cover).toHaveCSS("pointer-events", "none");
+  await expect(page.locator(".pload-card")).toBeVisible();
+  answer();
+  await expect.poll(() => at(page).catch(() => 0), { timeout: 15_000 }).toBeGreaterThan(0.5);
+  await expect(cover).toBeHidden();
 });
 
 test("the panels open one after the other while the film plays on", async ({ page, world }) => {
@@ -154,6 +178,40 @@ test("the film goes on from another server at the same spot, at the chosen speed
   expect(await speed()).toBe(chosen);
   expect(failed).toBeGreaterThan(0);
 });
+
+for (const [how, dies, spot] of [
+  // Every request is refused, while there is film left in the buffer: playing goes on for a while first,
+  // so that there is, and so that it asks for more.
+  ["refuses", (route: Route) => route.abort("connectionreset"), null],
+  // It takes the request and never answers, on a spot that isn't loaded.
+  ["goes silent", () => {}, 26],
+] as const) {
+  test(`a server that ${how} while the film is paused is replaced before play is pressed`, async ({ page }) => {
+    // A server gets half a minute then: nobody is waiting for it.
+    test.setTimeout(90_000);
+    await stage(page);
+    await offer(page, [
+      { name: "First 1080p", file: "large.m3u8" },
+      { name: "Second 720p", file: "small.m3u8" },
+    ]);
+    let asked = 0;
+    await page.route(/media\.test\/large-[5-7]\.m4s/, (route) => (asked++, dies(route)));
+    await play(page);
+    if (!spot) await expect.poll(() => at(page), { timeout: 15_000 }).toBeGreaterThan(6);
+    await page.keyboard.press("Space");
+    await expect.poll(() => paused(page)).toBe(true);
+    if (spot) await video(page).evaluate((v: HTMLVideoElement, t) => void (v.currentTime = t), spot);
+    const was = await at(page);
+    await expect.poll(() => video(page).evaluate((v: HTMLVideoElement) => v.readyState >= 3 && v.videoHeight), { timeout: 65_000 }).toBe(180);
+    expect(asked).toBeGreaterThan(0);
+    expect(await paused(page)).toBe(true);
+    expect(Math.abs((await at(page)) - was)).toBeLessThan(1);
+    // The film's own frame, not the title's picture that covers a film that has none yet.
+    await expect(page.locator(".popen")).toHaveClass(/gone/);
+    await page.keyboard.press("Space");
+    await expect.poll(() => at(page), { timeout: 5000 }).toBeGreaterThan(was + 0.5);
+  });
+}
 
 test("a server that refuses after its check hands over in seconds, not after the whole start time", async ({ page }) => {
   await offer(page, [

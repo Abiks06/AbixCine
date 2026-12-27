@@ -55,6 +55,8 @@ export interface PlayerSnapshot {
   attempt: number;
   /** Which <video> element this is: raised to replace one that froze. */
   videoGen: number;
+  /** Paused before it played: the frame it waits on is there to look at. */
+  still: boolean;
   /** Address of a web player, with the viewer's spot in it. */
   embedSrc: string;
   /** Every server failed: what went wrong. */
@@ -90,6 +92,7 @@ export interface PlayerSnapshot {
 const UNKNOWN = {
   preparing: null,
   preparePct: null,
+  still: false,
   duration: 0,
   mediaOffset: 0,
   videoWidth: undefined,
@@ -496,6 +499,8 @@ export class PlayerController {
     held: () => this.held,
     local: () => !!this.snap.source?.localPath,
     slowStart: () => /^magnet:/i.test(this.snap.source?.url.trim() ?? "") || !!this.refresh,
+    backupReady: () => this.backupReady(),
+    silentFor: () => this.attach?.silentFor() ?? 0,
     run: () => this.run,
     stuck: (why, run) => this.failover(why, run),
   });
@@ -544,6 +549,12 @@ export class PlayerController {
   rememberSpot(v: HTMLVideoElement) {
     if (this.pendingSeek != null) this.resumeAt = this.pendingSeek;
     else if (v.currentTime > 1) this.resumeAt = this.snap.mediaOffset + v.currentTime;
+  }
+
+  /** Another server has passed its check, so there is one to move to. */
+  backupReady() {
+    const { sourceKey } = this.snap;
+    return this.session.getSnapshot().candidates.some((c) => candKey(c) !== sourceKey && c.probe?.ok && c.kind !== "embed");
   }
 
   /** Open the same stream again, from `at` when given, paused if it was. */
@@ -600,8 +611,7 @@ export class PlayerController {
     const blameAndSwitch = () => {
       this.proven.delete(deadKey);
       this.session.report(deadKey, false, { error: why || "won't play" });
-      const backupReady = this.session.getSnapshot().candidates.some((c) => candKey(c) !== deadKey && c.probe?.ok && c.kind !== "embed");
-      if (!backupReady) this.notify(`Checking backup servers (${why})…`);
+      if (!this.backupReady()) this.notify(`Checking backup servers (${why})…`);
       // A rejected search counts as "nothing found": it must not leave the spinner up for good.
       void this.session
         .failover(deadKey, ctl.signal)
@@ -954,12 +964,15 @@ export class PlayerController {
       this.phase("play");
       this.store.set({ paused: false });
       if (held && !this.started) this.watchdog.restart();
+      // Someone is waiting now: the shorter time counts from here.
+      else if (this.started) this.watchdog.arm();
       resumeAudioFx();
     }],
     ["pause", () => {
       this.store.set({ paused: true });
       // Pausing is often the last thing you do before closing the app.
       if (this.started) this.saveNow();
+      if (this.started) this.watchdog.arm();
     }],
     ["waiting", () => {
       this.phase("starved");
@@ -989,6 +1002,8 @@ export class PlayerController {
       // More playable video arrived: the stream is slow, not dead, so its start timer begins again.
       this.watchdog.buffered(bufferedTotal(v.buffered));
     }],
+    ["loadeddata", () => this.showStill()],
+    ["seeked", () => this.showStill()],
     ["loadedmetadata", () => this.readSize()],
     ["resize", () => this.readSize()],
     ["durationchange", () => {
@@ -996,7 +1011,11 @@ export class PlayerController {
       const media = Number.isFinite(raw) && raw > 0 ? this.snap.mediaOffset + raw : 0;
       this.store.set({ duration: Math.max(media, this.knownDuration) });
     }],
-    ["seeking", () => this.phase("seek")],
+    ["seeking", () => {
+      this.phase("seek");
+      // Paused, the element never says that it is waiting for the new spot.
+      if (this.started && this.video.current!.paused) this.watchdog.arm();
+    }],
     ["ended", () => {
       if (this.conversion.resumeCut()) return;
       const v = this.video.current!;
@@ -1007,6 +1026,11 @@ export class PlayerController {
 
   private showBuffered(v: HTMLVideoElement) {
     this.playhead.setBuffered(this.snap.mediaOffset + bufferedAhead(v));
+  }
+  private showStill() {
+    const v = this.video.current!;
+    // Not on its way to the viewer's spot: the frame there is now belongs to another one.
+    if (this.held && !this.started && !v.seeking && v.readyState >= 2) this.store.set({ still: true });
   }
   private readSize() {
     const v = this.video.current!;

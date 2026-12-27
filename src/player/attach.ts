@@ -38,6 +38,8 @@ export class Attach {
   readonly deadAudio = new Set<number>();
   /** The element has a plain address, so its own error event means something. */
   plain = false;
+  /** How long the server has left a request without one byte of an answer. 0 while nothing is asked. */
+  silentFor = () => 0;
   /** Set while a file on this PC plays as it is: prepares it properly instead. */
   prepareInstead: (() => void) | null = null;
   /** A saved file is playing from a copy FFmpeg made, not as it is. */

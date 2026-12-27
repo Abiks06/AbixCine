@@ -410,10 +410,10 @@ export function Player(props: Props) {
             />
           </>
         )}
-        {/* The title's own picture, as the screen before this one left it, until the film's first
-            frame is there: the way in never cuts to black. */}
+        {/* The title's own picture, as the screen before this one left it, until a frame of the film
+            is there, playing or paused: the way in never cuts to black. */}
         {media && (media.backdrop || media.hue != null) && (
-          <div className={`popen ${started ? "gone" : ""}`} aria-hidden>
+          <div className={`popen ${started || s.still ? "gone" : ""}`} aria-hidden>
             <Art media={{ hue: 0, ...media, key: media.key ?? title }} variant="backdrop" hd eager />
           </div>
         )}

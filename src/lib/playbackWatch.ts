@@ -64,6 +64,17 @@ export function createStartGuard() {
 export const isStuck = (s: { started: boolean; paused: boolean; readyState: number }) =>
   !s.started || (!s.paused && s.readyState < 3);
 
+/**
+ * Paused on a spot the server never sent. Not when film is there, or starts a moment later: then the
+ * server did its part, and the player steps over the gap when it plays.
+ */
+export function isStarvedWhilePaused(v: Pick<HTMLVideoElement, "paused" | "ended" | "readyState" | "currentTime" | "buffered">): boolean {
+  if (!v.paused || v.ended || v.readyState >= 3) return false;
+  const t = v.currentTime;
+  for (let i = 0; i < v.buffered.length; i++) if (v.buffered.start(i) <= t + 2 && v.buffered.end(i) > t + 0.5) return false;
+  return true;
+}
+
 /** How often a start that was cut short is tried again. */
 const START_RETRIES = 2;
 
