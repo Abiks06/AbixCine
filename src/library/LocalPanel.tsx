@@ -72,7 +72,7 @@ export function LocalPanel({ title: t, onClose, onName }: { title: LocalTitle; o
             </button>
           )}
           {onName && !t.key && <button type="button" className={`btn ${file && canPlay(t, file) ? "glass" : "play"}`} onClick={onName}><Icon name="search" size={16} /> What is this?</button>}
-          {t.key && <Link className="btn glass" to={`/title/${encodeKey(t.key)}`} state={{ seed: t.media }} viewTransition>Title page</Link>}
+          {t.key && <Link className="btn glass" to={`/title/${encodeKey(t.key)}`} state={{ seed: t.media }} viewTransition>More info</Link>}
           {noSubs && online && <SubtitleButton entry={file.entry!} className="btn glass">Get subtitles</SubtitleButton>}
           {seen.length > 0 && seen.length < mine.length && (
             <TwoStep className="btn glass" ask={`Delete ${plural(seen.length, "episode")}, ${fmtSize(seen.reduce((n, e) => n + e.fileSize, 0))}`} onYes={() => void remove(seen, plural(seen.length, "watched episode"))}>Delete watched</TwoStep>

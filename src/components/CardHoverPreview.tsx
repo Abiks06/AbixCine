@@ -257,7 +257,7 @@ function PreviewCard({
               });
             }}
           >
-            Details <Icon name="arrowR" size={13} />
+            {say("Details", "More info")} <Icon name="arrowR" size={13} />
           </button>
           <button
             type="button"

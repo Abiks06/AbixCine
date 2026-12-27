@@ -64,7 +64,7 @@ export function Info({ item, way, offline, onAway, awayLabel, onOpen }: {
     lengthOf(media, known) || kindLabel(media.kind, media.format),
     why ? undefined : media.genres[0],
   ].filter(Boolean);
-  const more = isFilm(media) ? "Details" : "Episodes";
+  const more = isFilm(media) ? "More info" : "Episodes";
   const step = (n: number) => ({ "--n": n }) as CSSProperties;
 
   return (

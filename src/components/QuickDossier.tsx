@@ -273,7 +273,7 @@ function DrawerBody({ media, closing, over }: { media: Media; closing: boolean; 
                   </Suspense>
                 )}
                 <button type="button" className="btn glass sm" onClick={openMonograph}>
-                  Details <Icon name="arrowR" size={14} />
+                  {say("Details", "More info")} <Icon name="arrowR" size={14} />
                 </button>
                 {isYouTubeId(d.trailerYouTubeId) && (
                   <button type="button" className="btn glass sm icon" onClick={() => setTrailerOpen(true)} title="Watch trailer" aria-label="Watch trailer">
