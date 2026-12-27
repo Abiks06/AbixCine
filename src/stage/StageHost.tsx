@@ -2,7 +2,6 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 import { useSafeGraphicsMode } from "../lib/startup";
 import type { Media } from "../lib/types";
 import { shotFor } from "./art";
-import type { Picture } from "./pictures";
 import { Stage, type Entrance } from "./stage";
 import { pictureUp } from "./worn";
 
@@ -65,26 +64,6 @@ export function useClearPicture(on: boolean) {
   }, [on]);
 }
 
-/** The picture that is up, very small, for the mark in the top bar. It outlives the stage. */
-export const MARK_W = 78;
-export const MARK_H = 54;
-let small: HTMLCanvasElement | null = null;
-const markListeners = new Set<() => void>();
-export const smallPicture = () => small;
-export function onSmallPicture(fn: () => void) {
-  markListeners.add(fn);
-  return () => void markListeners.delete(fn);
-}
-function shrink({ image, w, h }: Picture) {
-  small ??= Object.assign(document.createElement("canvas"), { width: MARK_W, height: MARK_H });
-  const ctx = small.getContext("2d");
-  if (!ctx) return;
-  const cut = Math.min(w, (h * MARK_W) / MARK_H);
-  ctx.imageSmoothingQuality = "high";
-  ctx.drawImage(image, (w - cut) / 2, 0, cut, h, 0, 0, MARK_W, MARK_H);
-  markListeners.forEach((fn) => fn());
-}
-
 /** A page that wants the picture behind it, for as long as it is open. */
 export function useStagePage() {
   useEffect(() => {
@@ -111,7 +90,6 @@ export function StageHost() {
       plain,
       onMode: changed,
       onPicture: (p) => {
-        shrink(p);
         if (s.showing) pictureUp(s.showing, p.colours, !p.src);
       },
     });

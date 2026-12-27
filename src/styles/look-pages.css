@@ -76,14 +76,6 @@
 :where(.new-look) .in-field input { font-size: 16px; }
 :where(.new-look) :is(.auth-err, .auth-wake) { border-color: transparent; border-radius: 12px; }
 
-/* ---------- the mark and the launch screen ---------- */
-.screen-mark { display: inline-flex; align-items: center; gap: 12px; font: 700 24px/1 var(--f-ui); letter-spacing: -0.03em; color: var(--fg); }
-.screen-mark i { width: 48px; height: 33px; border-radius: 9px; background: var(--picture, none) center / cover, linear-gradient(140deg, var(--tone), var(--tone-deep)); box-shadow: 0 0 0 2px var(--tone); }
-.launch-screen { font-size: 40px; gap: 20px; }
-.launch-screen i { width: 84px; height: 58px; border-radius: 15px; box-shadow: 0 0 0 3px var(--tone); }
-.launch-screen > * { opacity: 0; transform: translateY(8px); animation: wmIn 460ms var(--ease-out) 60ms forwards; }
-.launch-screen > :last-child { animation-delay: 160ms; }
-
 /* ---------- the error screens ---------- */
 :where(.new-look) .crash-shell { background: var(--bg); }
 :where(.new-look) .crash-bar { border-bottom: 0; }

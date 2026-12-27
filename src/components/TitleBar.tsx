@@ -363,7 +363,7 @@ export function TitleBar({ onOpenPalette }: { onOpenPalette: () => void }) {
       >
         <div className="topbar-left" data-tauri-drag-region>
           <Link to="/" className="topbar-brand" viewTransition aria-label="AbixCine home" title="AbixCine">
-            <LogoMark size={24} />
+            <LogoMark size={26} />
             <Wordmark />
           </Link>
           <BarNotices />

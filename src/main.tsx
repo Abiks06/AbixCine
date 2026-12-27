@@ -1,5 +1,5 @@
 import "@fontsource-variable/geist";
-import "@fontsource/instrument-serif/400-italic.css";
+import "@fontsource-variable/host-grotesk"; // the name, and the whole of the new look
 import "@fontsource-variable/jetbrains-mono";
 import "@fontsource-variable/nunito"; // the "Rounded" subtitle font: Windows has none of its own
 import React from "react";

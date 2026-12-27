@@ -1,45 +1,10 @@
-import { type MouseEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type MouseEvent, useEffect, useMemo, useState } from "react";
 import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { DownloadsPopover } from "../components/DownloadsPopover";
 import { Icon } from "../components/Icon";
+import { LogoMark, Wordmark } from "../components/Logo";
 import { AccountMenu, appWindow, BarNotices, NAV, showWindowButtons, useVaultBadge, WindowButtons } from "../components/TitleBar";
-import { calm } from "../stage/calm";
 import { reachForWall, useSeeAll } from "./seeAll";
-import { MARK_H, MARK_W, onSmallPicture, smallPicture } from "../stage/StageHost";
-
-const TURN_MS = 700;
-
-/** AbixCine's mark is a small screen, and it shows what the big one shows. */
-function LiveMark() {
-  const canvas = useRef<HTMLCanvasElement>(null);
-  useEffect(() => {
-    const ctx = canvas.current?.getContext("2d");
-    if (!ctx) return;
-    let raf = 0;
-    const draw = (animate: boolean) => {
-      const next = smallPicture();
-      if (!next) return;
-      cancelAnimationFrame(raf);
-      if (!animate || calm()) return ctx.drawImage(next, 0, 0);
-      const began = performance.now();
-      raf = requestAnimationFrame(function turn(now) {
-        const t = Math.max(0, Math.min(1, (now - began) / TURN_MS));
-        // Each frame lays a little more of the new picture over what is there.
-        ctx.globalAlpha = t < 1 ? 0.12 + t * 0.2 : 1;
-        ctx.drawImage(next, 0, 0);
-        ctx.globalAlpha = 1;
-        if (t < 1) raf = requestAnimationFrame(turn);
-      });
-    };
-    draw(false);
-    const stop = onSmallPicture(() => draw(true));
-    return () => {
-      stop();
-      cancelAnimationFrame(raf);
-    };
-  }, []);
-  return <canvas ref={canvas} width={MARK_W} height={MARK_H} aria-hidden />;
-}
 
 /** Out of wherever they are, always in the same corner. Someone who began on this page is led Home. */
 export function Back() {
@@ -87,8 +52,8 @@ export function TopBar({ onOpenPalette }: { onOpenPalette: () => void }) {
     >
       <Back />
       <Link to="/" className="lb-mark" viewTransition aria-label="AbixCine home" title="AbixCine">
-        <LiveMark />
-        <span>AbixCine</span>
+        <LogoMark size={32} />
+        <Wordmark />
       </Link>
       <nav className="lb-nav" aria-label="Sections">
         {NAV.map((n) => (

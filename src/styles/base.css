@@ -42,10 +42,9 @@
   --warn: oklch(0.84 0.14 82);
   --bad: oklch(0.71 0.19 22);
   --gold: oklch(0.87 0.13 88);
-  /* type: one family (Geist) for display and UI; the serif lives only in the wordmark. */
+  /* type: one family (Geist) for display and UI; the name is set in Host Grotesk (.wordmark). */
   --f-ui: "Geist Variable", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
   --f-disp: var(--f-ui);
-  --f-serif: "Instrument Serif", "Iowan Old Style", Georgia, serif;
   --f-mono: var(--f-ui);
   --f-code: "JetBrains Mono Variable", ui-monospace, Consolas, monospace;
   --t-hero: 800 clamp(36px, 4.6vw, 64px)/1 var(--f-ui);
@@ -434,42 +433,23 @@ kbd {
 .is-watching .main { inset: 0; overflow: hidden; }
 
 /* ---------- brand ---------- */
-.mark { display: inline-grid; place-items: center; flex: none; border-radius: var(--r-sm); position: relative; transition: transform var(--base) var(--spring); }
-.mark svg { width: 100%; height: 100%; display: block; filter: drop-shadow(0 6px 14px color-mix(in oklab, var(--tone) 24%, transparent)); }
-.wordmark { display: inline-flex; align-items: baseline; gap: 4px; color: var(--fg); font: 700 var(--fs-4, 14px)/1 var(--f-ui); letter-spacing: 0.06em; }
-.wm-abix { letter-spacing: 0.08em; font-weight: 750; }
-.wm-dot { width: 4px; height: 4px; border-radius: 50%; background: var(--tone); box-shadow: 0 0 8px var(--glow); align-self: center; transform: translateY(-1px); }
-.wm-cine { font: 400 italic 1.24em/0.8 var(--f-serif); letter-spacing: -0.01em; color: var(--tone-ink); text-transform: none; }
+/* The mark (Logo.tsx). --curtain is the cloth's colour: red like the icon, or a title's in the top bar.
+ * A black-and-white picture gives a grey curtain. */
+@property --curtain { syntax: "<color>"; inherits: true; initial-value: #dc3446; }
+.curtain { flex: none; display: block; border-radius: 22.5%; }
+.fold-1 { fill: oklch(from var(--curtain) 0.36 min(c * 0.62, 0.13) calc(h - 8)); }
+.fold-2 { fill: oklch(from var(--curtain) 0.49 min(c * 0.88, 0.185) calc(h - 3)); }
+.fold-3 { fill: oklch(from var(--curtain) 0.62 min(c, 0.205) h); }
+.fold-4 { fill: oklch(from var(--curtain) 0.73 min(c * 0.8, 0.165) calc(h + 8)); }
+.wordmark { color: var(--fg); font: 700 17px/1 "Host Grotesk Variable", var(--f-ui); letter-spacing: -0.035em; }
 
-/* launch: the projector gate.
- * 0-420 ms   the lamp warms behind the mark and the mark settles in;
- * 260-640 ms the play prism ignites and a gate of light draws out under the wordmark;
- * 780-1120 ms the gate lifts away, revealing the app that has been mounting underneath.
- * Only opacity and transform animate (all composited): the old exit scaled a drop-shadow-filtered
- * mark 28x while Home mounted, which repainted every frame on a busy main thread. Any key or click
- * dismisses it (Splash.tsx), and it never takes pointer events. */
-.launch { position: fixed; inset: 0; z-index: var(--z-launch); display: grid; place-items: center; align-content: center; gap: 26px; background: var(--bg); pointer-events: none; animation: launchOut 340ms var(--ease-ios) 780ms forwards; }
-.launch::before { content: ""; position: absolute; left: 50%; top: 50%; width: min(90vmin, 760px); aspect-ratio: 1; margin: calc(min(90vmin, 760px) / -2) 0 0 calc(min(90vmin, 760px) / -2); border-radius: 50%; background: radial-gradient(closest-side, color-mix(in oklab, var(--tone) 26%, transparent), color-mix(in oklab, var(--tone) 8%, transparent) 55%, transparent); opacity: 0; transform: scale(0.55); will-change: transform, opacity; animation: lamp 900ms var(--ease-out) 40ms forwards; }
-.launch-stack { position: relative; display: grid; justify-items: center; gap: 26px; will-change: transform; animation: gateLift 340ms var(--ease-ios) 780ms forwards; }
-.launch-mk { position: relative; width: 92px; height: 92px; display: grid; place-items: center; opacity: 0; transform: translateY(10px) scale(0.92); will-change: transform, opacity; animation: mkIn 520ms var(--ease-out) 60ms forwards; }
-/* A soft shadow drawn once behind the tile instead of a filter on the animated layer. */
-.launch-mk::before { content: ""; position: absolute; inset: 14% 8% -18%; border-radius: 30%; background: radial-gradient(closest-side, color-mix(in oklab, var(--tone) 40%, transparent), transparent); opacity: 0.55; }
-.launch-mk svg { position: relative; width: 92px; height: 92px; display: block; overflow: visible; }
-.launch-slot { transform-box: fill-box; transform-origin: 35% 50%; opacity: 0; transform: scale(0.4); animation: ignite 420ms var(--spring-ios) 300ms forwards; }
-.launch-wm { position: relative; }
-.launch-wm .wm-abix, .launch-wm .wm-cine { display: inline-block; opacity: 0; transform: translateY(8px); animation: wmIn 460ms var(--ease-out) forwards; }
-.launch-wm .wm-abix { animation-delay: 220ms; }
-.launch-wm .wm-cine { animation-delay: 330ms; }
-.launch-wm .wm-dot { opacity: 0; transform: translateY(-1px) scale(0); animation: dotIn 320ms var(--spring-ios) 300ms forwards; }
-.launch-gate { width: 132px; height: 1px; background: linear-gradient(90deg, transparent, var(--tone) 22%, var(--tone-ink) 50%, var(--tone) 78%, transparent); opacity: 0; transform: scaleX(0); will-change: transform, opacity; animation: gateDraw 560ms var(--ease-ios) 340ms forwards; }
-@keyframes lamp { 55% { opacity: 1; } to { opacity: 0.75; transform: scale(1); } }
-@keyframes mkIn { to { opacity: 1; transform: none; } }
-@keyframes ignite { to { opacity: 1; transform: none; } }
-@keyframes wmIn { to { opacity: 1; transform: none; } }
-@keyframes dotIn { to { opacity: 1; transform: translateY(-1px) scale(1); } }
-@keyframes gateDraw { to { opacity: 0.9; transform: scaleX(1); } }
-@keyframes gateLift { to { transform: translateY(-14px) scale(1.035); } }
-@keyframes launchOut { to { opacity: 0; visibility: hidden; } }
+/* launch: the curtain (Splash.tsx). The page draws it closed, with the same folds as the worker that
+ * opens it, whose canvas then takes its place. It never takes pointer events. */
+.launch { position: fixed; inset: 0; z-index: var(--z-launch); display: grid; place-items: center; overflow: hidden; pointer-events: none; }
+.launch.closed { background: linear-gradient(90deg, oklch(0.48 0.16 25) 13.5%, oklch(0.41 0.15 21) 0 26%, oklch(0.33 0.125 18) 0 38%, oklch(0.25 0.09 14) 0 62%, oklch(0.33 0.125 18) 0 74%, oklch(0.41 0.15 21) 0 86.5%, oklch(0.48 0.16 25) 0); }
+.launch canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.launch .wordmark { position: relative; color: #ffe9c6; font-size: clamp(40px, 6vw, 88px); transition: opacity 0.2s var(--ease) 0.22s; }
+.launch.opening .wordmark { opacity: 0; }
 
 /* ---------- shell: one floating bar, content runs underneath ---------- */
 .topbar {
@@ -506,7 +486,7 @@ kbd {
 .topbar-status.off { color: var(--warn); }
 .topbar-status.off .dot { background: var(--warn); box-shadow: 0 0 0 3px color-mix(in oklab, var(--warn) 22%, transparent); }
 .topbar-right { display: flex; align-items: center; height: 100%; flex: 1 1 0; justify-content: flex-end; gap: 6px; }
-.topbar-brand { display: inline-flex; align-items: center; gap: 9px; flex: none; border-radius: 10px; padding: 4px 6px 4px 2px; transition: opacity var(--fast); }
+.topbar-brand { --curtain: var(--tone-title, #dc3446); display: inline-flex; align-items: center; gap: 9px; flex: none; border-radius: 10px; padding: 4px 6px 4px 2px; transition: opacity var(--fast); }
 .topbar-brand:hover { opacity: 0.86; }
 .topbar-brand:active { transform: scale(0.97); }
 
@@ -567,7 +547,7 @@ kbd {
   background: var(--grad-brand); color: var(--on-tone);
 }
 .navtab-badge.warn { background: var(--warn); }
-@media (max-width: 1180px) { .navtab { padding: 0 12px; } .wordmark { display: none; } }
+@media (max-width: 1180px) { .navtab { padding: 0 12px; } .topbar-brand .wordmark { display: none; } }
 /* Narrow windows drop the icons, not the words: labels are what people recognise. */
 @media (max-width: 1100px) { .navtab svg { display: none; } .navtab { padding: 0 13px; } }
 @media (max-width: 1020px) { .navtab { padding: 0 11px; font-size: var(--fs-2, 12.5px); } .topbar-left { gap: 8px; } }

@@ -35,7 +35,7 @@ describe("styles", () => {
   });
 
   it("keep the new look's shared sheets to the new look", () => {
-    const own = /\.new-look|^\.over-picture|^\.(screen-mark|launch-screen|auth-|nt-sheet)|^:is\(\.nt-sheet, \.nd\)/;
+    const own = /\.new-look|^\.over-picture|^\.(auth-|nt-sheet)|^:is\(\.nt-sheet, \.nd\)/;
     const stray = declarations.filter((d) => /^look-(base|pages|popups)\.css$/.test(d.file)).flatMap((d) => d.selectors.filter((s) => !own.test(s)).map((s) => `${d.file}:${d.line} ${s}`));
     expect([...new Set(stray)]).toEqual([]);
   });

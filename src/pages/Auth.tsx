@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "../components/Icon";
-import { LogoMark, ScreenMark, Wordmark } from "../components/Logo";
+import { LogoMark, Wordmark } from "../components/Logo";
 import { useNewLook } from "../stage/look";
 import { WindowButtons } from "../components/TitleBar";
 import { ApiError, continueAsGuest, errorMessage, getApiBase, hadAccount, isWaking, setApiBase, signIn, signUp, wakeServer } from "../lib/account";
@@ -145,7 +145,8 @@ export function Auth() {
         <form className="auth-card" onSubmit={submit}>
           <div className="auth-scroll">
             <div className="auth-brand">
-              {isNew ? <ScreenMark picture={currentStill?.backdrop ?? currentStill?.poster ?? undefined} /> : <><LogoMark size={36} /><Wordmark /></>}
+              <LogoMark size={42} />
+              <Wordmark />
             </div>
             <h1>{mode === "up" ? "Create account" : "Welcome back"}</h1>
             <p className="muted">{mode === "up" ? "Your watchlist, playback progress, and settings follow you across devices." : "Pick up right where you left off."}</p>

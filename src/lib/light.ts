@@ -230,12 +230,14 @@ const prefersReducedMotion = () =>
 function setRootTones(t: Tones) {
   const r = document.documentElement.style;
   r.setProperty("--tone", t.tone);
+  r.setProperty("--tone-title", t.tone); // not there while the theme's own colour is up: the mark is red then
   r.setProperty("--tone-ink", t.ink);
   r.setProperty("--tone-deep", t.deep);
 }
 function clearRootTones() {
   const r = document.documentElement.style;
   r.removeProperty("--tone");
+  r.removeProperty("--tone-title");
   r.removeProperty("--tone-ink");
   r.removeProperty("--tone-deep");
   paintLight(undefined);

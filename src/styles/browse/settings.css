@@ -239,7 +239,7 @@
 .auth-card { width: 100%; padding: 0; max-height: calc(100vh - 72px); overflow: hidden; display: flex; flex-direction: column; will-change: transform, opacity; animation: pop 0.45s var(--spring-ios) both; }
 .auth-scroll { display: flex; flex-direction: column; gap: 13px; min-height: 0; padding: 30px; overflow-y: auto; scrollbar-width: thin; }
 .auth-brand { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
-.auth-brand .wordmark { font-size: 19px; }
+.auth-brand .wordmark { font-size: 24px; }
 .auth-card h1 { font: 800 30px/1.04 var(--f-disp);letter-spacing: -0.025em; }
 .auth-scroll > .muted { margin: -2px 0 4px; font-size: var(--fs-3, 13.5px); line-height: 1.5; }
 .auth-switch { width: 100%; }

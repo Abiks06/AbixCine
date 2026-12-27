@@ -18,8 +18,8 @@
 .lb-back:hover { background-color: var(--mat-thin-hi); }
 .lb-back:active { transform: scale(0.94); }
 .lb-back:disabled { opacity: 0.35; background-color: transparent; cursor: default; }
-.lb-mark { display: flex; align-items: center; gap: 10px; min-height: 44px; flex: none; font-size: 19px; font-weight: 700; letter-spacing: -0.03em; }
-.lb-mark canvas { width: 39px; height: 27px; border-radius: 7px; background: linear-gradient(140deg, var(--tone), var(--tone-deep)); box-shadow: 0 0 0 2px var(--tone); transition: box-shadow 0.7s; }
+.lb-mark { display: flex; align-items: center; gap: 10px; min-height: 44px; flex: none; --curtain: var(--stage-light, #dc3446); transition: --curtain 0.7s; }
+.lb-mark .wordmark { font-size: 19px; }
 .lb-nav { display: flex; flex: none; gap: clamp(2px, 0.6vw, 10px); }
 .lb-nav a { position: relative; display: flex; align-items: center; gap: 7px; min-height: 44px; padding: 0 10px; color: var(--fg2); white-space: nowrap; transition: color 0.2s; }
 .lb-nav a:hover, .lb-nav a.active { color: var(--fg); }
@@ -190,7 +190,7 @@
 
 /* Smaller windows, and TV mode, which is a smaller window drawn larger */
 @media (max-width: 1100px) {
-  .lb-mark span { display: none; }
+  .lb-mark .wordmark { display: none; }
   .topbar.lb { gap: 14px; }
   .lb-back { margin-right: -4px; }
   .lb-all { padding: 0; }
