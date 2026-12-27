@@ -471,6 +471,88 @@ describe("video upscaler lifecycle & hardware fallback", () => {
     resolveLost({});
   });
 
+  describe("while the film is popped out into its own small window", () => {
+    /** What is drawn goes to a canvas nobody can see then. `drawn` counts the frames. */
+    const pausesWhilePopped = async (video: ReturnType<typeof makeFakeVideo>, drawn: () => number, stop: () => void) => {
+      const pip = document as unknown as { pictureInPictureElement: unknown };
+      const step = async (at: number) => {
+        video.stepFrame(at);
+        await new Promise((r) => setTimeout(r, 0));
+      };
+      await step(10.04);
+      const before = drawn();
+      expect(before).toBeGreaterThan(0);
+
+      pip.pictureInPictureElement = video;
+      for (let i = 2; i < 12; i++) await step(10 + i * 0.04);
+      expect(drawn()).toBe(before);
+      // It goes on listening for frames, or it would never come back.
+      expect(video.activeCallbackCount()).toBe(1);
+
+      // Back in the player, perhaps paused: the frame it is on now, without waiting for the next.
+      pip.pictureInPictureElement = null;
+      video.dispatchEvent({ type: "leavepictureinpicture" });
+      expect(drawn()).toBe(before + 1);
+      await step(10.6);
+      expect(drawn()).toBe(before + 2);
+
+      // Another video popped out is no reason to stop drawing this one.
+      pip.pictureInPictureElement = {};
+      await step(10.64);
+      expect(drawn()).toBe(before + 3);
+      stop();
+      expect(video.listenerCount("leavepictureinpicture")).toBe(0);
+    };
+
+    it("does no work on WebGL2, and shows the current frame when it is back", async () => {
+      const video = makeFakeVideo();
+      const canvas = makeWebGL2Canvas();
+      const enh = await startEnhancer(video, canvas, "a");
+      await pausesWhilePopped(video, () => canvas.gl.drawArrays.mock.calls.length, enh.stop);
+    });
+
+    it("does no work on WebGPU, and shows the current frame when it is back", async () => {
+      vi.stubGlobal("GPUTextureUsage", { TEXTURE_BINDING: 4, COPY_DST: 2, RENDER_ATTACHMENT: 16 });
+      let lose!: (v: unknown) => void;
+      const texture = () => ({ destroy: vi.fn(), createView: vi.fn(() => ({})) });
+      const submit = vi.fn();
+      const device = {
+        limits: { maxTextureDimension2D: 4096 },
+        features: new Set<string>(),
+        lost: new Promise((r) => (lose = r)),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        createShaderModule: vi.fn(() => ({})),
+        createSampler: vi.fn(() => ({})),
+        createRenderPipeline: vi.fn(() => ({ getBindGroupLayout: vi.fn(() => ({})) })),
+        createTexture: vi.fn(texture),
+        createBindGroup: vi.fn(() => ({})),
+        createCommandEncoder: vi.fn(() => ({
+          beginRenderPass: vi.fn(() => ({ setPipeline: vi.fn(), setBindGroup: vi.fn(), draw: vi.fn(), end: vi.fn() })),
+          finish: vi.fn(() => ({})),
+        })),
+        queue: { copyExternalImageToTexture: vi.fn(), submit, onSubmittedWorkDone: vi.fn(() => Promise.resolve()) },
+      };
+      vi.stubGlobal("navigator", {
+        gpu: { getPreferredCanvasFormat: () => "bgra8unorm", requestAdapter: vi.fn(async () => ({ features: new Set(), requestDevice: vi.fn(async () => device) })) },
+      });
+      const context = { configure: vi.fn(), unconfigure: vi.fn(), getCurrentTexture: vi.fn(texture) };
+      const canvas = {
+        width: 0,
+        height: 0,
+        parentElement: { getBoundingClientRect: () => ({ width: 1920, height: 1080 }) },
+        getContext: vi.fn((kind: string) => (kind === "webgpu" ? context : null)),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      } as unknown as HTMLCanvasElement;
+      const video = makeFakeVideo();
+      const enh = await startEnhancer(video, canvas, "a");
+      expect(enh.stats().backend).toBe("webgpu");
+      await pausesWhilePopped(video, () => submit.mock.calls.length, enh.stop);
+      lose({});
+    });
+  });
+
   it("cleans up shaders and rejects gracefully if WebGL2 createProgram or createTexture returns null", async () => {
     const video = makeFakeVideo({ readyState: 4, width: 1280, height: 720 });
     const canvas = makeWebGL2Canvas();
