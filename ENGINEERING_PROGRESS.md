@@ -52,13 +52,30 @@ unit tests, so it needs checking in the real window.
 
 | Area | Files |
 |---|---|
-| Downloads and Library | `src-tauri/src/downloads*`, `src/lib/{downloads,batchDownload,library,driveMatch,vaultOrder}*`, `src/pages/Library.tsx`, `src/library/**`, `src/components/{DownloadsVault,DownloadsPopover,Drive*}` |
+| Downloads and Library | `src-tauri/src/downloads*`, `src/lib/{downloads,batchDownload,library,driveMatch,vaultOrder}*`, `src/pages/Library.tsx`, `src/library/**`, `src/components/{DownloadsPopover,Drive,TitlePicker}.tsx` |
 | Servers | `src/sources/{session,health,registry,hd}*`, `src/servers/**`, `src/components/{SourceBoard,SmartSource,ServerTable}*`, `ServerSheet` in `src/components/player/sheets.tsx` |
 | Player and upscaler | `src/player/**`, the rest of `src/components/player/**`, `src/components/Player.tsx`, `src/lib/enhance.ts`, `src-tauri/src/{fullscreen,snap}.rs` |
 
 ## Done
 
-(filled in as it lands)
+### Downloads and Library (committed)
+- `f153af0` Names on disk come from the catalogue; the season queue survives a restart (`abx.seasonQueue.v1`) and keeps
+  the resolution it was asked for; episodes no server had are listed and can be retried; missing files are marked.
+- `0b55b4a` Library is **On this PC** (`src/library/OnThisPc.tsx`, `LocalPanel.tsx`), **Downloads**
+  (`src/library/Downloads.tsx`), My List and History. `titles.ts` merges downloads and the viewer's own folders by
+  catalogue id; `transfers.ts` sorts downloads by what they need and writes the status in words.
+- The pop-up in the top bar is `src/library/DownloadsGlance.tsx`; `src/library/SavedStrip.tsx` is the strip on the old Home.
+- `DownloadsVault`, `DriveMatchDialog` and their styles are gone. `TitlePicker` names both kinds of file.
+- Measured with 600 films and 200 series (4,600 files), test build in Edge: opening On this PC 92 ms, opening a title
+  63 ms, no long task while typing in the search.
+
+### Smaller
+- Undo also works for the first watched mark on a show; release notes in the update notice are plain words.
+- My List: one row for type, status and order (order is remembered). History ends in one sentence, not four boxes.
+- "More info" leads to a title page; "Details" is only the cast page on it.
+
+### Servers, player, upscaler
+In progress in the working tree, not committed.
 
 ## Checks
 
