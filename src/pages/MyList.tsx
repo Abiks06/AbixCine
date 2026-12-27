@@ -15,7 +15,6 @@ import { useAsync } from "../lib/useAsync";
 import { useGrowingList } from "../lib/useGrowingList";
 import { useSlidingIndicator } from "../lib/useSlidingIndicator";
 import { toggleList, useWatchlist } from "../lib/watchlist";
-import { say } from "../stage/look";
 
 export type ListTab = "list" | "history";
 type Kind = "all" | MediaKind;
@@ -29,11 +28,11 @@ const KINDS: { id: Kind; label: string }[] = [
   { id: "anime", label: "Anime" },
 ];
 const STATUSES: { id: StatusFilter; label: string }[] = [
-  { id: "all", label: "All status" },
-  { id: "new-episode", label: "New ep" },
+  { id: "all", label: "Watched or not" },
+  { id: "new-episode", label: "New episode" },
   { id: "watching", label: "Watching" },
   { id: "caught-up", label: "Caught up" },
-  { id: "unstarted", label: "Unstarted" },
+  { id: "unstarted", label: "Not started" },
   { id: "completed", label: "Completed" },
 ];
 const SORTS = [
@@ -44,6 +43,8 @@ const SORTS = [
   { id: "rating", label: "Top rated" },
 ] as const;
 type Sort = (typeof SORTS)[number]["id"];
+
+const SORT_KEY = "abx.mylist.sort.v1";
 
 const HISTORY_FILTERS: { id: HistoryFilter; label: string }[] = [
   { id: "all", label: "All" },
@@ -60,7 +61,7 @@ export function MyList() {
 
 /** My List (saved titles + collections) or watch History, shown as a tab of the Library. */
 export function MyListPanel({ tab: mainTab }: { tab: ListTab }) {
-  const sortInd = useSlidingIndicator();
+  const kindInd = useSlidingIndicator();
   const histInd = useSlidingIndicator();
 
   const list = useWatchlist();
@@ -85,7 +86,13 @@ export function MyListPanel({ tab: mainTab }: { tab: ListTab }) {
     );
   const [kind, setKind] = pick("kind", KINDS, "all");
   const [statusFilter, setStatusFilter] = pick("status", STATUSES, "all");
-  const [sort, setSort] = pick<Sort>("sort", SORTS, "recent");
+  // The order they like is kept for next time.
+  const [kept] = useState<Sort>(() => SORTS.find((x) => x.id === localStorage.getItem(SORT_KEY))?.id ?? "recent");
+  const [sort, setPlace] = pick<Sort>("sort", SORTS, kept);
+  const setSort = (v: Sort) => {
+    localStorage.setItem(SORT_KEY, v);
+    setPlace(v);
+  };
   const activeCollectionId = params.get("collection") ?? "all";
   const setActiveCollectionId = (id: string) => setParam("collection", id, "all");
   const [addingCol, setAddingCol] = useState(false);
@@ -185,6 +192,9 @@ export function MyListPanel({ tab: mainTab }: { tab: ListTab }) {
       : enriched.filter((e) => (active === "all" || e.media.kind === active) && e.tracking.kind === s).length;
   const activeStatus: StatusFilter = statusFilter !== "all" && statusCount(statusFilter) === 0 ? "all" : statusFilter;
 
+  const kinds = KINDS.filter((k) => k.id === "all" || count(k.id) > 0);
+  const statuses = STATUSES.filter((s) => s.id === "all" || statusCount(s.id) > 0);
+
   const shown = useMemo(() => {
     const out = enriched.filter(
       (e) =>
@@ -245,40 +255,16 @@ export function MyListPanel({ tab: mainTab }: { tab: ListTab }) {
     toast(`Created collection “${created.name}”`, { icon: "folder" });
   };
 
-  // Activity numbers belong with History; My List stays a calm grid of saved titles.
-  const showStats = mainTab === "history" && stats.history.length > 0;
+  const films = `${stats.finishedFilms} film${stats.finishedFilms === 1 ? "" : "s"}`;
+  const eps = `${stats.completedEpisodes} episode${stats.completedEpisodes === 1 ? "" : "s"}`;
+  const summary = [
+    stats.totalHours > 0 && `${stats.totalHours} hours watched`,
+    (stats.finishedFilms > 0 || stats.completedEpisodes > 0) && `${[stats.finishedFilms > 0 && films, stats.completedEpisodes > 0 && eps].filter(Boolean).join(" and ")} finished`,
+    stats.topGenres[0] && `mostly ${stats.topGenres.slice(0, 2).map((g) => g.genre).join(" and ")}`,
+  ].filter(Boolean).join(" · ");
 
   return (
     <>
-      {showStats && (
-        <section className="ml-stats" aria-label="Viewing activity summary">
-          <div className="ml-stat">
-            <span>Hours watched</span>
-            <strong>{stats.totalHours}h</strong>
-            <small>{stats.history.length} title{stats.history.length === 1 ? "" : "s"} tracked</small>
-          </div>
-          <div className="ml-stat">
-            <span>Completed</span>
-            <strong>{stats.completedEpisodes} ep · {stats.finishedFilms} film{stats.finishedFilms === 1 ? "" : "s"}</strong>
-            <small>Across your history</small>
-          </div>
-          <div className="ml-stat">
-            <span>{say("Ongoing radar", "Still airing")}</span>
-            <strong>{stats.caughtUpShows} caught up</strong>
-            <small>{stats.activeShows} active in queue</small>
-          </div>
-          <div className="ml-stat">
-            <span>Top taste</span>
-            <strong>{stats.topGenres[0]?.genre ?? "Ready"}</strong>
-            <small>
-              {stats.topGenres[0]
-                ? `${stats.topGenres[0].pct}% affinity${stats.topGenres[1] ? ` · ${stats.topGenres[1].genre}` : ""}`
-                : `${list.length} in My List`}
-            </small>
-          </div>
-        </section>
-      )}
-
       {mainTab === "list" ? (
         <>
           <div className="ml-collections" aria-label="Custom collections">
@@ -357,28 +343,24 @@ export function MyListPanel({ tab: mainTab }: { tab: ListTab }) {
             </div>
           ) : (
             <>
-              <div className="filter-bar">
-                <div className="tabs">
-                  {KINDS.filter((k) => k.id === "all" || count(k.id) > 0).map((k) => (
-                    <button key={k.id} className={`chip ${active === k.id ? "on" : ""}`} onClick={() => setKind(k.id)}>
-                      {k.label}
-                      <small>{count(k.id)}</small>
-                    </button>
-                  ))}
-                </div>
-                <div className="tabs">
-                  {STATUSES.filter((s) => s.id === "all" || statusCount(s.id) > 0).map((s) => (
-                    <button key={s.id} className={`chip ${activeStatus === s.id ? "on" : ""}`} onClick={() => setStatusFilter(s.id)}>
-                      {s.label}
-                      {s.id !== "all" && <small>{statusCount(s.id)}</small>}
-                    </button>
-                  ))}
-                </div>
-                <div className="seg-pills" role="radiogroup" aria-label="Sort" ref={sortInd}>
-                  {SORTS.map((o) => (
-                    <button key={o.id} role="radio" aria-checked={sort === o.id} className={sort === o.id ? "on" : ""} onClick={() => setSort(o.id)}>{o.label}</button>
-                  ))}
-                </div>
+              <div className="ls-bar ml-bar">
+                {kinds.length > 2 && (
+                  <div className="seg-pills" role="group" aria-label="Show" ref={kindInd}>
+                    {kinds.map((k) => (
+                      <button key={k.id} type="button" aria-pressed={active === k.id} className={active === k.id ? "on" : ""} onClick={() => setKind(k.id)}>
+                        {k.label} <small>{count(k.id)}</small>
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {statuses.length > 2 && (
+                  <select className="dlv-sort" aria-label="Watched or not" value={activeStatus} onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}>
+                    {statuses.map((s) => <option key={s.id} value={s.id}>{s.id === "all" ? s.label : `${s.label} (${statusCount(s.id)})`}</option>)}
+                  </select>
+                )}
+                <select className="dlv-sort" aria-label="Sort by" value={sort} onChange={(e) => setSort(e.target.value as Sort)}>
+                  {SORTS.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
+                </select>
               </div>
               <div className="grid">
                 {listGrid.shown.map((e, i) => (
@@ -414,7 +396,7 @@ export function MyListPanel({ tab: mainTab }: { tab: ListTab }) {
         </div>
       ) : (
         <>
-          <div className="filter-bar">
+          <div className="ls-bar ml-bar">
             <div className="seg-pills" role="tablist" aria-label="Filter watch history" ref={histInd}>
               {HISTORY_FILTERS.map((f) => {
                 const n = f.id === "all" ? enrichedHistory.length : enrichedHistory.filter((h) => h.bucket === f.id).length;
@@ -432,6 +414,8 @@ export function MyListPanel({ tab: mainTab }: { tab: ListTab }) {
                 );
               })}
             </div>
+            <span className="grow" />
+            {summary && <span className="shelf-note">{summary}</span>}
           </div>
           <div className="grid">
             {historyGrid.shown.map(({ entry, tracking, pct }, i) => {

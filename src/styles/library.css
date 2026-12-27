@@ -6,6 +6,7 @@
 .ls :is(ol, ul), .tf ul { margin: 0; padding: 0; list-style: none; }
 .ls, .tf { display: grid; gap: 26px; align-content: start; }
 .ls-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; }
+.ml-bar { margin-bottom: 22px; }
 .ls-bar .dlv-search { flex: 0 1 300px; max-width: 300px; }
 .ls-shelf > h2, .tf-part h2 { font: var(--t-title); letter-spacing: -0.02em; color: var(--fg); }
 .ls-shelf > h2 small { margin-left: 4px; font: 500 var(--fs-3, 14px)/1 var(--f-ui); letter-spacing: 0; color: var(--fg3); }
@@ -99,6 +100,17 @@
 
 /* The bars above each other end at the same place, whatever the buttons say. */
 @media (min-width: 1101px) { .tf-pct + .tf-acts { min-width: 272px; } }
+/* ---------- downloads, at a glance ---------- */
+.dl-queue-pop > header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 4px 8px; }
+.dl-queue-pop > header strong { font: var(--t-head); }
+.dl-queue-pop > p { padding: 2px 8px 6px; font-size: var(--fs-2, 13px); line-height: 1.45; color: var(--fg2); font-variant-numeric: tabular-nums; }
+.dl-queue-pop > ul { display: grid; margin: 0; padding: 0; list-style: none; }
+.dl-queue-pop li { display: flex; align-items: center; gap: 12px; padding: 9px 8px; border-top: 1px solid var(--line); }
+.dl-queue-pop .tf-pic { width: 38px; }
+.dl-queue-pop .tf-main { flex: 1 1 0; }
+.dl-queue-pop li.failed .tf-main > p { color: var(--bad); }
+.dl-more { display: block; padding: 11px 8px 7px; border-top: 1px solid var(--line); font-size: var(--fs-2, 13px); font-weight: 600; color: var(--fg); }
+
 @media (max-width: 900px) {
   .tf .tf-eps { padding-left: 0; }
   .lo-pic { width: 100%; opacity: 0.35; }

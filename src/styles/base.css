@@ -1375,114 +1375,9 @@ input[type="range"]:disabled::-webkit-slider-thumb { background: var(--fg3); tra
   transform-origin: top right;
   will-change: transform, opacity;
 }
-.dlq-links { display: inline-flex; align-items: center; gap: 10px; }
 /* Separate the header links so "Folder Vault" doesn't read as one phrase. */
-.dlq-links > * + *::before { content: "·"; margin-right: 10px; color: var(--fg3); }
 /* A list of titles and sizes needs a denser surface than decorative glass: posters behind it
    competed with the text on the most translucent themes. */
-.dlq-bulk-bar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-.dlq-sb-stop {
-  height: 22px;
-  padding: 0 7px;
-  font-size: var(--fs-1, 11px);
-}
-.dlq-sb-ic { width: 22px; height: 22px; }
-.dlq-batch {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 9px 10px;
-  border-radius: var(--r-sm);
-  border: 1px solid color-mix(in oklab, var(--tone) 34%, var(--line-2));
-  background: color-mix(in oklab, var(--tone) 8%, transparent);
-}
-.dlq-batch > div { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.dlq-batch strong {
-  font-size: var(--fs-2, 12px);
-  font-weight: 600;
-  color: var(--fg);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.dlq-batch small { font: 500 var(--fs-1, 11px) var(--f-mono); color: var(--fg2); }
-.dlq-season-bar {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding: 8px 10px;
-  border-radius: var(--r-sm);
-  background: color-mix(in oklab, var(--tone) 8%, color-mix(in oklab, var(--fg) 4%, transparent));
-  border: 1px solid color-mix(in oklab, var(--tone) 32%, var(--line));
-}
-.dlq-sb-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: var(--fs-1, 11.5px);
-  font-variant-numeric: tabular-nums;
-}
-.dlq-sb-top > span { display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
-.dlq-sb-top b { color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.dlq-sb-top small { font: 500 var(--fs-1, 11px) var(--f-mono); color: var(--fg2); white-space: nowrap; }
-.dlq-sb-meta { flex: none; }
-.dlq-sb-meta > b { color: var(--tone-ink); font: 700 var(--fs-1, 11px) var(--f-mono); }
-.dlq-season-bar .dl-bar { height: 3px; border-radius: 2px; background: var(--s2); overflow: hidden; }
-.dlq-season-bar .dl-bar i { display: block; width: 100%; height: 100%; transform-origin: left; background: var(--tone); transition: transform 0.2s linear; }
-
-.dlq-list { display: flex; flex-direction: column; gap: 8px; }
-.dlq-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 9px 10px;
-  border-radius: var(--r-sm);
-  background: color-mix(in oklab, var(--fg) 4.5%, transparent);
-  border: 1px solid var(--line);
-}
-.dlq-row.downloading, .dlq-row.remuxing {
-  border-color: color-mix(in oklab, var(--tone) 36%, var(--line));
-}
-.dlq-row.failed {
-  border-color: color-mix(in oklab, var(--bad) 45%, var(--line));
-}
-.dlq-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
-.dlq-title { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.dlq-title strong {
-  flex: 1;
-  min-width: 0;
-  font-size: var(--fs-2, 12.5px);
-  font-weight: 600;
-  color: var(--fg);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.dlq-pct {
-  font: 600 var(--fs-1, 11px) var(--f-mono);
-  color: var(--tone-ink);
-  font-variant-numeric: tabular-nums;
-  flex: none;
-}
-.dlq-main small {
-  font: 500 var(--fs-1, 11px) var(--f-mono);
-  color: var(--fg3);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.dlq-row.failed .dlq-main small { color: var(--bad); }
-.dlq-main .dl-bar { height: 3px; border-radius: 2px; background: var(--s2); overflow: hidden; }
-.dlq-main .dl-bar i { display: block; width: 100%; height: 100%; transform-origin: left; background: var(--tone); transition: transform 0.2s linear; }
-.dlq-acts { display: flex; align-items: center; gap: 4px; flex: none; }
-.dlq-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
 .dlq-badge-q {
   padding: 2px 6px;
   border-radius: var(--r-xs);
@@ -1502,13 +1397,6 @@ input[type="range"]:disabled::-webkit-slider-thumb { background: var(--fg3); tra
   font: 600 var(--fs-1, 11px)/1.2 var(--f-mono);
   color: var(--fg3);
   background: color-mix(in oklab, var(--fg) 5%, transparent);
-}
-.dlq-fail-note {
-  font: 500 var(--fs-1, 11px)/1.35 var(--f-mono);
-  color: var(--warn);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 /* ---------- floating card hover preview portal ---------- */
@@ -1682,37 +1570,6 @@ input[type="range"]:disabled::-webkit-slider-thumb { background: var(--fg3); tra
   color: var(--bad);
   border-color: color-mix(in oklab, var(--bad) 50%, var(--line));
 }
-
-.dlq-saved-list { display: flex; flex-direction: column; gap: 6px; }
-.dlq-saved-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 8px 10px;
-  border-radius: var(--r-sm);
-  background: color-mix(in oklab, var(--fg) 4.5%, transparent);
-  border: 1px solid var(--line);
-  transition: border-color var(--fast), background var(--fast);
-}
-.dlq-saved-row:hover { border-color: var(--line-3); background: color-mix(in oklab, var(--fg) 9%, transparent); }
-.dlq-saved-name { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.dlq-saved-name strong {
-  font-size: var(--fs-2, 12.5px);
-  font-weight: 600;
-  color: var(--fg);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.dlq-saved-name small {
-  font: 500 var(--fs-1, 11px) var(--f-mono);
-  color: var(--fg3);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.dlq-empty { margin: 4px 0; text-align: center; font-size: var(--fs-2, 12px); }
 
 /* ---------- responsive shell ---------- */
 @media (max-width: 900px) {

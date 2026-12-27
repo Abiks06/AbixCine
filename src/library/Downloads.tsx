@@ -156,7 +156,7 @@ function Part<T>({ label, list, acts, children }: { label: string; list: T[]; ac
   );
 }
 
-function Poster({ id, title, poster, items }: { id: string; title: string; poster?: string; items: DownloadedEntry[] }) {
+export function Poster({ id, title, poster, items }: { id: string; title: string; poster?: string; items: DownloadedEntry[] }) {
   const media = useMemo(() => findOfflineDetail(id, items) ?? peekDetail(id), [id, items]);
   const pic = { key: id, kind: "movie", title, poster: poster ?? media?.poster, hue: media?.hue } as Media;
   return (
@@ -166,7 +166,7 @@ function Poster({ id, title, poster, items }: { id: string; title: string; poste
   );
 }
 
-const nameOf = (t: Transfer) => `${t.title}${t.season != null ? ` · ${t.season === 0 ? "Specials" : `Season ${t.season}`}` : ""}`;
+export const nameOf = (t: Transfer) => `${t.title}${t.season != null ? ` · ${t.season === 0 ? "Specials" : `Season ${t.season}`}` : ""}`;
 const codeOf = (j: DownloadJob) => (j.isFilm ? j.title : `Episode ${j.episode ?? "?"}`);
 
 /** A resolution the server only claims is not yet a fact. */
@@ -178,7 +178,10 @@ interface RowProps {
   switching: ReadonlySet<string>;
 }
 
-function Bar({ percent }: { percent: number }) {
+/** How far it is, whether that is one file or a season. */
+export const percentOfTransfer = (t: Transfer) => (t.jobs.length === 1 && !t.finding ? Math.round(t.jobs[0].percent) : percentOf(t));
+
+export function Bar({ percent }: { percent: number }) {
   return <div className="dl-bar" aria-hidden><i style={{ transform: `scaleX(${Math.max(0.01, percent / 100)})` }} /></div>;
 }
 
@@ -201,7 +204,7 @@ function Row({ t, items, switching }: RowProps) {
   const [open, setOpen] = useState(false);
   const one = t.jobs.length === 1 && !t.finding ? t.jobs[0] : undefined;
   const j = one ?? t.jobs[0];
-  const percent = one ? Math.round(one.percent) : percentOf(t);
+  const percent = percentOfTransfer(t);
   const status = j?.status;
   const failed = status === "failed";
   const name = one && !one.isFilm ? `${nameOf(t)}, ${codeOf(one)}` : nameOf(t);

@@ -402,7 +402,6 @@
 .dlv-search input:focus { border-color: var(--tone-ink); background: var(--s1); }
 .dlv-search input::placeholder { color: var(--fg3); }
 .dlv-sort {
-  margin-left: auto;
   height: 34px;
 }
 .badge.offline {
@@ -427,10 +426,6 @@
   gap: 7px;
   max-width: 480px;
   margin-top: 4px;
-}
-
-@media (max-width: 520px) {
-  .dlv-sort { margin-left: 0; }
 }
 
 /* ---------- refined Netflix-style dossier, split CTA & episode controls ---------- */
@@ -937,8 +932,7 @@
 }
 .ep-dl-ring.awaiting { border-color: transparent; background: var(--s1); color: var(--warn); }
 .ep-dl-ring.awaiting .ep-ring-fill { stroke: var(--warn); }
-.dl-active-card.awaiting,
-.dlq-row.awaiting {
+.dl-active-card.awaiting {
   border-color: color-mix(in oklab, var(--warn) 45%, var(--line-2));
 }
 .dl-split.awaiting .dl-split-main,

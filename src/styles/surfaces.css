@@ -7,7 +7,7 @@
    ========================================================= */
 
 /* ---------- cards ---------- */
-.panel, .facts, .file, .source-block, .source-tile, .preset-card, .theme-card, .smart, .tp-telemetry-card, .nw-spotlight, .lp-card, .spread-lead, .filmreel, .top-hit, .ep-season-prog, .ml-stats {
+.panel, .facts, .file, .source-block, .source-tile, .preset-card, .theme-card, .smart, .tp-telemetry-card, .nw-spotlight, .lp-card, .spread-lead, .filmreel, .top-hit, .ep-season-prog {
   position: relative;
   background-color: color-mix(in oklab, var(--s0) 84%, transparent);
   background-image: none;

@@ -116,7 +116,7 @@
 :where(.new-look) .overline::before, :where(.new-look) h5::before { display: none; }
 
 /* ---------- surfaces ---------- */
-:where(.new-look) :is(.panel, .facts, .file, .source-block, .source-tile, .preset-card, .theme-card, .smart, .ml-stats, .ep-season-prog, .top-hit) { background-color: var(--pane, var(--s1)); border-color: transparent; border-radius: 14px; box-shadow: none; }
+:where(.new-look) :is(.panel, .facts, .file, .source-block, .source-tile, .preset-card, .theme-card, .smart, .ep-season-prog, .top-hit) { background-color: var(--pane, var(--s1)); border-color: transparent; border-radius: 14px; box-shadow: none; }
 :where(.new-look) .panel :is(.source-block, .source-tile, .preset-card, .theme-card, .facts, .file) { background-color: var(--pane-in, var(--s2)); border-radius: 12px; }
 :where(.new-look) :is(a.file, .preset-card, .theme-card):hover { background-color: var(--s3); border-color: transparent; box-shadow: none; }
 :where(.new-look) :is(.palette, .qd-drawer, .auth-card, .person-modal, .trailer-pane, .dl-modal, .hover-preview) { border-radius: 18px; background-color: var(--s1); box-shadow: var(--glass-shadow); }

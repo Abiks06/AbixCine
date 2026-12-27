@@ -86,6 +86,21 @@ describe("Downloads", () => {
   });
 });
 
+describe("the downloads at a glance", () => {
+  it("shows each with the one thing to do about it", async () => {
+    disk.jobs = [job("a", "downloading"), job("b", "awaitingQuality", { canonicalKey: "tmdb:movie:7", mediaKey: "tmdb:movie:7", title: "Dune", isFilm: true, episode: undefined }), job("c", "failed", { canonicalKey: "tmdb:movie:8", mediaKey: "tmdb:movie:8", title: "Her", isFilm: true, episode: undefined, error: "The server stopped answering." })];
+    const { DownloadsPopover } = await import("../components/DownloadsPopover");
+    await show(DownloadsPopover, "/");
+    await press("Downloads queue");
+    expect([...host.querySelectorAll("li strong")].map((x) => x.textContent)).toEqual(["Dune", "Show · Season 1, episode 3", "Her"]);
+    expect(host.querySelector("li.failed")!.textContent).toContain("The server stopped answering.");
+    await press("Pause: Show · Season 1, episode 3");
+    expect(calls).toContain("download_pause a");
+    await press("Try again: Her");
+    expect(calls).toContain("download_resume c");
+  });
+});
+
 describe("On this PC", () => {
   it("isn't redrawn by a download's progress", async () => {
     Object.assign(disk, { items: [saved(1), saved(2)], jobs: [job("a", "downloading")] });
@@ -111,6 +126,25 @@ describe("On this PC", () => {
     await show((await import("../pages/Library")).Library, "/library?tab=offline");
     expect(host.querySelector(".notice")!.textContent).toContain("1 saved file can't be found.");
     expect(host.querySelector(".lc")!.textContent).toContain("1 episode");
+  });
+
+  it("keeps the order they chose for My List for next time", async () => {
+    const m = (key: string, title: string) => ({ key, kind: "movie", title, genres: [], overview: "" });
+    localStorage.setItem("abx.watchlist.v1", JSON.stringify([{ media: m("tmdb:movie:1", "Zodiac"), addedAt: 2 }, { media: m("tmdb:movie:2", "Alien"), addedAt: 1 }]));
+    const { Library } = await import("../pages/Library");
+    await show(Library, "/library?tab=list");
+    const names = () => [...host.querySelectorAll(".grid article")].map((x) => (/Alien/.test(x.textContent!) ? "Alien" : "Zodiac"));
+    expect(names()).toEqual(["Zodiac", "Alien"]);
+    const order = host.querySelector<HTMLSelectElement>('select[aria-label="Sort by"]')!;
+    await act(async () => {
+      order.value = "title";
+      order.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(names()).toEqual(["Alien", "Zodiac"]);
+    await act(async () => root.unmount());
+    host.remove();
+    await show(Library, "/library?tab=list");
+    expect(names()).toEqual(["Alien", "Zodiac"]);
   });
 
   it("doesn't call the files lost when the whole folder is away", async () => {

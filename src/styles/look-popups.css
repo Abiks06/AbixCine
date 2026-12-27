@@ -61,12 +61,11 @@
 :where(.new-look) .dl-queue-pop { width: min(500px, calc(100vw - 24px)); }
 :where(.new-look) .dl-pop-head { border-bottom: 0; padding: 4px 4px 0; }
 :where(.new-look) .dl-pop-head .link-btn { font-size: 14px; }
-:where(.new-look) :is(.dlq-row, .dlq-saved-row, .dl-opt, .dl-qbar, .dl-active-card, .dlq-batch, .dlq-season-bar, .dl-fmt-opt, .col-pick-item, .dl-tree, .dl-default-box, .dl-qmodal-list, .dl-qmodal-policy, .dl-quick-cta, .dl-saved-card) { border-color: transparent; border-radius: 12px; background: var(--mat-thin); }
-:where(.new-look) .dlq-row.failed, :where(.new-look) .dl-active-card.failed { border-color: transparent; background: color-mix(in oklab, var(--bad) 10%, transparent); }
+:where(.new-look) :is(.dl-opt, .dl-qbar, .dl-active-card, .dl-fmt-opt, .col-pick-item, .dl-tree, .dl-default-box, .dl-qmodal-list, .dl-qmodal-policy, .dl-quick-cta, .dl-saved-card) { border-color: transparent; border-radius: 12px; background: var(--mat-thin); }
+:where(.new-look) .dl-active-card.failed { border-color: transparent; background: color-mix(in oklab, var(--bad) 10%, transparent); }
 :where(.new-look) :is(.dl-opt, .dl-quick-cta):hover:not(:disabled) { background: var(--mat-thin-hi); border-color: transparent; }
 :where(.new-look) :is(.dl-fmt-opt, .col-pick-item).on { background: var(--mat-thin-hi); border-color: transparent; }
-:where(.new-look) :is(.dlq-sb-stop, .ep-sp-stop) { height: auto; min-height: 36px; }
-:where(.new-look) .dlq-sb-ic { width: 36px; height: 36px; }
+:where(.new-look) .ep-sp-stop { height: auto; min-height: 36px; }
 :where(.new-look) .col-pick-form input { height: 44px; border: 0; border-radius: 12px; background: var(--mat-thin); }
 :where(.new-look) .col-pick-item { min-height: 44px; }
 

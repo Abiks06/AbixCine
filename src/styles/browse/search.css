@@ -82,7 +82,6 @@
 .history-chip > button:first-child span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .history-chip .x { width: 26px; height: 26px; margin-right: 3px; border-radius: var(--r-xs); display: grid; place-items: center; color: var(--fg3); }
 .history-chip .x:hover { background: var(--s2); color: var(--fg); }
-.filter-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px 20px; flex-wrap: wrap; margin-bottom: 26px; }
 
 /* ---------- command palette: macOS Spotlight glass indexer ---------- */
 /* In front of everything it can be opened over: profiles, quick views, trailers, dialogs. */
