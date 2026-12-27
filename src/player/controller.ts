@@ -553,8 +553,7 @@ export class PlayerController {
 
   /** Another server has passed its check, so there is one to move to. */
   backupReady() {
-    const { sourceKey } = this.snap;
-    return this.session.getSnapshot().candidates.some((c) => candKey(c) !== sourceKey && c.probe?.ok && c.kind !== "embed");
+    return this.session.hasBackup(this.snap.sourceKey);
   }
 
   /** Open the same stream again, from `at` when given, paused if it was. */

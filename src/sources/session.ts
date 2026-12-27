@@ -1957,19 +1957,30 @@ export class SourceSession {
   }
 
   /**
+   * The best ready stream to go on with once this one is given up. Two servers often capture the very
+   * same CDN playlist: when it dies, its twin is no backup.
+   */
+  private nextAfter(deadKey: string): StreamCandidate | undefined {
+    const dead = this.cands.get(deadKey);
+    const deadStream = dead && !isEmbed(dead) ? streamOf(dead) : undefined;
+    return [...this.cands.values()]
+      .filter((c) => candKey(c) !== deadKey && isUsable(c) && !isEmbed(c) && (!deadStream || streamOf(c) !== deadStream))
+      .sort((a, b) => this.tier(b) - this.tier(a) || (b.score ?? 0) - (a.score ?? 0))[0];
+  }
+
+  /** Whether `failover` would have a stream at once, should this one be given up now. */
+  hasBackup(key: string): boolean {
+    return this.nextAfter(key) !== undefined;
+  }
+
+  /**
    * The stream that was playing died. Returns the next one to play: the best ready stream that
    * plays in AbixCine's own player, checking waiting servers if none is ready. Null when out of options.
    */
   async failover(deadKey: string, signal?: AbortSignal): Promise<StreamCandidate | null> {
     if (this.disposed || signal?.aborted) return null;
     const token = ++this.failoverToken;
-    // Two servers often capture the very same CDN playlist: when it dies, its twin is no backup.
-    const dead = this.cands.get(deadKey);
-    const deadStream = dead && !isEmbed(dead) ? streamOf(dead) : undefined;
-    const usable = () =>
-      [...this.cands.values()]
-        .filter((c) => candKey(c) !== deadKey && isUsable(c) && !isEmbed(c) && (!deadStream || streamOf(c) !== deadStream))
-        .sort((a, b) => this.tier(b) - this.tier(a) || (b.score ?? 0) - (a.score ?? 0))[0];
+    const usable = () => this.nextAfter(deadKey);
     const accept = (winner: StreamCandidate) => {
       this.cancelPendingCommit();
       const winKey = candKey(winner);

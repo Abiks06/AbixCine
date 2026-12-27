@@ -135,6 +135,7 @@ function setup(list: StreamCandidate[], init: Partial<ConstructorParameters<type
     report: vi.fn(),
     verify: vi.fn((k: string) => Promise.resolve(candidates.find((c) => key(c) === k) ?? null)),
     refresh: vi.fn(() => Promise.resolve(null)),
+    hasBackup: vi.fn((k: string) => candidates.some((c) => key(c) !== k && c.probe?.ok && c.kind !== "embed")),
     failover: vi.fn((dead: string) => Promise.resolve(candidates.find((c) => key(c) !== dead) ?? null) as Promise<StreamCandidate | null>),
   };
   const notify = vi.fn();
@@ -608,6 +609,13 @@ describe("PlayerController", () => {
     expect(pc.snap.phase).toBe("ended");
     video.say("seeking");
     expect(pc.snap.phase).toBe("playing");
+  });
+
+  it("doesn't take a server that answered for a backup when the session wouldn't move to it", () => {
+    const { pc, session } = setup([server("a"), server("b")]);
+    expect(pc.backupReady()).toBe(true);
+    session.hasBackup.mockReturnValue(false); // the same stream under another name, or a link that ran out
+    expect(pc.backupReady()).toBe(false);
   });
 
   it("replaces a frozen video element, and starts counting afresh on another server", async () => {

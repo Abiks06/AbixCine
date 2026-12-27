@@ -1359,6 +1359,32 @@ describe("source session: local priority & server scheduler improvements", () =>
     expect(hianimeFind).toHaveBeenCalledTimes(1);
   });
 
+  it("only counts as a backup what failover would really move to", async () => {
+    const past = Math.floor((Date.now() - 60_000) / 1000);
+    const at = (id: string, url: string): StreamCandidate => ({ providerId: id, providerName: id, label: id, url, kind: "hls", via: "direct" });
+    const open = async (backup: StreamCandidate) => {
+      const { session } = make(
+        [provider("vidrock", "external", [at("vidrock", "https://cdn.example/film.m3u8?t=1")], 25), provider(backup.providerId, "external", [backup], 24)],
+        { vidrock: { ms: 10 }, [backup.providerId]: { ms: 20 } },
+      );
+      session.start(3);
+      await tick(500);
+      expect(session.getSnapshot().candidates.filter((c) => c.probe?.ok)).toHaveLength(2);
+      const playing = candKey(session.getSnapshot().pick!);
+      expect(playing).toContain("film.m3u8?t=1");
+      const has = session.hasBackup(playing);
+      session.report(playing, false, { error: "stalled" });
+      const next = session.failover(playing);
+      await tick(500);
+      expect((await next) !== null).toBe(has);
+      return has;
+    };
+    expect(await open(at("other", "https://other.example/film.m3u8"))).toBe(true);
+    // The same playlist, caught on another server's page: it dies together with this one.
+    expect(await open({ ...at("twin", "https://cdn.example/film.m3u8?t=1"), via: "sniffed", pageUrl: "https://twin.example/watch" })).toBe(false);
+    expect(await open(at("expired", `https://old.example/film.m3u8?expires=${past}`))).toBe(false);
+  });
+
   it("deduplicates shared CDN URLs in readyCount and avoids token-expired backups in failover", async () => {
     const pastSec = Math.floor((Date.now() - 60_000) / 1000);
     const expiredCand: StreamCandidate = {
