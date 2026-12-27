@@ -25,6 +25,9 @@ export interface PlayerMedia {
   year?: number;
   rating?: number;
   backdrop?: string;
+  poster?: string;
+  /** Colour of the drawn picture a title without artwork gets (Art). */
+  hue?: number;
   kind?: string;
 }
 

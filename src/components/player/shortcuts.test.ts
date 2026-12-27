@@ -112,3 +112,44 @@ describe("handlePlayerKey (PERF-06 extraction)", () => {
     expect(c.setKeysOpen).toHaveBeenCalledWith(false);
   });
 });
+
+describe("Space with a quick menu open", () => {
+  const press = (el: HTMLElement, c: ShortcutContext, init?: KeyboardEventInit) => {
+    const e = key(" ", init);
+    const on = (ev: Event) => handlePlayerKey(ev as KeyboardEvent, c);
+    window.addEventListener("keydown", on);
+    el.dispatchEvent(e);
+    window.removeEventListener("keydown", on);
+    return e;
+  };
+  const option = () => {
+    const menu = document.createElement("div");
+    menu.className = "pquick";
+    const btn = menu.appendChild(document.createElement("button"));
+    btn.matches = () => true; // what Chromium answers for :focus-visible after any key press
+    document.body.appendChild(menu);
+    return btn;
+  };
+
+  it("pauses when the menu was opened with the mouse, and leaves focus in the menu", () => {
+    const { c } = ctx({ quickOpen: true });
+    const btn = option();
+    window.dispatchEvent(new Event("pointerdown"));
+    btn.focus();
+    const e = press(btn, c);
+    expect(c.toggle).toHaveBeenCalledOnce();
+    expect(e.defaultPrevented).toBe(true); // or the button would press itself on key up
+    expect(document.activeElement).toBe(btn);
+    expect(press(btn, c, { repeat: true }).defaultPrevented).toBe(true);
+    expect(c.toggle).toHaveBeenCalledOnce();
+  });
+
+  it("chooses the option when it was reached from the keyboard", () => {
+    const { c } = ctx({ quickOpen: true });
+    const btn = option();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown" }));
+    btn.focus();
+    expect(press(btn, c).defaultPrevented).toBe(false);
+    expect(c.toggle).not.toHaveBeenCalled();
+  });
+});

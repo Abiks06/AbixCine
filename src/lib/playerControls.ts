@@ -56,8 +56,12 @@ export function installFocusModality(win: Window | undefined = typeof window ===
   if (!win || modalityInstalled) return;
   modalityInstalled = true;
   const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
-  const onPointer = () => {
+  const onPointer = (e: Event) => {
     lastInput = { kind: "pointer", at: now() };
+    // Pressing the control that already has focus moves no focus, so no focusin follows: from
+    // here on it was used with the mouse all the same.
+    const active = win.document?.activeElement;
+    if (active && active !== win.document.body && e.target instanceof Element && active.contains(e.target)) pointerFocused.add(active);
   };
   const onKey = (e: KeyboardEvent) => {
     // Modifiers alone don't move focus (Ctrl for a Ctrl+click must not count as keyboard).
@@ -80,6 +84,21 @@ export function installFocusModality(win: Window | undefined = typeof window ===
   );
 }
 installFocusModality();
+
+/** Did the last thing the viewer did come from the keyboard? Ask while handling a click: Enter on a button clicks it too. */
+export const usedKeyboardLast = (): boolean => lastInput.kind === "keyboard";
+
+/**
+ * Give focus back to the control a menu came from, as the kind of focus it had. Escape is a key
+ * press, so a plain focus() counted a button that was clicked as reached by keyboard: the next
+ * Space opened the menu again instead of pausing, and the controls never faded.
+ */
+export function returnFocus(el: HTMLElement | null | undefined, fromKeyboard: boolean): void {
+  if (!el) return;
+  el.focus({ preventScroll: true });
+  if (fromKeyboard) pointerFocused.delete(el);
+  else pointerFocused.add(el);
+}
 
 /** Test hook: forget what we know about input modality. */
 export function resetFocusModalityForTests(): void {

@@ -69,7 +69,7 @@ export function handlePlayerKey(e: KeyboardEvent, ctx: ShortcutContext) {
   // Holding a key repeats seeks and volume steps, never a toggle: a held F used to flick in and
   // out of fullscreen, a held N skipped several episodes.
   if (e.repeat && !REPEATABLE.has(k)) {
-    if (k === " " && target !== "control") e.preventDefault();
+    if (k === " " && !(target === "control" && isKeyboardFocused(el))) e.preventDefault();
     return;
   }
   // The shortcuts card is modal too: Escape or ? closes it, and nothing else leaks through to
@@ -84,11 +84,12 @@ export function handlePlayerKey(e: KeyboardEvent, ctx: ShortcutContext) {
   if (NAV_KEYS.has(k) && (target === "range" || el?.closest?.(".psheet"))) return;
   // A control reached from the keyboard keeps its own Space/Enter: Space on a focused "Next
   // server" presses that button. One that was only clicked keeps focus too; then Space is the
-  // film's again (it used to toggle fullscreen again after a click on Fullscreen).
+  // film's again (it used to toggle fullscreen again after a click on Fullscreen). The same goes
+  // for a quick menu opened with the mouse; it keeps focus, so the arrows still move in it.
   if (target === "control" && (k === " " || k === "Enter")) {
-    if (k === "Enter" || isKeyboardFocused(el) || Boolean(el?.closest?.(".pquick"))) return;
+    if (k === "Enter" || isKeyboardFocused(el)) return;
     e.preventDefault();
-    el?.blur();
+    if (!el?.closest?.(".pquick")) el?.blur();
   }
   // A web player plays in a sealed frame: only the keys that drive our own chrome apply.
   if (ctx.isEmbed && !EMBED_KEYS.has(k)) return;

@@ -17,7 +17,7 @@
 export type EnhanceMode = "off" | "clarity" | "a" | "b" | "c" | "aa";
 
 /**
- * How the upscaler treats the user's choice ("Adapt to GPU" on or off in the Picture panel).
+ * How the upscaler treats the user's choice ("Ease off when the PC is busy" in the Picture panel).
  * - "adaptive": the picture follows the GPU both ways. It starts conservative (2× only for
  *   sub-900p sources), steps down a tier when the GPU falls behind, and steps back up when it
  *   has headroom: first back to the chosen mode, then adding 2× upscaling for sharper sources
@@ -28,12 +28,12 @@ export type EnhanceMode = "off" | "clarity" | "a" | "b" | "c" | "aa";
 export type EnhanceProfile = "adaptive" | "locked";
 
 export const ENHANCE_MODES: { id: EnhanceMode; name: string; hint: string; heavy?: boolean }[] = [
-  { id: "off", name: "Off", hint: "Original picture" },
-  { id: "clarity", name: "Clarity", hint: "Line sharpening only. Lightest; good for films and series" },
-  { id: "a", name: "Anime4K A", hint: "Restore + upscale when needed. Best all-round for anime" },
-  { id: "b", name: "Anime4K B", hint: "Softer restore for 720p or heavily compressed anime" },
-  { id: "c", name: "Anime4K C", hint: "Pure upscale for low-resolution sources (480p, 720p)" },
-  { id: "aa", name: "Anime4K A · High quality", hint: "Heavier networks. Needs a strong GPU", heavy: true },
+  { id: "off", name: "Off", hint: "The original picture" },
+  { id: "clarity", name: "Sharpen", hint: "Crisper lines. Light, and good for films and series" },
+  { id: "a", name: "Anime", hint: "Cleans up the picture and enlarges it. Best for most anime" },
+  { id: "b", name: "Anime, gentle", hint: "Softer, for blurry or heavily compressed video" },
+  { id: "c", name: "Anime, low resolution", hint: "Puts everything into enlarging 480p and 720p" },
+  { id: "aa", name: "Anime, best quality", hint: "The finest version. Needs a strong graphics card", heavy: true },
 ];
 
 /** One rung up from `current` on the way back to `chosen` (the reverse of FALLBACK). */
@@ -86,6 +86,12 @@ export const webgl2Available = () => {
   }
   return webgl2Cached;
 };
+
+/** Why this video or this PC can't do it, in words that finish "Not possible here: …". Any other error is a fault, not an answer. */
+export class NotPossibleHere extends Error {}
+
+/** Popped out, the film plays in its own small window from the <video>: nobody sees the canvas. */
+const poppedOut = (video: HTMLVideoElement) => !!document.pictureInPictureElement && document.pictureInPictureElement === video;
 
 export const upscalerAvailable = () => webgpuAvailable() || webgl2Available();
 
@@ -191,6 +197,10 @@ export interface EnhancerStats {
   strained?: boolean;
   /** Adaptive only: 2× upscaling was added because the GPU had headroom. */
   boosted?: boolean;
+  /** The picture is being doubled, not only cleaned up. */
+  enlarges?: boolean;
+  /** The picture is shown larger than the video is, so doubling it would add something. */
+  hasRoom?: boolean;
 }
 
 export interface Enhancer {
@@ -203,14 +213,20 @@ export interface EnhancerOptions {
   signal?: AbortSignal;
   /** "adaptive" (default) may step the mode down; "locked" keeps it and reports strain. */
   profile?: EnhanceProfile;
+  /** Adaptive only: begin at this lighter mode and climb to the chosen one if there is headroom. */
+  startAt?: Exclude<EnhanceMode, "off">;
   /** Called when the governor steps down (the new mode, possibly "off"). Adaptive only. */
   onDowngrade?: (to: EnhanceMode, why: string) => void;
   /** Adaptive only: the governor stepped up (back toward the chosen mode, or added 2× upscaling). */
   onUpgrade?: (to: EnhanceMode, why: string) => void;
   /** Locked only: the GPU fell behind (`behind` true, with why) or caught up again (false). */
   onStrain?: (behind: boolean, why: string) => void;
-  /** Called when GPU context is lost, shaders fail at runtime, or CORS blocks frame access. */
-  onFallback?: (why: string) => void;
+  /**
+   * The GPU was lost, a shader failed, or the server doesn't let the picture be read. `why` finishes
+   * the sentence "Not possible here: …". `passing`: it was the moment (the driver restarted, the PC
+   * slept), not this video, so another try can work.
+   */
+  onFallback?: (why: string, passing?: boolean) => void;
 }
 
 type Pipe = import("anime4k-webgpu").Anime4KPipeline;
@@ -529,7 +545,7 @@ async function startWebGL2Enhancer(
     premultipliedAlpha: false,
     powerPreference: "high-performance",
   });
-  if (!gl || gl.isContextLost()) throw new Error("WebGPU and WebGL2 are unavailable on this graphics driver");
+  if (!gl || gl.isContextLost()) throw new NotPossibleHere("this PC's graphics driver doesn't support it");
 
   const compile = (type: number, src: string) => {
     const sh = gl.createShader(type);
@@ -639,18 +655,18 @@ async function startWebGL2Enhancer(
     gl.deleteProgram(prog);
     if (err instanceof DOMException && err.name === "AbortError") throw err;
     console.warn("[enhance] first frame upload failed (WebGL2)", err);
-    throw new Error(
+    throw new NotPossibleHere(
       isSecurityOrCorsError(err)
-        ? "Cross-origin stream doesn't allow GPU frame access (CORS)"
-        : "This stream doesn't allow picture processing",
+        ? "this server doesn't let apps read its picture"
+        : "this video can't be read by the graphics chip",
       { cause: err },
     );
   }
 
-  const triggerFallback = (why: string) => {
+  const triggerFallback = (why: string, passing = false) => {
     if (!running) return;
     stop();
-    opts.onFallback?.(why);
+    opts.onFallback?.(why, passing);
   };
 
   const process = () => {
@@ -658,7 +674,7 @@ async function startWebGL2Enhancer(
     if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
     if (stale || video.videoWidth !== w || video.videoHeight !== h) {
       stale = false;
-      if (!setup()) return triggerFallback("Picture size not supported — switched to native video");
+      if (!setup()) return triggerFallback("this video is too large for the graphics chip");
     }
     const t0 = performance.now();
     try {
@@ -667,11 +683,11 @@ async function startWebGL2Enhancer(
       consecutiveErrors = 0;
     } catch (err) {
       if (isSecurityOrCorsError(err)) {
-        triggerFallback("Cross-origin stream blocked GPU access — playing native video");
+        triggerFallback("this server doesn't let apps read its picture");
         return;
       }
       if (++consecutiveErrors >= 8 && !video.seeking && !video.paused) {
-        triggerFallback("Video frame capture failed — switched to native video");
+        triggerFallback("the picture couldn't be read", true);
       }
       return;
     }
@@ -696,7 +712,7 @@ async function startWebGL2Enhancer(
 
   const frame: VideoFrameRequestCallback = () => {
     if (!running) return;
-    if (!document.hidden) process();
+    if (!document.hidden && !poppedOut(video)) process();
     if (running) frameToken = scheduleFrame(video, frame);
   };
 
@@ -714,11 +730,12 @@ async function startWebGL2Enhancer(
   };
   const onContextLost = (e: Event) => {
     e.preventDefault();
-    triggerFallback("WebGL context lost — switched to native video");
+    triggerFallback("the graphics driver restarted", true);
   };
 
   video.addEventListener("resize", resized);
   video.addEventListener("seeked", onSeeked);
+  video.addEventListener("leavepictureinpicture", onSeeked);
   canvas.addEventListener("webglcontextlost", onContextLost);
 
   const stop = () => {
@@ -728,6 +745,7 @@ async function startWebGL2Enhancer(
     frameToken = null;
     video.removeEventListener("resize", resized);
     video.removeEventListener("seeked", onSeeked);
+    video.removeEventListener("leavepictureinpicture", onSeeked);
     canvas.removeEventListener("webglcontextlost", onContextLost);
     ro.disconnect();
     clearTimeout(resizeTimer);
@@ -767,7 +785,7 @@ export async function startEnhancer(
   opts: EnhancerOptions = {},
 ): Promise<Enhancer> {
   if (!upscalerAvailable()) {
-    throw new Error("This PC's graphics driver doesn't expose WebGPU or WebGL2");
+    throw new NotPossibleHere("this PC's graphics driver doesn't support it");
   }
 
   // Ensure anonymous CORS mode is configured before any frame texture bind when no media has loaded yet.
@@ -819,7 +837,7 @@ export async function startEnhancer(
   let rbuf = timing ? device.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }) : null;
   let reading = false;
 
-  let mode = startMode;
+  let mode: Exclude<EnhanceMode, "off"> = profile === "adaptive" && opts.startAt ? opts.startAt : startMode;
   let graceUntil = 0;
   let lastStep = 0;
   /** Adaptive: 2× upscaling earned by GPU headroom beyond the conservative sub-900p rule. */
@@ -836,6 +854,8 @@ export async function startEnhancer(
   let pipes: Pipe[] = [];
   let bind: GPUBindGroup | null = null;
   let chain = "";
+  let enlarges = false;
+  let hasRoom = false;
   let w = 0;
   let h = 0;
   /** The video's own size at the last setup. `w`/`h` are clamped to the GPU limit, so they can't be compared against it. */
@@ -913,6 +933,8 @@ export async function startEnhancer(
     }
     pipes = built.pipes;
     chain = built.chain;
+    enlarges = pipes[pipes.length - 1].getOutputTexture().width > w;
+    hasRoom = shouldDouble(native, target, "locked");
     releaseResources(oldPipes, oldInput);
     // Draw at the chain's output size when that's smaller than the screen area: the compositor
     // scales the canvas for free, while a full-screen 4K render pass costs a real GPU slice.
@@ -964,10 +986,10 @@ export async function startEnhancer(
       /* ignore */
     }
     if (err instanceof DOMException && err.name === "AbortError") throw err;
-    throw new Error(
+    throw new NotPossibleHere(
       isSecurityOrCorsError(err)
-        ? "Cross-origin stream doesn't allow GPU frame access (CORS)"
-        : "This stream doesn't allow picture processing",
+        ? "this server doesn't let apps read its picture"
+        : "this video can't be read by the graphics chip",
       { cause: err },
     );
   }
@@ -992,10 +1014,10 @@ export async function startEnhancer(
   let lastMediaTime = 0;
   let consecutiveErrors = 0;
 
-  const triggerFallback = (why: string) => {
+  const triggerFallback = (why: string, passing = false) => {
     if (!running) return;
     stop();
-    opts.onFallback?.(why);
+    opts.onFallback?.(why, passing);
   };
 
   const process = () => {
@@ -1009,18 +1031,18 @@ export async function startEnhancer(
     if (stale || vw !== rawW || vh !== rawH) {
       stale = false;
       // Without a chain the canvas would sit over the hidden video with nothing on it.
-      if (!setup()) return triggerFallback("The picture enhancer couldn't restart — switched to native video");
+      if (!setup()) return triggerFallback("it couldn't start again at this size", true);
     }
     try {
       device.queue.copyExternalImageToTexture({ source: video }, { texture: input! }, [w, h]);
       consecutiveErrors = 0;
     } catch (err) {
       if (isSecurityOrCorsError(err)) {
-        triggerFallback("Cross-origin stream blocked GPU access — playing native video");
+        triggerFallback("this server doesn't let apps read its picture");
         return;
       }
       if (++consecutiveErrors >= 8 && !video.seeking && !video.paused) {
-        triggerFallback("Video frame capture failed — switched to native video");
+        triggerFallback("the picture couldn't be read", true);
       }
       return; // a transient frame that can't be read (mid-seek) is skipped
     }
@@ -1110,7 +1132,7 @@ export async function startEnhancer(
         });
     } catch {
       reading = false;
-      triggerFallback("GPU render pass failed — switched to native video");
+      triggerFallback("the graphics chip reported a problem", true);
     }
   };
 
@@ -1247,7 +1269,7 @@ export async function startEnhancer(
     }
     lastMediaTime = meta.mediaTime;
     // Hidden window: nothing to show. Busy GPU: drop this frame rather than queue it.
-    if (document.hidden) {
+    if (document.hidden || poppedOut(video)) {
       // Frames skipped while hidden aren't the GPU falling behind: don't count them.
       winStartMedia = meta.mediaTime;
       winFrames = winSkips = 0;
@@ -1266,14 +1288,16 @@ export async function startEnhancer(
   device.lost
     .then((info) => {
       if (!running) return;
-      triggerFallback(info?.message ? `GPU context lost (${info.message})` : "GPU context lost — switched to native video");
+      console.warn("[enhance] GPU device lost", info?.message);
+      triggerFallback("the graphics driver restarted", true);
     })
     .catch(() => {});
 
   const onUncapturedError = (ev: Event) => {
     if (!running) return;
     const msg = (ev as GPUUncapturedErrorEvent)?.error?.message;
-    triggerFallback(msg ? `GPU error: ${msg}` : "GPU shader error — switched to native video");
+    console.warn("[enhance] GPU error", msg);
+    triggerFallback("the graphics chip reported a problem");
   };
   device.addEventListener?.("uncapturederror", onUncapturedError);
 
@@ -1311,6 +1335,8 @@ export async function startEnhancer(
   // The stream's own resolution changed (an adaptive quality switch).
   video.addEventListener("resize", rebuild);
   video.addEventListener("seeked", onSeeked);
+  // Back from picture-in-picture, perhaps paused: show the frame it is on now.
+  video.addEventListener("leavepictureinpicture", onSeeked);
 
   const stop = () => {
     if (!running) return;
@@ -1319,6 +1345,7 @@ export async function startEnhancer(
     frameToken = null;
     video.removeEventListener("resize", rebuild);
     video.removeEventListener("seeked", onSeeked);
+    video.removeEventListener("leavepictureinpicture", onSeeked);
     device?.removeEventListener?.("uncapturederror", onUncapturedError);
     document.removeEventListener?.("visibilitychange", onVisibility);
     ro.disconnect();
@@ -1357,6 +1384,8 @@ export async function startEnhancer(
       profile,
       strained,
       boosted: boost,
+      enlarges,
+      hasRoom,
     }),
   };
 }

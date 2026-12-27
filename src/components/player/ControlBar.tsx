@@ -1,5 +1,4 @@
 import { useState, type ReactNode, type WheelEvent } from "react";
-import { ENHANCE_MODES } from "../../lib/enhance";
 import { langBase } from "../../lib/subtitles";
 import type { Audio } from "../../lib/settings";
 import type { PlayerController } from "../../player/controller";
@@ -8,6 +7,7 @@ import { AudioToggle } from "../AudioToggle";
 import { Icon } from "../Icon";
 import { TimeReadout } from "../Playhead";
 import type { UnifiedSubTrack } from "../SubtitleSheet";
+import { enhanceStatus, modeName } from "./enhanceWords";
 import type { QuickKind } from "./QuickMenu";
 import { MAX_VOL, TIME_LEFT_KEY, type Sheet } from "./shared";
 import type { useEnhance } from "./useEnhance";
@@ -88,7 +88,7 @@ export function ControlBar({
   quality: number | undefined;
   main?: UnifiedSubTrack;
   second?: UnifiedSubTrack;
-  enh: Pick<ReturnType<typeof useEnhance>, "enhance" | "enhancing" | "enhError">;
+  enh: Pick<ReturnType<typeof useEnhance>, "enhance" | "enhancing" | "enhError" | "enhStats" | "strain">;
   audio?: Audio;
   /** Undefined where picture-in-picture isn't possible. */
   pip?: { on: boolean; toggle: () => void };
@@ -101,7 +101,7 @@ export function ControlBar({
   onFullscreen: () => void;
 }) {
   const { paused, speed } = usePlayerStore(pc.store);
-  const { enhance, enhancing, enhError } = enh;
+  const upscaling = enhanceStatus(enh);
   const badge = subtitleBadge(main, second);
   const lit = (k: QuickKind) => (sheet === k || quick === k ? "on" : "");
   return (
@@ -145,18 +145,12 @@ export function ControlBar({
             onClick={(e) => onQuick("picture", e)}
             aria-haspopup="dialog"
             aria-expanded={quick === "picture"}
-            title={enhancing === "error" && enhError ? `Native fallback: ${enhError}` : "Picture & playback"}
+            title={upscaling ? `Picture · ${modeName(enh.enhance)}: ${upscaling.title}` : "Picture & playback"}
           >
             {quality != null && quality >= 2160 && <span className="q">4K</span>}
-            {enhance !== "off" && (
-              <span
-                className={`enh-dot ${enhancing}`}
-                title={enhancing === "error" ? enhError ?? "Native playback fallback" : (ENHANCE_MODES.find((m) => m.id === enhance) ?? ENHANCE_MODES[0]).name}
-              />
-            )}
+            {upscaling && <span className={`enh-dot ${upscaling.tone} ${enh.enhancing === "starting" ? "starting" : ""}`} aria-hidden />}
             <span>
               {quality ? (quality >= 2160 ? "" : `${quality}p`) : "Auto"}
-              {enhance !== "off" && enhancing === "error" ? " · Native" : ""}
               {speed !== 1 ? ` · ${speed}×` : ""}
             </span>
           </button>

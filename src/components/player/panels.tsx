@@ -11,6 +11,7 @@ import type { SoundEffect } from "../../player/controller";
 import type { MediaDetail } from "../../lib/types";
 import type { StreamCandidate } from "../../sources/types";
 import { Icon } from "../Icon";
+import { enhanceStatus } from "./enhanceWords";
 import { SHORTCUTS, SPEEDS, VIDEO_FITS, levelLabel, volMeter, type EpisodeNav, type PlayerMedia, type Sheet, type SleepTimer, type VideoFit } from "./shared";
 import { SleepMinutes, SleepPresets } from "./sleep";
 import type { useEnhance } from "./useEnhance";
@@ -230,6 +231,21 @@ export function AudioPanel({
   );
 }
 
+/** What the upscaler is doing right now, and a way to try again when it stopped. */
+export function EnhanceStatusNote({ onRetry, ...state }: Parameters<typeof enhanceStatus>[0] & { onRetry: () => void }) {
+  const st = enhanceStatus(state);
+  if (!st) return null;
+  return (
+    <div className={`enh-status ${st.tone}`} role="status">
+      <i className={`enh-dot ${st.tone}`} aria-hidden />
+      <p>
+        <strong>{st.title}</strong> {st.detail}
+      </p>
+      {st.retry && <button type="button" className="enh-retry" onClick={onRetry}>{st.retry}</button>}
+    </div>
+  );
+}
+
 export function PicturePanel({
   isEmbed,
   vivid,
@@ -290,78 +306,55 @@ export function PicturePanel({
   return (
     <div className="ps-section">
       <div className="ps-block">
-        <div className="ps-label">{isEmbed ? "Colour" : <>Enhancement <span className="ps-sub">Anime4K</span></>}</div>
+        <div className="ps-label">{isEmbed ? "Colour" : <>Upscaling <span className="ps-sub">Anime4K</span></>}</div>
         {isEmbed ? (
           <>
-            <button className={`opt big ${vivid ? "on" : ""}`} onClick={() => setVivid((x) => !x)}>
+            <button className={`opt big ${vivid ? "on" : ""}`} aria-pressed={vivid} onClick={() => setVivid((x) => !x)}>
               <span>Vivid</span>
               <small>Richer colour and contrast for this server</small>
             </button>
-            <p className="ps-note">Anime4K upscaling needs a stream AbixCine decodes itself: your files, Jellyfin or a direct server. This one plays inside its own sealed player.</p>
+            <p className="ps-note">Upscaling needs a stream AbixCine plays itself: your files, Jellyfin or a direct server. This one plays inside its own sealed player.</p>
           </>
         ) : !upscalerAvailable() ? (
-          <p className="ps-note">Your graphics driver doesn't expose WebGPU or WebGL2 shaders, which picture enhancement needs. Playing native video.</p>
+          <p className="ps-note">Not possible on this PC: its graphics driver doesn't support it. The original picture plays.</p>
         ) : (
           <>
-            {enhancing === "error" && (
-              <div className="ps-note" role="status">
-                <strong>Playing native video</strong> — {enhError ?? "GPU enhancement unavailable for this stream."}{" "}
-                <button type="button" className="linkish" onClick={retryEnhance}>
-                  Try again
-                </button>
-              </div>
-            )}
-            {enhancing === "on" && strain && (
-              <div className="ps-note" role="status">
-                <strong>GPU is behind</strong> — {strain}. Your mode is kept; pick a lighter one or turn on Adapt to GPU
-                if playback stutters.
-              </div>
-            )}
-            {enhance !== "off" && (
-              <button
-                className={`opt ${profile === "adaptive" ? "on" : ""}`}
-                aria-pressed={profile === "adaptive"}
-                onClick={() => setProfile(profile === "adaptive" ? "locked" : "adaptive")}
-              >
-                <span>Adapt to GPU</span>
-                <small>
-                  {profile === "adaptive"
-                    ? enhStats?.boosted
-                      ? "On · GPU has room: added 2× upscaling. Eases off again if it gets busy"
-                      : "On · steps the picture up when your GPU has room and down when it's busy, never past your mode"
-                    : "Off · always your chosen mode, upscaled to the screen. Busy GPUs are reported, not overridden"}
-                </small>
-              </button>
-            )}
-            {enhancing === "on" && (
-              <button className={`opt ${comparing ? "on" : ""}`} onClick={() => setCompareAt((x) => (x == null ? 50 : null))}>
-                <span>Before / after</span>
-                <small>{comparing ? "Drag the line across the picture · tap again to hide" : "Split the picture: original on the left, Anime4K on the right"}</small>
-              </button>
-            )}
+            <EnhanceStatusNote {...{ enhance, enhancing, enhError, enhStats, strain }} onRetry={retryEnhance} />
             <div className="opt-list">
               {ENHANCE_MODES.map((m) => (
-                <button key={m.id} className={`opt big ${enhance === m.id ? "on" : ""}`} onClick={() => pickEnhance(m.id)}>
-                  <span>{m.name}{m.heavy && <em className="heavy">GPU heavy</em>}</span>
-                  <small>
-                    {enhance === m.id && enhancing === "starting"
-                      ? "Compiling shaders…"
-                      : enhance === m.id && enhancing === "error"
-                        ? `Fallback to native video (${enhError ?? "unavailable on this stream"})`
-                        : enhance === m.id && enhStats
-                          ? `${enhStats.mode !== m.id ? `Eased to ${ENHANCE_MODES.find((x) => x.id === enhStats.mode)?.name} · ` : ""}${enhStats.chain} · ${enhStats.gpuMs} ms per frame${enhStats.skipped ? ` · ${enhStats.skipped} frames skipped` : ""}`
-                          : m.hint}
-                  </small>
+                <button key={m.id} className={`opt big ${enhance === m.id ? "on" : ""}`} aria-pressed={enhance === m.id} onClick={() => pickEnhance(m.id)}>
+                  <span>{m.name}</span>
+                  <small>{m.hint}</small>
                 </button>
               ))}
             </div>
+            {enhancing === "on" && (
+              <button className={`opt big ${comparing ? "on" : ""}`} aria-pressed={comparing} onClick={() => setCompareAt((x) => (x == null ? 50 : null))}>
+                <span>Before and after</span>
+                <small>{comparing ? "Drag the line across the picture. Press again to hide it" : "Original on the left, upscaled on the right"}</small>
+              </button>
+            )}
+            {enhance !== "off" && (
+              <button
+                className={`opt big ${profile === "adaptive" ? "on" : ""}`}
+                aria-pressed={profile === "adaptive"}
+                onClick={() => setProfile(profile === "adaptive" ? "locked" : "adaptive")}
+              >
+                <span>Ease off when the PC is busy</span>
+                <small>
+                  {profile === "adaptive"
+                    ? "On. Keeps the film smooth: steps down when the graphics chip is behind, and back up when it has room"
+                    : "Off. Always your chosen mode, even if the film stutters"}
+                </small>
+              </button>
+            )}
           </>
         )}
       </div>
       {!isEmbed && (
         <div className="ps-block">
           <div className="ps-label">Room</div>
-          <button className={`opt ${cinemaGlow ? "on" : ""}`} onClick={() => updateSettings({ cinemaGlow: !cinemaGlow })} aria-pressed={cinemaGlow}>
+          <button className={`opt big ${cinemaGlow ? "on" : ""}`} onClick={() => updateSettings({ cinemaGlow: !cinemaGlow })} aria-pressed={cinemaGlow}>
             <span>Cinema glow</span>
             <small>The black bars around a widescreen or 4:3 picture take the colour of its edges</small>
           </button>

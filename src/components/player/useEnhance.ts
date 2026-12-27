@@ -1,13 +1,22 @@
 /**
- * Anime4K picture enhancement (lib/enhance) for the player: the chosen mode, the running
+ * Anime4K upscaling (lib/enhance) for the player: the chosen mode, the running
  * enhancer's lifecycle and stats, the before/after compare line, and the CSS "vivid" lift
  * used for embeds (whose pixels are cross-origin). Split out of Player.tsx (PERF-06).
  */
 import { useEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
-import { ENHANCE_MODES, startEnhancer, type EnhanceMode, type EnhanceProfile, type Enhancer, type EnhancerStats } from "../../lib/enhance";
+import { NotPossibleHere, startEnhancer, type EnhanceMode, type EnhanceProfile, type Enhancer, type EnhancerStats } from "../../lib/enhance";
+import { modeName } from "./enhanceWords";
 import { ENHANCE_KEY, loadEnhance } from "./shared";
 
-export type EnhanceState = "idle" | "starting" | "on" | "error";
+/** resting: stopped for now, starts again by itself. error: this video or this PC can't do it. */
+export type EnhanceState = "idle" | "starting" | "on" | "resting" | "error";
+
+/** A graphics chip that couldn't keep up even with the lightest mode is left alone this long, then twice as long. */
+export const REST_MS = 60_000;
+const REST_MAX_MS = 600_000;
+/** A fault that passes (the driver restarted, the PC woke up): try again soon, a few times. */
+export const PASSING_MS = 3_000;
+export const PASSING_TRIES = 3;
 
 const PROFILE_KEY = "abx.enhance.profile";
 
@@ -29,7 +38,7 @@ export function useEnhance(opts: {
   isEmbed: boolean;
   /** A local file is being converted: nothing to enhance yet. */
   preparingLocal: boolean;
-  /** Poll live GPU stats only while the Picture settings panel is visible. */
+  /** A picture menu is open and shows what the upscaler is doing. */
   statsActive?: boolean;
   flash: (msg: string) => void;
 }) {
@@ -40,10 +49,12 @@ export function useEnhance(opts: {
 
   const [enhance, setEnhance] = useState<EnhanceMode>(loadEnhance);
   const [profile, setProfileState] = useState<EnhanceProfile>(loadProfile);
-  /** Locked profile: why the GPU is behind right now (null when it keeps up). */
-  const [strain, setStrain] = useState<string | null>(null);
-  /** Bumped by "Try again" to restart the chosen mode after a fallback. */
+  /** Locked profile: the GPU is behind right now. */
+  const [strain, setStrain] = useState(false);
+  /** Bumped by every new try of the same mode on the same stream. */
   const [attempt, setAttempt] = useState(0);
+  /** What was tried for this mode and stream so far; `light`: begin at the lightest mode and climb. */
+  const run = useRef({ of: "", rests: 0, passing: 0, light: false });
   const [enhancing, setEnhancing] = useState<EnhanceState>("idle");
   /**
    * Before/after: the upscaled canvas sits exactly over the video, so clipping it shows the original
@@ -71,76 +82,99 @@ export function useEnhance(opts: {
   const pickEnhance = (m: EnhanceMode) => {
     setEnhError(null);
     setEnhance(m);
-    // Picking the mode that fell back is a request to try it again.
-    if (m === enhance && enhancing === "error") setAttempt((n) => n + 1);
+    // Picking the mode that stopped is a request to try it again.
+    if (m === enhance && (enhancing === "error" || enhancing === "resting")) retryEnhance();
     try { localStorage.setItem(ENHANCE_KEY, m); } catch { /* ignore */ }
   };
   const setProfile = (p: EnhanceProfile) => {
     setProfileState(p);
     try { localStorage.setItem(PROFILE_KEY, p); } catch { /* ignore */ }
   };
-  const retryEnhance = () => setAttempt((n) => n + 1);
+  const retryEnhance = () => {
+    run.current.of = "";
+    setAttempt((n) => n + 1);
+  };
   useEffect(() => {
     try { localStorage.setItem("abx.vivid", vivid ? "1" : "0"); } catch { /* ignore */ }
   }, [vivid]);
 
   useEffect(() => {
     const v = video.current, c = canvas.current;
-    setStrain(null);
+    setStrain(false);
     if (enhance === "off" || isEmbed || preparingLocal || !v || !c) {
       setEnhancing("idle");
       setEnhError(null);
       setEnhStats(null);
       return;
     }
+    const of = `${enhance}|${profile}|${sourceUrl}|${videoGen}`;
+    if (run.current.of !== of) run.current = { of, rests: 0, passing: 0, light: false };
     const flash = (msg: string) => flashRef.current(msg);
     const ac = new AbortController();
     let stopped = false;
     let eng: Enhancer | null = null;
+    let timer: number | undefined;
     setEnhancing("starting");
     setEnhError(null);
+
+    const end = (state: EnhanceState, why: string) => {
+      eng?.stop();
+      eng = null;
+      setEnhancing(state);
+      setEnhError(why);
+      setEnhStats(null);
+    };
+    const again = () => {
+      if (stopped) return;
+      window.clearTimeout(timer);
+      setAttempt((n) => n + 1);
+    };
+    /**
+     * Even the lightest mode was too much. The viewer still wants upscaling, and what the chip can do
+     * changes with the video's size and speed and with what else the PC is doing: so this is a pause,
+     * not the end. Trying again begins at the lightest mode, or every try would stutter.
+     */
+    const rest = () => {
+      const r = run.current;
+      if (!r.rests) flash("Upscaling is taking a break: the graphics chip can't keep up");
+      r.light = true;
+      end("resting", "The graphics chip can't keep up with this video. It starts again by itself.");
+      timer = window.setTimeout(again, Math.min(REST_MAX_MS, REST_MS * 2 ** r.rests++));
+      v.addEventListener("resize", again, { once: true });
+      v.addEventListener("ratechange", again, { once: true });
+    };
+    const refresh = () => setEnhStats(eng?.stats() ?? null);
+
     startEnhancer(v, c, enhance, {
       signal: ac.signal,
       profile,
-      // Locked: the mode stays; tell the viewer why playback may stutter, and when it recovers.
-      onStrain: (behind, why) => {
+      startAt: run.current.light ? "clarity" : undefined,
+      // Locked: the mode stays; say once why playback may stutter.
+      onStrain: (behind) => {
         if (stopped) return;
-        setStrain(behind ? why : null);
-        if (behind) flash(`GPU is behind (${why}). Keeping ${ENHANCE_MODES.find((m) => m.id === enhance)?.name} as you chose`);
+        setStrain(behind);
+        if (behind) flash("The graphics chip is behind, so the film may stutter. Upscaling stays as you chose");
       },
-      // The governor stepped down because the GPU couldn't keep up: say so, and stop if it reached "off".
-      onDowngrade: (to, why) => {
+      // The governor stepped down because the GPU couldn't keep up. Losing only the extra 2× isn't news.
+      onDowngrade: (to) => {
         if (stopped) return;
-        if (to === "off") {
-          eng?.stop();
-          eng = null;
-          setEnhancing("error");
-          setEnhError("GPU couldn't keep up at this resolution — switched to native video");
-          setEnhStats(null);
-          flash("Enhancement turned off: this GPU can't keep up at this size");
+        if (to === "off") return rest();
+        refresh();
+        if (to !== enhance) flash(`Upscaling eased to ${modeName(to)} to keep the film smooth`);
+      },
+      // Back toward the chosen mode, or 2× added on top of it: the picture menu says so, no message needed.
+      onUpgrade: () => {
+        if (!stopped) refresh();
+      },
+      onFallback: (why, passing) => {
+        if (stopped) return;
+        if (passing && run.current.passing++ < PASSING_TRIES) {
+          end("resting", `${why.charAt(0).toUpperCase()}${why.slice(1)}. It starts again in a moment.`);
+          timer = window.setTimeout(again, PASSING_MS);
           return;
         }
-        flash(`Enhancement eased to ${ENHANCE_MODES.find((m) => m.id === to)?.name} (${why})`);
-      },
-      // Headroom: back toward the chosen mode, or 2× upscaling added on top of it.
-      onUpgrade: (to, why) => {
-        if (stopped) return;
-        const st = eng?.stats();
-        flash(
-          st?.boosted && to === enhance
-            ? `GPU has room (${why}): added 2× upscaling`
-            : `Enhancement back up to ${ENHANCE_MODES.find((m) => m.id === to)?.name} (${why})`,
-        );
-      },
-      // Hardware context loss, uncaptured shader error, or CORS taint: fall back to native <video>.
-      onFallback: (why) => {
-        if (stopped) return;
-        eng?.stop();
-        eng = null;
-        setEnhancing("error");
-        setEnhError(why);
-        setEnhStats(null);
-        flash(why);
+        end("error", why);
+        flash(`Upscaling isn't possible here: ${why}`);
       },
     })
       .then((e) => {
@@ -152,22 +186,24 @@ export function useEnhance(opts: {
       })
       .catch((err) => {
         if (stopped || ac.signal.aborted) return;
-        const msg = err?.message ?? String(err);
-        setEnhancing("error");
-        setEnhError(msg);
-        setEnhStats(null);
-        flash(`Enhancement fallback (native video): ${msg}`);
+        console.warn("[enhance] could not start", err);
+        const why = err instanceof NotPossibleHere ? err.message : "the graphics chip couldn't start it";
+        end("error", why);
+        flash(`Upscaling isn't possible here: ${why}`);
       });
     return () => {
       stopped = true;
       ac.abort();
+      window.clearTimeout(timer);
+      v.removeEventListener("resize", again);
+      v.removeEventListener("ratechange", again);
       if (engRef.current === eng) engRef.current = null;
       eng?.stop();
       setEnhStats(null);
     };
   }, [enhance, profile, attempt, sourceUrl, videoGen, isEmbed, preparingLocal]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Live stats for the Picture panel ONLY while that panel is open — prevents 1 Hz full-Player re-renders.
+  // Live state only while a picture menu shows it: it re-renders the whole player once a second.
   useEffect(() => {
     if (!statsActive || enhancing !== "on") return;
     const sync = () => {

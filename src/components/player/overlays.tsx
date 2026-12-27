@@ -30,7 +30,7 @@ export function LoadingCard({ rebuffer, stage, percent, sub, onNextServer }: Loa
               aria-valuemax={100}
               aria-valuenow={Math.round(percent)}
             >
-              <span style={{ width: `${Math.min(100, Math.max(0, percent))}%` }} />
+              <span style={{ transform: `scaleX(${Math.min(100, Math.max(0, percent)) / 100})` }} />
             </div>
           )}
           {sub != null && <span className="pload-sub">{sub}</span>}
@@ -61,12 +61,12 @@ interface CompareDividerProps {
   setAt: Dispatch<SetStateAction<number | null>>;
 }
 
-/** Before and after of the picture enhancement. The split itself is the canvas's clip-path in Player. */
+/** Before and after of the upscaling. The split itself is the canvas's clip-path in Player. */
 export function CompareDivider({ at, onDrag, setAt }: CompareDividerProps) {
   return (
     <div className="compare" style={{ ["--at" as string]: `${at}%` }} onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
       <span className="compare-tag left">Original</span>
-      <span className="compare-tag right">Anime4K</span>
+      <span className="compare-tag right">Upscaled</span>
       <div
         className="compare-handle"
         role="slider"

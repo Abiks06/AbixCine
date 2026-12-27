@@ -1,11 +1,13 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, type CSSProperties, type ReactNode } from "react";
 import type { AudioFx } from "../../lib/audioFx";
 import type { SoundEffect } from "../../player/controller";
-import { ENHANCE_MODES, upscalerAvailable, type EnhanceMode } from "../../lib/enhance";
+import { ENHANCE_MODES, upscalerAvailable } from "../../lib/enhance";
 import type { Audio } from "../../lib/settings";
 import type { UnifiedSubTrack } from "../SubtitleSheet";
 import { Icon } from "../Icon";
+import { EnhanceStatusNote } from "./panels";
 import { SPEEDS, levelLabel, type Sheet } from "./shared";
+import type { useEnhance } from "./useEnhance";
 
 /**
  * Small menus above the control bar for the things viewers change mid-film: which subtitles and
@@ -13,6 +15,20 @@ import { SPEEDS, levelLabel, type Sheet } from "./shared";
  * click away ("More"), so a two-second change never covers the film.
  */
 export type QuickKind = Extract<Sheet, "subtitles" | "audio" | "picture">;
+
+/** How long a closing menu takes to fade (styles/player.css, pquick-out). */
+export const QUICK_OUT_MS = 120;
+
+/**
+ * Where a menu goes: over the button it belongs to, inside the bar, growing out of that button.
+ * `bar` and `button` are their places on screen.
+ */
+export function quickPlace(bar: { right: number; width: number }, button: { left: number; width: number }, menuWidth = 340): { right: number; originX: number } {
+  const w = Math.min(menuWidth, bar.width);
+  const fromRight = bar.right - (button.left + button.width / 2);
+  const right = Math.round(Math.max(0, Math.min(bar.width - w, fromRight - w / 2)));
+  return { right, originX: Math.round(w - (fromRight - right)) };
+}
 
 /** How many tracks a quick menu lists before it hands over to the full panel. */
 const MAX_TRACKS = 6;
@@ -25,7 +41,15 @@ export function quickTracks<T extends { id: string | number }>(tracks: readonly 
   return chosen ? [...head.slice(0, max - 1), chosen] : head;
 }
 
-function Frame({ label, onClose, onMore, children }: { label: string; onClose: (restoreFocus: boolean) => void; onMore: () => void; children: ReactNode }) {
+interface FrameProps {
+  place?: { right: number; originX: number };
+  /** On its way out: only the fade is left, nothing in it can be used. */
+  closing?: boolean;
+  onClose: (restoreFocus: boolean) => void;
+  onMore: () => void;
+}
+
+function Frame({ label, place, closing, onClose, onMore, children }: FrameProps & { label: string; children: ReactNode }) {
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = box.current;
@@ -34,7 +58,9 @@ function Frame({ label, onClose, onMore, children }: { label: string; onClose: (
   return (
     <div
       ref={box}
-      className="pquick"
+      className={`pquick ${closing ? "out" : ""}`}
+      style={place && ({ "--pq-right": `${place.right}px`, "--pq-from": `${place.originX}px` } as CSSProperties)}
+      {...(closing ? { inert: "" } : {})}
       role="dialog"
       aria-label={label}
       onClick={(e) => e.stopPropagation()}
@@ -64,6 +90,8 @@ function Frame({ label, onClose, onMore, children }: { label: string; onClose: (
 
 export function QuickMenu({
   kind,
+  place,
+  closing,
   onClose,
   onMore,
   subTracks,
@@ -80,8 +108,7 @@ export function QuickMenu({
   onAudioTrack,
   audioFx,
   onAudioFx,
-  enhance,
-  onEnhance,
+  enh,
   speed,
   onSpeed,
   levels,
@@ -89,8 +116,6 @@ export function QuickMenu({
   onLevel,
 }: {
   kind: QuickKind;
-  onClose: (restoreFocus: boolean) => void;
-  onMore: () => void;
   subTracks: UnifiedSubTrack[];
   selectedSub: string | null;
   onSub: (id: string | null) => void;
@@ -105,17 +130,17 @@ export function QuickMenu({
   onAudioTrack: (id: number) => void;
   audioFx: AudioFx;
   onAudioFx: (k: SoundEffect) => void;
-  enhance: EnhanceMode;
-  onEnhance: (m: EnhanceMode) => void;
+  enh: Pick<ReturnType<typeof useEnhance>, "enhance" | "pickEnhance" | "enhancing" | "enhError" | "enhStats" | "strain" | "retryEnhance">;
   speed: number;
   onSpeed: (n: number) => void;
   levels: { height: number; width?: number }[];
   level: number;
   onLevel: (i: number) => void;
-}) {
+} & FrameProps) {
+  const frame = { place, closing, onClose, onMore };
   if (kind === "subtitles") {
     return (
-      <Frame label="Subtitles" onClose={onClose} onMore={onMore}>
+      <Frame label="Subtitles" {...frame}>
         <div className="ps-label">Subtitles</div>
         <div className="opt-list">
           <button className={`opt ${selectedSub == null ? "on" : ""}`} aria-pressed={selectedSub == null} onClick={() => onSub(null)}><span>Off</span></button>
@@ -141,7 +166,7 @@ export function QuickMenu({
   }
   if (kind === "audio") {
     return (
-      <Frame label="Audio" onClose={onClose} onMore={onMore}>
+      <Frame label="Audio" {...frame}>
         {audio && onAudio && (
           <>
             <div className="ps-label">Audio</div>
@@ -179,7 +204,7 @@ export function QuickMenu({
     );
   }
   return (
-    <Frame label="Picture" onClose={onClose} onMore={onMore}>
+    <Frame label="Picture" {...frame}>
       {levels.length > 1 && (
         <>
           <div className="ps-label">Quality</div>
@@ -197,10 +222,11 @@ export function QuickMenu({
       </div>
       {upscalerAvailable() && (
         <>
-          <div className="ps-label">Enhancement</div>
+          <div className="ps-label">Upscaling</div>
+          <EnhanceStatusNote enhance={enh.enhance} enhancing={enh.enhancing} enhError={enh.enhError} enhStats={enh.enhStats} strain={enh.strain} onRetry={enh.retryEnhance} />
           <div className="opt-list">
-            {ENHANCE_MODES.filter((m) => !m.heavy || m.id === enhance).map((m) => (
-              <button key={m.id} className={`opt ${enhance === m.id ? "on" : ""}`} aria-pressed={enhance === m.id} title={m.hint} onClick={() => onEnhance(m.id)}>
+            {ENHANCE_MODES.filter((m) => !m.heavy || m.id === enh.enhance).map((m) => (
+              <button key={m.id} className={`opt ${enh.enhance === m.id ? "on" : ""}`} aria-pressed={enh.enhance === m.id} title={m.hint} onClick={() => enh.pickEnhance(m.id)}>
                 <span>{m.name}</span>
               </button>
             ))}

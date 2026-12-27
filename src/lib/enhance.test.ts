@@ -299,7 +299,7 @@ describe("video upscaler lifecycle & hardware fallback", () => {
     const video = makeFakeVideo({ readyState: 4, width: 1280, height: 720 });
     const canvas = makeWebGL2Canvas({ throwSecurityOnUpload: true });
 
-    await expect(startEnhancer(video, canvas, "clarity")).rejects.toThrow(/CORS/i);
+    await expect(startEnhancer(video, canvas, "clarity")).rejects.toThrow(/server doesn't let apps read/);
   });
 
   it("retries a first upload that fails for want of a decoded frame instead of falling back", async () => {
@@ -317,7 +317,7 @@ describe("video upscaler lifecycle & hardware fallback", () => {
     const video = makeFakeVideo({ readyState: 4, width: 1280, height: 720 });
     const canvas = makeWebGL2Canvas({ failUploads: 99 });
 
-    await expect(startEnhancer(video, canvas, "a")).rejects.toThrow(/picture processing/);
+    await expect(startEnhancer(video, canvas, "a")).rejects.toThrow(/can't be read/);
   });
 
   it("detects runtime WebGL context loss, tears down the shader canvas, and invokes onFallback", async () => {
@@ -329,7 +329,7 @@ describe("video upscaler lifecycle & hardware fallback", () => {
     expect(video.activeCallbackCount()).toBe(1);
 
     canvas.loseContext();
-    expect(onFallback).toHaveBeenCalledWith(expect.stringMatching(/context lost/i));
+    expect(onFallback).toHaveBeenCalledWith(expect.stringMatching(/driver restarted/), true);
     expect(video.activeCallbackCount()).toBe(0);
     expect(canvas.width).toBe(0);
     expect(canvas.height).toBe(0);
@@ -509,7 +509,7 @@ describe("upscale decision per profile", () => {
   });
 });
 
-describe("adaptive ladder (Adapt to GPU)", () => {
+describe("adaptive ladder (Ease off when the PC is busy)", () => {
   it("steps back up one rung at a time toward the chosen mode, never past it", () => {
     expect(stepToward("aa", "clarity")).toBe("a");
     expect(stepToward("aa", "a")).toBe("aa");

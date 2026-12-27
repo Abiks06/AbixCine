@@ -12,11 +12,13 @@ import {
   loadingStage,
   nextSpeed,
   pickNextServer,
+  returnFocus,
   saveSessionMute,
   scrubPoint,
   shouldHandlePlainVideoError,
   showsSpinner,
   upNextVisible,
+  usedKeyboardLast,
   wheelVolumeSteps,
   type WheelState,
 } from "./playerControls";
@@ -344,5 +346,32 @@ describe("input modality (Space after clicking a player button)", () => {
     }
     expect(isKeyboardFocused(btn)).toBe(fv);
     btn.remove();
+  });
+
+  /** Chromium says yes to :focus-visible for every focused button once a key is pressed. */
+  const focusVisible = (el: HTMLElement) => ((el.matches = () => true), el);
+
+  it("a menu closed with Escape gives focus back as the kind it was: clicked stays clicked", () => {
+    const btn = focusVisible(make("<button>Picture</button>"));
+    window.dispatchEvent(new Event("pointerdown"));
+    btn.focus();
+    btn.blur();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    returnFocus(btn, false);
+    expect(document.activeElement).toBe(btn);
+    expect(isKeyboardFocused(btn)).toBe(false);
+    returnFocus(btn, true);
+    expect(isKeyboardFocused(btn)).toBe(true);
+  });
+
+  it("clicking the button that already has keyboard focus makes it a clicked one", () => {
+    const btn = focusVisible(make("<button>Fullscreen</button>"));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab" }));
+    btn.focus();
+    expect(isKeyboardFocused(btn)).toBe(true);
+    expect(usedKeyboardLast()).toBe(true);
+    btn.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    expect(isKeyboardFocused(btn)).toBe(false);
+    expect(usedKeyboardLast()).toBe(false);
   });
 });

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { useDownloadPace } from "../lib/downloadPace";
 import { normalizeVideoResolution } from "../lib/downloadRank";
 import { useOnlineStatus } from "../lib/online";
-import { loadingStage, pickNextServer, showsSpinner, wheelVolumeSteps, type WheelState } from "../lib/playerControls";
+import { loadingStage, pickNextServer, returnFocus, showsSpinner, usedKeyboardLast, wheelVolumeSteps, type WheelState } from "../lib/playerControls";
 import { type Audio, useSettings } from "../lib/settings";
 import { showKeyFor } from "../lib/showSpeed";
 import type { Media, MediaDetail } from "../lib/types";
@@ -14,6 +14,7 @@ import { usePlayerStore } from "../player/usePlayerStore";
 import { isBelowHd } from "../sources/hd";
 import type { SourceSession } from "../sources/session";
 import { candKey, type StreamCandidate } from "../sources/types";
+import { Art } from "./Art";
 import { Icon } from "./Icon";
 import { createHoverStore, usePlayhead } from "./Playhead";
 import { SubtitleOverlay } from "./SubtitleOverlay";
@@ -23,7 +24,7 @@ import { EndCards } from "./player/EndCards";
 import { SkipBadge, Toast } from "./player/Feedback";
 import { CompareDivider, LoadingCard } from "./player/overlays";
 import { FailureCard, OfflineCard, ShortcutsDialog } from "./player/panels";
-import { QuickMenu, type QuickKind } from "./player/QuickMenu";
+import { QUICK_OUT_MS, QuickMenu, quickPlace, type QuickKind } from "./player/QuickMenu";
 import { ScrubBar } from "./player/ScrubBar";
 import { EMBED_HELP_MS, SLOW_MS, VIDEO_FITS, bufferedAhead, type EpisodeNav, type PlayerMedia, type Sheet, type VideoFit } from "./player/shared";
 import { EpisodeSheet, ServerSheet } from "./player/sheets";
@@ -38,6 +39,7 @@ import { useEnhance } from "./player/useEnhance";
 import { useMediaSession } from "./player/useMediaSession";
 import { useScrub } from "./player/useScrub";
 import { useSkip } from "./player/useSkip";
+import { useLinger } from "./player/useLinger";
 import { useFileDrop, useStageClicks } from "./player/useStage";
 import { useSubtitles } from "./player/useSubtitles";
 
@@ -147,10 +149,11 @@ export function Player(props: Props) {
   const [sheet, setSheet] = useState<Sheet | null>(null);
   /** Small menu above the control bar (player/QuickMenu.tsx). The side panel replaces it. */
   const [quick, setQuick] = useState<QuickKind | null>(null);
-  const quickBtn = useRef<HTMLElement | null>(null);
+  const quickShown = useLinger(quick, QUICK_OUT_MS);
+  const quickBtn = useRef<{ el: HTMLElement; byKey: boolean; place?: { right: number; originX: number } } | null>(null);
   const closeQuick = useCallback((restoreFocus = false) => {
     setQuick(null);
-    if (restoreFocus) quickBtn.current?.focus({ preventScroll: true });
+    if (restoreFocus) returnFocus(quickBtn.current?.el, !!quickBtn.current?.byKey);
   }, []);
   useEffect(() => {
     if (sheet || isEmbed) setQuick(null);
@@ -159,7 +162,9 @@ export function Player(props: Props) {
   /** Control-bar buttons: the quick menu first; with the side panel open they switch its tab. */
   const openQuick = (k: QuickKind, e: { currentTarget: HTMLElement }) => {
     if (sheet) return openSheet(k);
-    quickBtn.current = e.currentTarget;
+    const el = e.currentTarget;
+    const bar = el.closest(".pbot")?.getBoundingClientRect();
+    quickBtn.current = { el, byKey: usedKeyboardLast(), place: bar && quickPlace(bar, el.getBoundingClientRect()) };
     setQuick((x) => (x === k ? null : k));
   };
 
@@ -196,7 +201,7 @@ export function Player(props: Props) {
     videoGen: s.videoGen,
     isEmbed,
     preparingLocal: preparing === "local",
-    statsActive: sheet === "picture",
+    statsActive: sheet === "picture" || quick === "picture",
     flash: pc.notify,
   });
 
@@ -403,6 +408,13 @@ export function Player(props: Props) {
             />
           </>
         )}
+        {/* The title's own picture, as the screen before this one left it, until the film's first
+            frame is there: the way in never cuts to black. */}
+        {media && (media.backdrop || media.hue != null) && (
+          <div className={`popen ${started ? "gone" : ""}`} aria-hidden>
+            <Art media={{ hue: 0, ...media, key: media.key ?? title }} variant="backdrop" hd eager />
+          </div>
+        )}
         {spinner && (
           // Before the first frame: a card that says what is loading and from where. A rebuffer
           // mid-film: only the ring and a word, shown after a beat so short stalls don't flash.
@@ -494,12 +506,14 @@ export function Player(props: Props) {
                 />
               }
               menu={
-                quick && (
+                quickShown && (
                   <QuickMenu
-                    key={quick}
-                    kind={quick}
+                    key={quickShown}
+                    kind={quickShown}
+                    place={quickBtn.current?.place}
+                    closing={!quick}
                     onClose={closeQuick}
-                    onMore={() => setSheet(quick)}
+                    onMore={() => setSheet(quickShown)}
                     subTracks={subs.subTracks}
                     selectedSub={subs.selectedSub}
                     onSub={subs.chooseSub}
@@ -514,8 +528,7 @@ export function Player(props: Props) {
                     onAudioTrack={(id) => pc.setAudioTrack(id)}
                     audioFx={s.audioFx}
                     onAudioFx={(k) => pc.toggleAudioFx(k)}
-                    enhance={enh.enhance}
-                    onEnhance={enh.pickEnhance}
+                    enh={enh}
                     speed={s.speed}
                     onSpeed={pc.setSpeed}
                     levels={s.levels}
