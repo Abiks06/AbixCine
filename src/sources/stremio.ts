@@ -3,6 +3,7 @@ import { resolveAnimeIdsSync } from "../lib/animeMapping";
 import {
   checkDebridInstantCache,
   loadDebridConfig,
+  moveOldDebridKey,
   resolveDebridStream,
   toMagnetUri,
   type DebridConfig,
@@ -356,7 +357,6 @@ function readStoredState(): StremioStorageState {
         : [];
       return {
         addons,
-        debrid: rec.debrid ?? undefined,
         torrentMode: Boolean(rec.torrentMode),
       };
     }
@@ -385,7 +385,7 @@ export function getStremioConfig(override?: Partial<Settings> & StremioSettingsO
       ? override.stremio.debrid
       : override?.debrid !== undefined
         ? override.debrid
-        : stored.debrid ?? loadDebridConfig();
+        : loadDebridConfig();
   const torrentMode =
     override?.stremio?.torrentMode !== undefined
       ? Boolean(override.stremio.torrentMode)
@@ -395,13 +395,13 @@ export function getStremioConfig(override?: Partial<Settings> & StremioSettingsO
   return { addons, debrid, torrentMode };
 }
 
-export function updateStremioConfig(patch: Partial<StremioStorageState>): StremioStorageState {
+export function updateStremioConfig(patch: Partial<Omit<StremioStorageState, "debrid">>): StremioStorageState {
+  moveOldDebridKey();
   const prev = readStoredState();
   const next: StremioStorageState = {
     addons: patch.addons !== undefined
       ? patch.addons.map(sanitizeAddonConfig).filter((a): a is StremioAddonConfig => a !== null)
       : prev.addons,
-    debrid: patch.debrid !== undefined ? patch.debrid : prev.debrid,
     torrentMode: patch.torrentMode !== undefined ? Boolean(patch.torrentMode) : prev.torrentMode,
   };
   writeStoredState(next);

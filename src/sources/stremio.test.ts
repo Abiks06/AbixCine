@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { loadDebridConfig, saveDebridConfig } from "../lib/debrid";
 import { getSettings } from "../lib/settings";
 import type { MediaDetail, PlaybackRequest } from "../lib/types";
 import { httpFetch, unwrapProxyUrl } from "./native";
@@ -105,6 +106,23 @@ describe("fetchStremioManifest & addon storage", () => {
       enabled: true,
       types: ["movie", "series", "anime"],
     });
+  });
+
+  it("uses the Debrid key from Settings, and takes over one an early version kept with the add-ons", () => {
+    const old = { provider: "torbox", apiKey: "old", enabled: true };
+    const keep = (debrid: unknown) => localStorage.setItem(STREMIO_STORAGE_KEY, JSON.stringify({ addons: [], torrentMode: true, debrid }));
+    keep(old);
+    expect(getStremioConfig().debrid).toEqual(old);
+    expect(loadDebridConfig()).toEqual(old); // so Settings shows it, and can remove it
+    expect(localStorage.getItem(STREMIO_STORAGE_KEY)).not.toContain("old");
+    expect(getStremioConfig().torrentMode).toBe(true);
+    saveDebridConfig(null);
+    expect(getStremioConfig().debrid).toBeNull();
+
+    saveDebridConfig({ provider: "realdebrid", apiKey: "new" });
+    keep(old);
+    expect(getStremioConfig().debrid).toMatchObject({ provider: "realdebrid", apiKey: "new" });
+    expect(localStorage.getItem(STREMIO_STORAGE_KEY)).not.toContain("old");
   });
 
   it("rejects invalid manifests and respects AbortSignal", async () => {

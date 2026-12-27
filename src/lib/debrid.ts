@@ -1015,7 +1015,26 @@ export async function checkDebridKey(provider: DebridProvider, apiKey: string, s
   }
 }
 
+/** Early versions kept the key among the add-ons' settings, where it was used in place of the one in Settings. */
+const OLD_HOME = "abx.stremio.v1";
+
+/** Moves a key left there to where Settings shows it, unless a newer one is there already. */
+export function moveOldDebridKey(): void {
+  try {
+    const old = JSON.parse(globalThis.localStorage?.getItem(OLD_HOME) ?? "null") as { debrid?: Partial<DebridConfig> | null } | null;
+    if (!old || Array.isArray(old) || !("debrid" in old)) return;
+    const { debrid, ...rest } = old;
+    if (debrid?.provider && typeof debrid.apiKey === "string" && globalThis.localStorage.getItem(DEBRID_STORAGE_KEY) === null) {
+      globalThis.localStorage.setItem(DEBRID_STORAGE_KEY, JSON.stringify(debrid));
+    }
+    globalThis.localStorage.setItem(OLD_HOME, JSON.stringify(rest));
+  } catch {
+    /* ignore storage errors */
+  }
+}
+
 export function loadDebridConfig(): DebridConfig | null {
+  moveOldDebridKey();
   try {
     const raw = globalThis.localStorage?.getItem(DEBRID_STORAGE_KEY);
     if (!raw) return null;
