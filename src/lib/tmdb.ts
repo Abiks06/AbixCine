@@ -360,7 +360,7 @@ export async function loadWatchProviders(kind: "movie" | "tv", limit = 16): Prom
         .map((p) => ({ p, order: p.display_priorities?.[r] ?? p.display_priority ?? 999 }))
         .sort((a, b) => a.order - b.order)
         // Channel add-ons ("Netflix basic with Ads", "… Amazon Channel") repeat a service already listed.
-        .filter(({ p }) => !/ (with ads|amazon channel|apple tv channel|roku premium channel)$/i.test(p.provider_name))
+        .filter(({ p }) => !!p.provider_name && !/ (with ads|amazon channel|apple tv channel|roku premium channel)$/i.test(p.provider_name))
         .slice(0, limit)
         .map(({ p }) => ({ id: p.provider_id, name: p.provider_name, ...(p.logo_path ? { logo: img(p.logo_path, "w92") } : {}) }));
     };
