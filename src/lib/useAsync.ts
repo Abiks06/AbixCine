@@ -3,7 +3,8 @@ import { useCallback, useEffect, useState } from "react";
 /**
  * Run an async loader whenever `deps` change. Data from the previous deps is dropped right away,
  * so a page never renders title B with title A's details (pass keepPrevious for refreshes of the
- * same view). `reload()` re-runs it (for Retry buttons).
+ * same view). `initialData` is what is already known for these deps: it shows until the loader
+ * answers. `reload()` re-runs it (for Retry buttons).
  */
 export function useAsync<T>(
   fn: () => Promise<T>,
@@ -17,7 +18,7 @@ export function useAsync<T>(
   useEffect(() => {
     let live = true;
     // Background refreshes (same page, newer data) keep showing what's there instead of flashing a skeleton.
-    setState((s) => (opts.keepPrevious ? { data: s.data, loading: true } : { loading: true }));
+    setState((s) => ({ data: opts.keepPrevious ? s.data : opts.initialData, loading: true }));
     fn().then(
       (data) => live && setState({ data, loading: false }),
       (error: unknown) => live && setState({ error: error instanceof Error ? error : new Error(String(error)), loading: false }),
