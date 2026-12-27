@@ -2295,3 +2295,45 @@ fn saving_an_episode_again_removes_only_our_older_copy() {
     assert_eq!(left, ["Film [1080p].en.srt", "Film [1080p].mp4"]);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// The server names its subtitles' languages, and the name becomes part of a file name.
+#[test]
+fn a_subtitle_language_never_leads_out_of_the_films_folder() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let names = ["x\\..\\..\\escaped", "y/../../escaped", "C:\\escaped", "..", "en-US"];
+    std::thread::spawn(move || {
+        for _ in 0..names.len() {
+            let (mut s, _) = listener.accept().unwrap();
+            let _ = s.read(&mut [0u8; 2048]);
+            let body = "WEBVTT\n\n00:01.000 --> 00:02.000\nHello\n";
+            let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    let outer = std::env::temp_dir().join(format!("abx-sub-lang-{}", std::process::id()));
+    let folder = outer.join("Film");
+    std::fs::create_dir_all(&folder).unwrap();
+    let subs: Vec<HlsSubtitleRendition> = names
+        .iter()
+        .enumerate()
+        .map(|(i, lang)| HlsSubtitleRendition {
+            group_id: "s".into(),
+            uri: format!("http://127.0.0.1:{port}/{i}.vtt"),
+            language: Some((*lang).into()),
+            name: None,
+            is_default: false,
+            autoselect: false,
+            forced: false,
+        })
+        .collect();
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let saved = rt.block_on(download_sidecar_subtitles(&folder.join("film.mp4"), &[], &subs, &Hdrs::default(), &[]));
+
+    let outside: Vec<_> = std::fs::read_dir(&outer).unwrap().flatten().map(|e| e.file_name()).filter(|n| n != "Film").collect();
+    let inside = std::fs::read_dir(&folder).unwrap().flatten().filter(|e| e.path().is_file()).count();
+    let _ = std::fs::remove_dir_all(&outer);
+    assert_eq!(outside, Vec::<std::ffi::OsString>::new());
+    assert_eq!((saved.len(), inside), (names.len(), names.len()));
+    assert!(saved.iter().any(|p| p.ends_with("film.en.vtt")), "{saved:?}");
+}

@@ -372,6 +372,15 @@ pub(super) fn merge_sidecar_paths(existing: &mut Vec<String>, extra: Vec<String>
     changed
 }
 
+/// A subtitle's language, as the key it is compared by and as the part of a file name it becomes. The
+/// server chose the words, so nothing in them may lead out of the film's folder.
+pub(super) fn lang_for_file(raw: &str) -> (String, String) {
+    let clean = sanitize_component(if raw.trim().is_empty() { "und" } else { raw }).to_ascii_lowercase();
+    let key = norm_sub_lang_key(&clean);
+    let tag = if key.is_empty() { clean } else { key.clone() };
+    (key, tag)
+}
+
 pub(super) async fn download_sidecar_subtitles(
     video_path: &Path,
     subs: &[DownloadSubtitleReq],
@@ -449,10 +458,7 @@ pub(super) async fn download_sidecar_subtitles(
         };
 
         let ext = infer_ext_from_content(&bytes, fallback_ext);
-        let raw_lang = sanitize_component(if sub.lang.trim().is_empty() { "und" } else { &sub.lang })
-            .to_ascii_lowercase();
-        let lang_norm = norm_sub_lang_key(&raw_lang);
-        let lang_tag = if lang_norm.is_empty() { raw_lang } else { lang_norm.clone() };
+        let (lang_norm, lang_tag) = lang_for_file(&sub.lang);
         let forced = sub.is_forced == Some(true);
         let mut suffix = format!(".{lang_tag}");
         if forced {
@@ -506,7 +512,7 @@ pub(super) async fn download_sidecar_subtitles(
                 .as_deref()
                 .or(h.name.as_deref())
                 .unwrap_or("und");
-            let lang_norm = norm_sub_lang_key(raw_l);
+            let (lang_norm, lang_tag) = lang_for_file(raw_l);
             if !lang_norm.is_empty()
                 && lang_norm != "und"
                 && saved_lang_forced.contains(&(lang_norm.clone(), h.forced))
@@ -517,11 +523,6 @@ pub(super) async fn download_sidecar_subtitles(
                 continue;
             };
             let ext = infer_ext_from_content(&bytes, "vtt");
-            let lang_tag = if !lang_norm.is_empty() {
-                lang_norm.clone()
-            } else {
-                sanitize_component(raw_l).to_ascii_lowercase()
-            };
             let mut suffix = format!(".{lang_tag}");
             if h.forced {
                 suffix.push_str(".forced");
