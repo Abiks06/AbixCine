@@ -74,8 +74,38 @@ unit tests, so it needs checking in the real window.
 - My List: one row for type, status and order (order is remembered). History ends in one sentence, not four boxes.
 - "More info" leads to a title page; "Details" is only the cast page on it.
 
-### Servers, player, upscaler
-In progress in the working tree, not committed.
+- A title whose picture can't be fetched no longer replaces the last title's colours with those of a drawn stand-in.
+- A streaming service without a name in the catalogue's answer no longer crashes Home.
+
+### Servers
+- `src/servers/model.ts` turns a session into what a viewer chooses between: one entry per server, its best stream in
+  front, its other sizes inside, twins named together, and why the first is first. `settle` keeps rows still while
+  checks finish. `words.ts` holds every phrase. `ServerPicker.tsx` is the only list, used by the title page, the loading
+  screen and the player. `styles/servers.css` replaces `styles/sources.css`.
+- A link that failed is passed over for 10 minutes, then 2 hours, then a day (it was a day at once). A server chosen by
+  hand stays chosen through failures. An expired link says nothing about its server. A server that recovers counts.
+- When the connection comes back the session asks again by itself; what is playing is left alone.
+- `src/sources/ownFile.ts`: a file opened from Library starts by itself. No server is asked unless it is missing.
+
+### Player
+- `SizeHold` in `src-tauri/src/fullscreen.rs`: going in or out of full screen reaches the page as one size change
+  instead of three or four.
+- Space belongs to the film unless a control was reached with the keyboard; a menu gives focus back as the kind of
+  focus it had (`returnFocus` in `src/lib/playerControls.ts`).
+- What lies over the film is solid instead of blurred. The title's picture stays up until the first frame.
+- A server that refuses its playlist hands over in about 3 s. The player used to "go on loading" a playlist it never
+  got, and only the 20 s start timer ended that.
+- Proven in the real debug window: 40 changes in and out of full screen with Space between them (windowed and
+  maximised), every quick menu, three sizes and four upscaler modes in full screen, next episode in full screen.
+  One size change per press: 44 to 124 ms in, 96 to 166 ms out (205 to 1657 ms before).
+- 1080p60 in full screen drops no frames, before or after this work. The stutter that was reported was **not
+  reproduced**, so it isn't known to be fixed. Next step there: a real 4K stream on the PC that shows it.
+
+### Upscaler
+- Modes are named by what they do. `enhanceWords.ts` says what it is doing now, in both picture menus.
+- It never switches itself off for good: a chip that can't keep up gets a rest and a new try from the lightest mode,
+  a driver restart gets three quick tries, and only a video or PC that really can't says "Not possible here".
+- Nothing is drawn while the film is in picture-in-picture.
 
 ## Checks
 
@@ -89,3 +119,36 @@ cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
 Before the overhaul (`fd95264`): vitest 1282 passed in 122 files, Playwright 64 passed.
+After it: see "Results" below.
+
+## Still open
+
+- Nobody has tried the new server list with real servers, or a real season download, since the change.
+- A server that dies while the film is paused is only noticed after Play, by the 15 s stall timer.
+- Choosing a server while paused starts the film.
+- Upscaler rest and retry is covered by unit tests only; the pause in picture-in-picture by none.
+- A screen reader has not been tried on the new server list or Library.
+- Waiting for the owner: which built-in servers to drop, how folders are added, encrypted sign-in storage, making the
+  new look the default, and any merge, push or release.
+
+## Results
+
+Run on `51d98aa`, 2026-12-27:
+
+| Check | Result |
+| --- | --- |
+| TypeScript, app and browser tests | clean |
+| vitest | 1406 passed, 133 files (run on `22a5279`; the last commit only removes a label, player tests rerun: 42 passed) |
+| Playwright in Edge | 65 passed |
+| `cargo test` | 188 passed, 0 failed, 6 ignored |
+| `cargo clippy --lib` | no warnings |
+| Desktop release build | built (`tauri build --no-bundle`, no installer, test identifier) |
+| That build, opened | up in 2.3 s; Home, Films, Search, Library, Downloads, Settings, a title and the player in the new look, made-up titles; F, Space, Space, F in full screen; no errors |
+
+Looked at: every main page in the new look at 1440x900 and some at 760, the old look's Home and Library, the server list
+in both looks, the player with its panel and menus.
+
+**Trap for the next real-window test:** setting `LOCALAPPDATA` does not move WebView2's profile. A test build uses
+`%LOCALAPPDATA%\app.abixcine.devtest`, whatever the variable says, so a script that clears saved data clears that one. It
+happened here (test data from 7 December; a copy is in `prototypes/devtest-profile-copy`). The real profile,
+`app.abixcine.desktop`, was not touched. `src-tauri/target/release/abixcine.exe` is now such a test build: don't ship it.
