@@ -16,8 +16,12 @@ import { Art, sized } from "../components/Art";
 import { seedState } from "../components/Card";
 import { Icon } from "../components/Icon";
 import { Ambient } from "../components/Ambient";
-import { qualityLabel, SourceBoard, viaLabel } from "../components/SourceBoard";
 import { TitleArt } from "../components/TitleArt";
+import { getDriveMatches } from "../lib/driveMatch";
+import { reasonFor } from "../servers/model";
+import { ServerPicker } from "../servers/ServerPicker";
+import { failureWords, qualityLabel } from "../servers/words";
+import { detailOfOwnFile, isOwnFileLink } from "../sources/ownFile";
 import {
   checkEpisodeAvailability,
   clampSeason,
@@ -113,13 +117,18 @@ export function Watch() {
   );
   const dlItems = useDownloadedItems();
   const savedEntry = getEntry(canonicalKey, [key, detail.data?.key, ...courKeys]);
+  /** Opened from Library: this very file, which is here whatever the catalogue or the servers say. */
+  const ownFile = isOwnFileLink(preferred);
   const preferOffline =
     Boolean((loc.state as { offline?: boolean } | null)?.offline) ||
-    preferred === "downloads" ||
+    ownFile ||
     (typeof navigator !== "undefined" && navigator.onLine === false);
   const offlineDetail = useMemo(
-    () => findOfflineDetail(key, dlItems) ?? findOfflineDetail(canonicalKey, dlItems),
-    [key, canonicalKey, dlItems],
+    () =>
+      findOfflineDetail(key, dlItems) ??
+      findOfflineDetail(canonicalKey, dlItems) ??
+      (preferred === "local" ? detailOfOwnFile(key, (loc.state as { media?: unknown } | null)?.media, getDriveMatches()) : undefined),
+    [key, canonicalKey, dlItems, preferred, loc.state],
   );
   const hasOfflineDownload = useMemo(
     () =>
@@ -158,7 +167,7 @@ export function Watch() {
     [detail.data, rawSeason, rawEpisode],
   );
   const allowOverride = !availability.playable && forceCheck && availability.reason === "unaired_episode";
-  const effectivePlayable = availability.playable || allowOverride;
+  const effectivePlayable = availability.playable || allowOverride || ownFile;
   const resolvedReq = useMemo(
     () =>
       d && effectivePlayable
@@ -173,11 +182,12 @@ export function Watch() {
   // raw fallback is reserved strictly for offline/catalog-error playback of saved/local titles.
   const computedReq: PlaybackRequest | null = useMemo(() => {
     if (resolvedReq) return resolvedReq;
+    if (d && ownFile) return { media: d, season, episode, absolute, audio };
     if (!detail.data && d && (detail.error || preferOffline || hasOfflineDownload) && !isUnreleasedMedia(d)) {
       return { media: d, season, episode, absolute, audio };
     }
     return null;
-  }, [resolvedReq, detail.data, detail.error, preferOffline, hasOfflineDownload, d, season, episode, absolute, audio]);
+  }, [resolvedReq, detail.data, detail.error, preferOffline, ownFile, hasOfflineDownload, d, season, episode, absolute, audio]);
 
   // Keep the active request identity stable once an offline/downloaded playback session has started
   // for this route so background catalog hydration never tears down and remounts <Player> mid-play.
@@ -190,15 +200,15 @@ export function Watch() {
     if (lockedLocalReqRef.current && lockedLocalReqRef.current.slot === routeSlot) {
       return lockedLocalReqRef.current.req;
     }
-    if (computedReq && hasOfflineDownload && !detail.data) {
+    if (computedReq && (hasOfflineDownload || ownFile) && !detail.data) {
       lockedLocalReqRef.current = { slot: routeSlot, req: computedReq };
     }
     return computedReq;
-  }, [computedReq, hasOfflineDownload, detail.data, routeSlot]);
+  }, [computedReq, hasOfflineDownload, ownFile, detail.data, routeSlot]);
 
   /* ---------------------------------------------------------------- source */
 
-  const { session, snap, recheck } = useSourceSession(req, 3);
+  const { session, snap, recheck } = useSourceSession(req, 3, ownFile);
   const reloadCatalog = useCallback(() => {
     if (detail.error) detail.reload();
     recheck();
@@ -239,7 +249,7 @@ export function Watch() {
       if (live.current !== session) return;
       setBusyKey(null);
       if (r?.probe?.ok) setStart(k);
-      else setNote(r?.probe?.error && r.probe.error !== "no stream" ? `${c.providerName} couldn't play this (${r.probe.error}).` : `${c.providerName} doesn't have this one.`);
+      else setNote(`${c.providerName}: ${failureWords(r ?? c)}.`);
     },
     [session, setStart],
   );
@@ -621,7 +631,6 @@ export function Watch() {
   const chip = [season != null ? `S${String(season).padStart(2, "0")}` : null, episode != null ? `E${String(episode).padStart(2, "0")}` : null].filter(Boolean).join(" · ");
   const thing = episode != null ? "episode" : "title";
   const inAudio = audio ? ` in ${audio === "dub" ? "English dub" : "sub"}` : "";
-  const fmtMs = (ms?: number) => (ms == null || ms <= 0 ? null : ms >= 1000 ? `${(ms / 1000).toFixed(1)} s` : `${ms} ms`);
   const pct = pick ? 1 : total ? 0.08 + (answered / total) * 0.8 : 0.2;
   const hasLocal = snap?.lanes.some((l) => l.providerId === "local" || l.providerId === "downloads");
 
@@ -722,11 +731,11 @@ export function Watch() {
                   </div>
                   <div className="rsub">
                     {pick
-                      ? [qualityLabel(pick), viaLabel(pick), fmtMs(snap?.pickMs), snap && snap.ready > 1 ? `${snap.ready - 1} backup${snap.ready > 2 ? "s" : ""} ready` : null].filter(Boolean).join(" · ")
+                      ? reasonFor(pick, { wanted: settings.preferredQuality, subtitles: settings.subtitlePref?.lang, busy: snap?.busy })
                       : awaiting
                         ? `Your server for this show${best ? ` · ${best.providerName} is ready if you'd rather not wait` : ""}`
                         : total
-                          ? `${answered}/${total} servers answered · ${snap?.ready ?? 0} ready${snap?.waiting ? ` · ${snap.waiting} on standby` : ""}`
+                          ? `${answered} of ${total} servers have answered`
                           : snap
                             ? "Turn servers back on in Settings."
                             : ""}
@@ -749,7 +758,9 @@ export function Watch() {
                   : snap?.offline && !snap.ready
                     ? "You're offline."
                   : snap?.waiting
-                    ? `${snap.waiting} server${snap.waiting === 1 ? " is" : "s are"} still on standby for this ${thing}${inAudio}.`
+                    ? `${snap.waiting} server${snap.waiting === 1 ? " hasn't" : "s haven't"} been checked for this ${thing}${inAudio}.`
+                    : snap?.suspect && !snap.ready
+                      ? `What was found might not be this ${thing}.`
                     : snap?.failed || unanswered
                       ? `No server could play this ${thing}${inAudio} just now.`
                       : `No server has this ${thing}${inAudio} yet.`}
@@ -760,9 +771,11 @@ export function Watch() {
                   : snap?.offline && !snap.ready
                     ? "Servers can't be reached without a connection. AbixCine will look again by itself as soon as you're back online. Downloaded episodes and files on this PC still play."
                   : snap?.waiting
-                    ? "Check them all, or pick one on the right to check and play it."
+                    ? "Check them all, or pick one from the list to check and play it."
+                    : snap?.suspect && !snap.ready
+                      ? "Its length or name doesn't match. Look again, or play it anyway from the list."
                     : snap?.failed || unanswered
-                      ? "Servers go down and come back. Look again, or pick one on the right to retry it."
+                      ? "Servers go down and come back. Look again, or try one from the list."
                       : audio === "dub"
                         ? "Dubs arrive later than subs, and only a few servers carry them."
                         : "It may be too new to be online yet."}
@@ -812,22 +825,16 @@ export function Watch() {
         </section>
 
         <aside className="race-grid-wrap">
-          <div className="h">
-            <span><Icon name="layers" size={16} /> Servers</span>
-            <span className="race-head-acts">
-              {snap && !snap.busy && total > 0 && (
-                <button type="button" className="link-btn race-recheck" onClick={recheck} title="Throw away these results and look again">
-                  <Icon name="refresh" size={13} /> Look again
-                </button>
-              )}
-              <span className={`auto ${pick ? "ok" : ""}`}>{pick ? "Locked" : snap?.busy ? "Live" : "Done"}</span>
-            </span>
-          </div>
+          <h2 className="sv-title">Servers</h2>
           {snap && (
-            <SourceBoard
+            <ServerPicker
               snap={snap}
               busyKey={busyKey}
-              onPick={(c) => void playFrom(c)}
+              // AbixCine's own choice is plain Play; picking another makes it the one for this show.
+              onPick={(c) => (pick && candKey(pick) === candKey(c) ? setStart(candKey(c)) : void playFrom(c))}
+              onCheckAll={() => session?.checkAll()}
+              // With nothing found the same button stands beside the list, large.
+              onLookAgain={!snap.busy && total > 0 && !empty ? recheck : undefined}
               onDownload={
                 req && isTauri()
                   ? (c) =>
@@ -843,13 +850,6 @@ export function Watch() {
               }
             />
           )}
-          <div className="rlog">
-            {pick ? (
-              <>→ <b>{pick.providerName}</b>{pick.why?.length ? ` · ${pick.why.join(", ")}` : ""}{snap?.busy ? " · backups keep checking" : ""}</>
-            ) : (
-              "Every server plays in AbixCine's own player: no ads, no pop-ups"
-            )}
-          </div>
         </aside>
       </div>
     </div>

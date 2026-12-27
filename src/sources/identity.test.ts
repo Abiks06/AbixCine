@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { boardRows } from "../components/SourceBoard";
+import { serverView } from "../servers/model";
 import { getSettings } from "../lib/settings";
 import type { MediaDetail, PlaybackRequest } from "../lib/types";
 import { getHealth, recordLookupFailure, reliability, resetHealth } from "./health";
@@ -153,15 +153,18 @@ describe("ranking and the server list", () => {
       failed: 0,
       busy: false,
     };
-    const rows = boardRows(snap);
-    const bad = rows.find((r) => r.c?.providerId === "castle")!;
+    const rows = serverView(snap, { offline: false }).others;
+    expect(rows.map((r) => r.name)).toEqual(["vidfast", "castle"]);
+    const [good, bad] = rows;
     expect(bad.suspect).toBe(true);
     expect(bad.note).toContain("Might be a different title");
     expect(bad.note).toContain("runs 1 h 28 min, should be 2 h 30 min");
     expect(bad.note).toContain("“The Odyssey” (1997)");
-    const good = rows.find((r) => r.c?.providerId === "vidfast")!;
+    // Its length settles what it is: no need to say what the search called it.
     expect(good.suspect).toBeUndefined();
-    expect(good.note.startsWith("“The Odyssey” (2026)")).toBe(true);
+    expect(good.note).toBeUndefined();
+    const unsure = serverView({ ...snap, candidates: [{ ...fine, identity: { status: "unknown" as const } }] }, { offline: false }).others[0];
+    expect(unsure.facts).toContain("Found as “The Odyssey” (2026)");
   });
 
   it("explains check failures in words", () => {

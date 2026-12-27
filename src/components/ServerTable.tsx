@@ -28,14 +28,14 @@ const GROUPS: { key: string; title: string; hint: string; rows: Row[] }[] = [
     key: "web",
     title: "Web players",
     hint: "Opened off-screen; their stream is captured and played here without ads.",
-    rows: availableSources.map((s) => ({ id: s.id, name: s.name, tags: [...(s.urls.anime ? ["SUB/DUB"] : []), ...(s.isFrench ? ["FR"] : [])] })),
+    rows: availableSources.map((s) => ({ id: s.id, name: s.name, tags: [...(s.urls.anime ? ["Sub and dub"] : []), ...(s.isFrench ? ["French"] : [])] })),
   },
 ];
 
 const ALL_IDS = GROUPS.flatMap((g) => g.rows.map((r) => r.id));
 
 const fmtCooldown = (ms: number) => (ms >= 60_000 ? `${Math.ceil(ms / 60_000)} min` : `${Math.max(1, Math.ceil(ms / 1000))} s`);
-const fmtMs = (ms: number) => (ms >= 1000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.round(ms)} ms`);
+const fmtMs = (ms: number) => `${Math.max(0.1, ms / 1000).toFixed(1)} s`;
 
 function HealthCells({ id, onReset }: { id: string; onReset: () => void }) {
   const h = getHealth(id);
@@ -62,10 +62,10 @@ function HealthCells({ id, onReset }: { id: string; onReset: () => void }) {
       <span className="srv-state">
         {open ? (
           <button type="button" className="srv-flag rest" onClick={onReset} title="Failed several times in a row, so it's asked last for now. Click to clear and try it normally again.">
-            Resting {fmtCooldown(circuitRemainingMs(id))}
+            Resting, {fmtCooldown(circuitRemainingMs(id))} left
           </button>
         ) : halfOpen ? (
-          <span className="srv-flag trial" title="Its rest is over: the next request tests whether it recovered">On trial</span>
+          <span className="srv-flag trial" title="Its rest is over: the next request tests whether it recovered">Trying it again</span>
         ) : hasData ? (
           <button type="button" className="srv-clear" onClick={onReset} title="Forget this server's history">Clear</button>
         ) : null}

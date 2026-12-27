@@ -2,6 +2,8 @@ import { canDecodeHevc } from "../lib/hevcSupport";
 import { invoke } from "@tauri-apps/api/core";
 import type { PlaybackRequest } from "../lib/types";
 import { normalizeVideoResolution } from "../lib/downloadRank";
+import { getSettings } from "../lib/settings";
+import { normalizeSubLang } from "../lib/subtitles";
 import { animeDirectProvider } from "./anime-direct";
 import { jellyfinProvider } from "./jellyfin";
 import {
@@ -75,6 +77,9 @@ export {
 } from "./health";
 
 export { candKey };
+
+/** The stream behind the proxy: two servers that give the same address have one stream between them. */
+export const streamOf = (c: StreamCandidate) => (c.kind === "embed" ? (c.pageUrl ?? c.url) : unwrapProxyUrl(c.url).url);
 
 export const PROVIDER_TIMEOUT = 8000;
 const PROBE_TIMEOUT = 6000;
@@ -339,6 +344,11 @@ async function preflightEmbed(page: string): Promise<{ error: string; hostDown: 
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** The viewer asked for this page again: it gets a real try, whatever its host did a minute ago. */
+export function tryHostAgain(page: string) {
+  deadHosts.delete(hostOf(page));
 }
 
 /** Forget which embed hosts were down. */
@@ -782,6 +792,22 @@ export async function probeHedged(candidates: StreamCandidate[], opts: HedgedPro
  * language, a format this PC may not play) include this step, so they still count for more.
  */
 const BELOW_WANTED = 20;
+/**
+ * What a stream gains for bringing subtitles in the viewer's language when they will want them. It
+ * settles things between equals and no more: subtitles can be found elsewhere, a better picture can't.
+ */
+const OWN_SUBTITLES = 6;
+
+/** Will the viewer want subtitles, and are they here in their language? */
+export function hasWantedSubtitles(c: StreamCandidate, req: PlaybackRequest): boolean {
+  if (!c.subtitles?.length) return false;
+  const { mode = "auto", lang = "en" } = getSettings().subtitlePref ?? {};
+  const want = normalizeSubLang(lang);
+  const spoken = "originalLanguage" in req.media && typeof req.media.originalLanguage === "string" ? normalizeSubLang(req.media.originalLanguage) : undefined;
+  const wanted = mode === "on" || (mode !== "off" && (req.audio === "sub" || (!req.audio && !!spoken && spoken !== want)));
+  return wanted && c.subtitles.some((t) => !t.isForced && normalizeSubLang(t.lang) === want);
+}
+
 /** What a stream with next to no bitrate for its size loses: a smeared 1080p is hardly better than a clean 720p. */
 const THIN_PICTURE = 30;
 
@@ -791,7 +817,8 @@ const THIN_PICTURE = 30;
  *  - plays in AbixCine's own player (direct/captured) rather than as a web page;
  *  - closeness to the preferred quality;
  *  - track record, circuit-breaker state, last pick for this show, speed, provider priority;
- *  - this exact file failed to play in the last day or has an expired token.
+ *  - subtitles in the viewer's language, when they will want them;
+ *  - this exact file failed to play lately or has an expired token.
  */
 export function score(c: StreamCandidate, preferred: number, priority: number, req: PlaybackRequest): StreamCandidate {
   if (!c.probe) return { ...c, score: -500 + priority, why: [] };
@@ -846,6 +873,7 @@ export function score(c: StreamCandidate, preferred: number, priority: number, r
   const otherTitle = c.identity?.status === "mismatch" ? 120 : 0;
   // User's own local & downloaded files always beat remote streams unless this exact file failed or mismatched.
   const localBonus = isLocal && !broken && !otherTitle ? (c.providerId === "downloads" ? 55 : 50) : 0;
+  const subtitled = hasWantedSubtitles(c, req) ? OWN_SUBTITLES : 0;
   const why: string[] = [];
   if (otherTitle) why.push("might be a different title");
   if (c.providerId === "downloads") why.push("saved offline");
@@ -854,6 +882,7 @@ export function score(c: StreamCandidate, preferred: number, priority: number, r
   if (own && c.via !== "direct" && !isLocal && c.providerId !== "jellyfin") why.push("ad-free");
   if (c.via === "direct" && !isLocal && c.providerId !== "jellyfin") why.push("direct stream");
   if (req.audio && (c.audio === req.audio || c.audio === "dual")) why.push(req.audio === "dub" ? "English dub" : "subtitled");
+  if (subtitled) why.push("your subtitles");
   if (memory) why.push(pick?.manual ? "your choice for this show" : "played this show before");
   if (languageMiss) why.push("French source for non-French title");
   if (rel > 0.8 && getHealth(c.providerId).ok > 3) why.push("reliable");
@@ -867,7 +896,7 @@ export function score(c: StreamCandidate, preferred: number, priority: number, r
     ...c,
     why,
     formatPenalty: cantDecode + mayNotDecode,
-    score: own + localBonus + uhdFit + qScore * 40 - latency * 20 - slowStart + (rel - 0.5) * 20 + memory - shaky - tripped - belowWanted - thinPicture - languageMiss - audioMiss - broken - cantDecode - mayNotDecode - otherTitle + priority * 0.5,
+    score: own + localBonus + uhdFit + qScore * 40 - latency * 20 - slowStart + (rel - 0.5) * 20 + memory - shaky - tripped - belowWanted - thinPicture - languageMiss - audioMiss - broken - cantDecode - mayNotDecode - otherTitle + subtitled + priority * 0.5,
   };
 }
 

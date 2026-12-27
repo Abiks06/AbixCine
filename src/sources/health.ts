@@ -59,8 +59,15 @@ const HKEY = "abx.health.v1";
 const PKEY = "abx.picks.v1";
 const BKEY = "abx.badurls.v1";
 const SKEY = "abx.sizes.v1";
-/** A specific file/stream that failed to play is penalised for a day, without blaming its whole provider. */
-const BAD_URL_MS = 24 * 3600_000;
+/**
+ * How long a link that failed to play is passed over: minutes the first time, since most failures
+ * are a moment's trouble, and longer only when it fails again after that. Playing clears it.
+ */
+const BAD_URL_STEPS_MS = [10 * 60_000, 2 * 3600_000, 24 * 3600_000];
+/** Failures this close together are one: the player tries a link again before giving it up. */
+const SAME_FAILURE_MS = 60_000;
+/** After this long without failing, a link starts over. */
+const BAD_URL_MEMORY_MS = 3 * 24 * 3600_000;
 /** Cached stream URLs expire quickly because CDN tokens rotate; never replay stale URLs blindly. */
 export const STREAM_URL_TTL_MS = 2 * 3600_000;
 /** Provider-level affinity for a title expires after 7 days. */
@@ -124,7 +131,15 @@ function write(k: string, v: unknown, immediate = false) {
 
 let health: Record<string, ProviderHealth> = read(HKEY, {});
 let picks: Record<string, TitlePick> = read(PKEY, {});
-let badUrls: Record<string, number> = read(BKEY, {});
+/** When a link last failed to play, and how many times it has. */
+interface BadUrl {
+  at: number;
+  n: number;
+}
+/** Earlier versions kept only the time, and passed the link over for a day. */
+let badUrls: Record<string, BadUrl> = Object.fromEntries(
+  Object.entries(read<Record<string, number | BadUrl>>(BKEY, {})).map(([u, b]) => [u, typeof b === "number" ? { at: b, n: 1 } : b]),
+);
 let sizes: Record<string, { q: number; at: number }> = read(SKEY, {});
 
 // One-time scrub of credentials persisted by builds that stored raw Jellyfin URLs.
@@ -136,11 +151,11 @@ let sizes: Record<string, { q: number; at: number }> = read(SKEY, {});
     if (url !== p?.url) dirty = true;
     cleanPicks[k] = url === p?.url ? p : { ...p, url };
   }
-  const cleanBad: Record<string, number> = {};
-  for (const [u, at] of Object.entries(badUrls)) {
+  const cleanBad: Record<string, BadUrl> = {};
+  for (const [u, bad] of Object.entries(badUrls)) {
     const r = redactUrlSecrets(u);
     if (r !== u) dirty = true;
-    cleanBad[r] = Math.max(cleanBad[r] ?? 0, at);
+    if (!cleanBad[r] || cleanBad[r].at < bad.at) cleanBad[r] = bad;
   }
   if (dirty) {
     picks = cleanPicks;
@@ -231,8 +246,10 @@ export function circuitRemainingMs(providerId: string): number {
   return h.circuitUntil ? Math.max(0, h.circuitUntil - Date.now()) : 0;
 }
 
-/** "We don't have this title", or a link that ran out: as opposed to a server that is down or refuses us. */
-const MISSING_RX = /^(?:no stream$|not on this server|(?:token )?expired)/i;
+/** "We don't have this title": as opposed to a server that is down or refuses us. */
+const MISSING_RX = /^(?:no stream$|not on this server)/i;
+/** Links are made to run out. That says nothing about the server that gave it. */
+const EXPIRED_RX = /^(?:token |link )?expired/i;
 
 /** A probe answered (or didn't). */
 export function recordProbe(c: StreamCandidate) {
@@ -241,6 +258,7 @@ export function recordProbe(c: StreamCandidate) {
   if (ok) noteReachable();
   // With the viewer's own connection down, every server fails: that is not evidence against any of them.
   else if (isKnownOffline()) return;
+  if (!ok && EXPIRED_RX.test(c.probe?.error ?? "")) return;
   if (!ok && MISSING_RX.test(c.probe?.error ?? "")) return noteMiss(c.providerId);
   bump(c.providerId, ok, c.probe?.latencyMs);
   if (!ok) {
@@ -248,7 +266,8 @@ export function recordProbe(c: StreamCandidate) {
     const next = { ...picks };
     const normUrl = normalizeMediaUrl(c.url);
     for (const [k, pick] of Object.entries(next)) {
-      if (normalizeMediaUrl(pick.url) === normUrl || (pick.providerId === c.providerId && !pick.manual && isCircuitOpen(c.providerId))) {
+      // A server the viewer chose stays chosen: one failed check is no reason to forget it.
+      if (!pick.manual && (normalizeMediaUrl(pick.url) === normUrl || (pick.providerId === c.providerId && isCircuitOpen(c.providerId)))) {
         delete next[k];
         changed = true;
       }
@@ -276,9 +295,8 @@ export function recordLookup(providerId: string, ms: number) {
 
 /** This exact URL failed to play recently (a file the player can't decode, a dead link). */
 export function badUrl(url: string) {
-  const raw = normalizeMediaUrl(url);
-  const at = badUrls[raw] ?? badUrls[url];
-  return !!at && Date.now() - at < BAD_URL_MS;
+  const bad = badUrls[normalizeMediaUrl(url)] ?? badUrls[url];
+  return !!bad && Date.now() - bad.at < BAD_URL_STEPS_MS[Math.min(bad.n, BAD_URL_STEPS_MS.length) - 1];
 }
 
 /**
@@ -321,7 +339,9 @@ export function recordPlayback(req: PlaybackRequest, c: StreamCandidate, ok: boo
     const prior = picks[k];
     const manual = opts.manual ?? (prior?.manual && prior.providerId === c.providerId) ?? false;
     const pick: TitlePick = { providerId: c.providerId, url: normalizeMediaUrl(c.url), at: Date.now(), ...(manual ? { manual: true } : {}) };
-    picks = { ...picks, [k]: pick, [exactKey(req)]: pick };
+    // A stand-in for the server the viewer chose doesn't become the show's: only this episode's.
+    const standIn = !manual && !!prior?.manual && prior.providerId !== c.providerId && Date.now() - prior.at < PICK_TTL_MS;
+    picks = { ...picks, ...(standIn ? {} : { [k]: pick }), [exactKey(req)]: pick };
     const keys = Object.keys(picks);
     if (keys.length > MAX_PICKS) {
       keys.sort((a, b) => picks[a].at - picks[b].at);
@@ -337,20 +357,22 @@ export function recordPlayback(req: PlaybackRequest, c: StreamCandidate, ok: boo
     }
   } else {
     picks = { ...picks };
-    // This episode's pick goes, and so does an automatic show-wide pick for the same provider.
-    // A server the viewer chose by hand for the series survives one bad episode: it is only
-    // dropped when the failure is on the exact stream it points at.
+    // An automatic pick for the same provider goes, for this episode and for the show. A server the
+    // viewer chose by hand stays theirs: while its link is passed over (badUrl) so is the choice,
+    // and then it counts again. Only choosing another one replaces it.
     const exact = exactKey(req);
     const rawUrl = normalizeMediaUrl(c.url);
-    const same = (p?: TitlePick) => !!p && (normalizeMediaUrl(p.url) === rawUrl || p.providerId === c.providerId);
-    if (same(picks[exact])) delete picks[exact];
-    if (k !== exact && same(picks[k]) && (!picks[k].manual || normalizeMediaUrl(picks[k].url) === rawUrl)) delete picks[k];
+    const gone = (p?: TitlePick) => !!p && !p.manual && (normalizeMediaUrl(p.url) === rawUrl || p.providerId === c.providerId);
+    if (gone(picks[exact])) delete picks[exact];
+    if (k !== exact && gone(picks[k])) delete picks[k];
     if (rawUrl) {
       const now = Date.now();
+      const before: BadUrl | undefined = badUrls[rawUrl];
+      const n = !before || now - before.at > BAD_URL_MEMORY_MS ? 1 : now - before.at < SAME_FAILURE_MS ? before.n : before.n + 1;
       badUrls = Object.fromEntries(
-        Object.entries({ ...badUrls, [rawUrl]: now })
-          .filter(([, at]) => now - at < BAD_URL_MS)
-          .sort((a, b) => b[1] - a[1])
+        Object.entries({ ...badUrls, [rawUrl]: { at: now, n } })
+          .filter(([, bad]) => now - bad.at < BAD_URL_MEMORY_MS)
+          .sort((a, b) => b[1].at - a[1].at)
           .slice(0, MAX_BAD),
       );
       write(BKEY, badUrls);
@@ -392,6 +414,12 @@ export function lastPick(req: PlaybackRequest): TitlePick | undefined {
     return pick;
   }
   return undefined;
+}
+
+/** The server the viewer chose by hand for this show, even while it rests: it is always worth asking. */
+export function chosenServer(req: PlaybackRequest): string | undefined {
+  const pick = picks[titleKey(req)];
+  return pick?.manual && Date.now() - pick.at < PICK_TTL_MS ? pick.providerId : undefined;
 }
 
 /** Old evidence counts for less: a provider unheard from for this long weighs half as much. */

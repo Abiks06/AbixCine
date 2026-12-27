@@ -48,7 +48,7 @@ export function LocalPanel({ title: t, onClose, onName }: { title: LocalTitle; o
   }, [t.id]);
 
   const file = t.files[next];
-  const play = (f: LocalFile) => nav(playUrl(t, f), { viewTransition: true, state: { from: "app", offline: true, quick: true } });
+  const play = (f: LocalFile) => nav(playUrl(t, f), { viewTransition: true, state: { from: "app", offline: true, quick: true, media: t.media } });
   const mark = (f: LocalFile, watched: boolean) => markEpisodeWatched({ ...t.media, canonicalKey: t.keys[0] }, f.season ?? 1, f.episode, watched, 1440, t.keys);
   const mine = t.files.flatMap((f) => (f.entry ? [f.entry] : []));
   const seen = t.isFilm ? [] : t.files.flatMap((f, i) => (f.entry && states[i].watched ? [f.entry] : []));

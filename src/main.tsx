@@ -10,7 +10,7 @@ import "./styles/surfaces.css";
 import "./styles/browse.css";
 import "./styles/player.css";
 import "./styles/trailer.css";
-import "./styles/sources.css";
+import "./styles/servers.css";
 import "./styles/library.css";
 import "./styles/stage.css";
 import "./styles/look-base.css";

@@ -232,7 +232,7 @@ export const LocalCard = memo(function LocalCard({ title: t, open, onOpen }: { t
         <span className="lc-m">{about.filter(Boolean).join(" · ")}</span>
       </button>
       {file && canPlay(t, file) && (
-        <button type="button" className="lc-play" aria-label={`${part ? "Resume" : "Play"} ${t.media.title}`} title={part ? "Resume" : "Play"} onClick={() => nav(playUrl(t, file), { viewTransition: true, state: { from: "app", offline: true, quick: true } })}>
+        <button type="button" className="lc-play" aria-label={`${part ? "Resume" : "Play"} ${t.media.title}`} title={part ? "Resume" : "Play"} onClick={() => nav(playUrl(t, file), { viewTransition: true, state: { from: "app", offline: true, quick: true, media: t.media } })}>
           <Icon name="play" size={18} />
         </button>
       )}

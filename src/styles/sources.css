@@ -1,6 +1,0 @@
-/* Server list additions (src/components/SourceBoard.tsx). Row layout lives in player.css;
-   this marks a stream that is probably a different title (its length is far off the catalog runtime). */
-.sb-row.suspect { background: color-mix(in oklab, var(--warn) 6%, var(--s1)); border-color: color-mix(in oklab, var(--warn) 32%, transparent); }
-.sb-row.suspect:not(:disabled):hover { background: color-mix(in oklab, var(--warn) 10%, var(--s1)); border-color: color-mix(in oklab, var(--warn) 48%, transparent); }
-.sb-row.suspect .sb-sig i { background: color-mix(in oklab, var(--warn) 55%, transparent); }
-.sb-note.warn { color: var(--warn); }

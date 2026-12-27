@@ -1,0 +1,82 @@
+/* =========================================================
+   AbixCine — the server picker (servers/ServerPicker.tsx): title page, loading screen, player.
+   One look in all of them, drawn from the page's own ink and nothing else, so it reads the same on a
+   light page, a dark one and over a film. Its boxes (.sv-card) are only for where it has none around it.
+   ========================================================= */
+
+.sv { display: flex; flex-direction: column; gap: 12px; min-width: 0; font-family: inherit; color: var(--fg); }
+.sv button { font-family: inherit; text-align: left; }
+.sv p { margin: 0; }
+
+/* ---------- where things stand ---------- */
+.sv-status { display: flex; align-items: center; gap: 10px; padding: 0 12px; font-size: 14px; line-height: 1.4; color: var(--fg2); }
+
+/* ---------- the one that is, or will be, playing ---------- */
+.sv-top { border-radius: 14px; background: color-mix(in srgb, var(--fg) 8%, transparent); }
+.sv-top[data-suspect] { box-shadow: inset 0 0 0 1px var(--warn); }
+.sv-top .sv-main { padding: 14px; gap: 14px; border-radius: 14px; }
+.sv-top .sv-name { font-size: 20px; font-weight: 700; line-height: 1.25; letter-spacing: -0.01em; }
+.sv-top .sv-do { width: 44px; height: 44px; border-radius: 50%; background: var(--fg); color: var(--on-fg); }
+.sv-top [aria-disabled] .sv-do { background: none; color: inherit; }
+.sv-do .eq i { background: var(--fg); }
+.sv-kicker { font-size: 14px; font-weight: 600; line-height: 1.4; color: var(--fg2); }
+
+/* ---------- a server ---------- */
+.sv-list { display: flex; flex-direction: column; gap: 2px; }
+.sv-line { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.sv-main { flex: 1; min-width: 0; min-height: 48px; display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-radius: 10px; color: var(--fg); transition: background-color var(--fast); }
+.sv-main[aria-disabled] { cursor: default; }
+.sv-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.sv-name { font-size: 16px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+.sv-facts, .sv-note { font-size: 14px; font-weight: 450; line-height: 1.4; }
+.sv-facts { color: var(--fg2); }
+.sv-note { color: var(--warn); }
+.sv-size { flex: none; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.sv-do { flex: none; width: 20px; height: 20px; display: grid; place-items: center; color: var(--fg2); }
+.sv-again { flex: none; font-size: 14px; font-weight: 600; text-decoration: underline; text-decoration-color: var(--line-3); text-underline-offset: 3px; }
+.sv-row[data-state="waiting"] .sv-name, .sv-row[data-state="failed"] .sv-name { font-weight: 500; }
+@media (hover: hover) and (pointer: fine) {
+  .sv-main:not([aria-disabled]):hover, .sv-version:not([aria-disabled]):hover { background: color-mix(in srgb, var(--fg) 8%, transparent); }
+}
+.sv-main:focus-visible, .sv-version:focus-visible, .sv-dl:focus-visible, .sv-link:focus-visible, .sv-fold-head button:focus-visible { outline: 2px solid var(--fg); outline-offset: -2px; }
+
+/* its other sizes and languages */
+.sv-more { padding: 0 12px 6px; }
+.sv-top .sv-more { padding: 0 14px 12px; }
+.sv-version { flex: 1; min-width: 0; min-height: 40px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 10px; margin: 0 -10px; border-radius: 8px; font-size: 14px; font-weight: 550; color: var(--fg); }
+.sv-version > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.sv-version .sv-facts { flex: none; }
+
+/* save it to this PC */
+.sv-dl { flex: none; width: 44px; height: 44px; display: grid; place-items: center; border-radius: 10px; color: var(--fg2); font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; transition: background-color var(--fast), color var(--fast); }
+.sv-top .sv-dl { margin-right: 10px; }
+.sv-dl[data-dl="saved"] { color: var(--ok); }
+.sv-dl[data-dl="running"], .sv-dl[data-dl="paused"] { color: var(--fg); }
+@media (hover: hover) and (pointer: fine) { .sv-dl:not(:disabled):hover { background: color-mix(in srgb, var(--fg) 8%, transparent); color: var(--fg); } }
+
+/* ---------- what is folded away, and the small print ---------- */
+.sv-fold { display: flex; flex-direction: column; gap: 2px; }
+.sv-fold-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-right: 12px; }
+.sv-fold-head > button:first-child { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 12px; border-radius: 10px; font-size: 14px; font-weight: 550; color: var(--fg2); }
+.sv-fold-head > button:first-child svg { transition: transform var(--fast); }
+.sv-fold-head > button[aria-expanded="true"] svg { transform: rotate(90deg); }
+.sv-link { min-height: 32px; border-radius: 6px; font-size: 14px; font-weight: 600; color: var(--fg); text-decoration: underline; text-decoration-color: var(--line-3); text-underline-offset: 3px; }
+.sv-link:hover { text-decoration-color: currentColor; }
+.sv > .sv-link { align-self: flex-start; margin-left: 12px; }
+.sv .sv-missing { padding: 6px 12px; font-size: 14px; line-height: 1.5; color: var(--fg2); }
+.sv-foot { display: flex; flex-wrap: wrap; gap: 4px 20px; padding: 0 12px; }
+
+/* ---------- a box of its own (title page) ---------- */
+.sv-card { display: flex; flex-direction: column; gap: 12px; padding: 14px; border-radius: 16px; max-height: min(560px, 72vh); overflow-y: auto; scrollbar-width: thin; background: var(--s1); color: var(--fg); box-shadow: 0 0 0 1px var(--line-2), var(--card-shadow); }
+.sv-card > h3 { margin: 2px 12px 0; font-size: 15px; font-weight: 700; line-height: 1.3; }
+.sv-card > p { margin: 0 12px; font-size: 14px; line-height: 1.5; color: var(--fg2); }
+.sv-card > .btn { align-self: flex-start; margin: 0 12px 4px; }
+/* Where the page or panel is the box already. */
+.nd-servers > .sv-card, .qd-sources > .sv-card { max-height: none; margin-top: 8px; box-shadow: none; }
+.nd-servers > .sv-card { margin-top: 0; background: var(--ink-08); }
+
+/* On the loading screen: its heading, and the list, which scrolls inside its panel. */
+.sv-title { margin: 0 12px; font-size: 17px; font-weight: 700; line-height: 1.3; }
+.race-grid-wrap > .sv { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+
+@media (prefers-reduced-motion: reduce) { .sv *, .sv *::before { transition: none; } }

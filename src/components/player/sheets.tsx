@@ -12,7 +12,7 @@ import type { NextTitle } from "../../lib/franchise";
 import type { SessionSnapshot } from "../../sources/session";
 import type { StreamCandidate } from "../../sources/types";
 import { Icon } from "../Icon";
-import { SourceBoard } from "../SourceBoard";
+import { ServerPicker } from "../../servers/ServerPicker";
 import { revealIn, type EpisodeNav } from "./shared";
 
 /* ------------------------------------------------------------------ servers */
@@ -37,41 +37,19 @@ export const ServerSheet = memo(function ServerSheet({
   onStop: () => void;
   onRefreshList?: () => void;
 }) {
-  const checkingMore = snap.busy && snap.checking.size > 0;
   return (
     <div className="ps-section">
-      <p className="ps-note">Switching keeps your place. The one you pick sticks for this show.</p>
-      {(snap.waiting > 0 || checkingMore || onRefreshList) && (
-        <div className="srv-actions">
-          {(snap.waiting > 0 || checkingMore) && (
-            <button
-              type="button"
-              className={`srv-act ${checkingMore ? "busy" : ""}`}
-              onClick={checkingMore ? onStop : onCheckAll}
-              title={checkingMore ? "Stop checking" : "Check the servers on standby without interrupting playback"}
-            >
-              {checkingMore ? (
-                <>
-                  <span className="mini-spin" />
-                  <span>Checking {snap.checking.size}… stop</span>
-                </>
-              ) : (
-                <>
-                  <Icon name="layers" size={14} />
-                  <span>Check standby servers ({snap.waiting})</span>
-                </>
-              )}
-            </button>
-          )}
-          {onRefreshList && (
-            <button type="button" className="srv-act" onClick={onRefreshList} title="Throw the list away and look for servers again">
-              <Icon name="refresh" size={14} />
-              <span>Look again</span>
-            </button>
-          )}
-        </div>
-      )}
-      <SourceBoard snap={snap} playingKey={playingKey} busyKey={busyKey} busyNote={busyNote} onPick={onPick} />
+      <p className="ps-note">Switching keeps your place. The one you pick is used for this show from then on.</p>
+      <ServerPicker
+        snap={snap}
+        playingKey={playingKey}
+        busyKey={busyKey}
+        busyNote={busyNote}
+        onPick={onPick}
+        onCheckAll={onCheckAll}
+        onStop={onStop}
+        onLookAgain={onRefreshList}
+      />
     </div>
   );
 });

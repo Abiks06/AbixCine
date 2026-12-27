@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { waitForReachable } from "../lib/connectivity";
 import { useSettings } from "../lib/settings";
 import type { PlaybackRequest } from "../lib/types";
@@ -10,9 +10,10 @@ const noSnap = (): SessionSnapshot | null => null;
 /**
  * The shared source session for a request, started and kept alive while this component is
  * mounted. `want` is how many ready streams to aim for (1 to preview, 3 to play with backups).
+ * `ownFirst` when a file on this PC was asked for: servers are only asked if it isn't there.
  * `recheck()` throws the session away and looks again from scratch.
  */
-export function useSourceSession(req: PlaybackRequest | null, want = 1) {
+export function useSourceSession(req: PlaybackRequest | null, want = 1, ownFirst = false) {
   const settings = useSettings();
   const [epoch, setEpoch] = useState(0);
   const key = req ? sessionKey(req, settings) : "";
@@ -22,9 +23,9 @@ export function useSourceSession(req: PlaybackRequest | null, want = 1) {
   useEffect(() => {
     if (!session) return;
     session.retain();
-    session.start(want);
+    session.start(want, { ownFirst });
     return () => session.release();
-  }, [session, want]);
+  }, [session, want, ownFirst]);
 
   const snap = useSyncExternalStore(session?.subscribe ?? noSub, session?.getSnapshot ?? noSnap);
   const recheck = useCallback(() => {
@@ -32,18 +33,16 @@ export function useSourceSession(req: PlaybackRequest | null, want = 1) {
     setEpoch((n) => n + 1);
   }, []);
 
-  // Servers asked while the connection was down said nothing about this title. Once it's back,
-  // look again by itself, unless something playable was found meanwhile (never disturb that).
+  // Servers asked while the connection was down said nothing about this title. Keep trying the line,
+  // and once it's back the session asks them again by itself, without disturbing what plays.
   const hurtByOffline = !!snap?.offline;
-  const readyRef = useRef(0);
-  readyRef.current = snap?.ready ?? 0;
   useEffect(() => {
     if (!hurtByOffline) return;
     const ctl = new AbortController();
     void waitForReachable(ctl.signal).then((back) => {
-      if (back && !ctl.signal.aborted && readyRef.current === 0) recheck();
+      if (back) session?.backOnline();
     });
     return () => ctl.abort();
-  }, [session, hurtByOffline, recheck]);
+  }, [session, hurtByOffline]);
   return { session, snap, recheck };
 }

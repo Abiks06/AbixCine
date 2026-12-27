@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { boardRows } from "../components/SourceBoard";
+import { serverView } from "../servers/model";
 import { pickHlsStart } from "./hd";
 import type { SessionSnapshot } from "./session";
 import type { StreamCandidate } from "./types";
@@ -35,13 +35,18 @@ describe("server list", () => {
     providerId: id, providerName: id, label: id, url: `https://${id}.example/a.m3u8`, kind: "hls", via: "direct", probe: { ok: true, latencyMs: 100, quality },
   });
   const snap = (candidates: StreamCandidate[]) =>
-    ({ candidates, checking: new Set(), verifying: new Set(), lanes: candidates.map((c) => ({ providerId: c.providerId, name: c.providerId, status: "found" })) }) as unknown as SessionSnapshot;
+    ({ req: { media: { key: "tmdb:movie:1", kind: "movie" } }, candidates, checking: new Set(), verifying: new Set(), lanes: candidates.map((c) => ({ providerId: c.providerId, name: c.providerId, status: "found" })) }) as unknown as SessionSnapshot;
+  /** The one on top, then the others. */
+  const names = (list: StreamCandidate[], playingKey?: string) => {
+    const v = serverView(snap(list), { playingKey, offline: false });
+    return [...(v.recommended ? [v.recommended] : []), ...v.others].map((e) => e.name);
+  };
   it("hides SD streams while there is HD, except the one playing", () => {
     const list = [cand("hd", 1080), cand("sd", 480)];
-    expect(boardRows(snap(list)).map((r) => r.name)).toEqual(["hd"]);
-    expect(boardRows(snap(list), "https://sd.example/a.m3u8").map((r) => r.name)).toEqual(["hd", "sd"]);
+    expect(names(list)).toEqual(["hd"]);
+    expect(names(list, "https://sd.example/a.m3u8")).toEqual(["sd", "hd"]);
   });
   it("lists SD when it is all there is", () => {
-    expect(boardRows(snap([cand("sd", 480)])).map((r) => r.name)).toEqual(["sd"]);
+    expect(names([cand("sd", 480)])).toEqual(["sd"]);
   });
 });
