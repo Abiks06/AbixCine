@@ -517,7 +517,11 @@ export async function runSmartOffline(canonicalKey: string): Promise<void> {
     statusFor(canonicalKey, { state: "error", message: "notReady", at: Date.now() });
     return;
   }
-  const live = () => rules[canonicalKey];
+  /** Gone once the viewer turns the rule off or changes it: then this run stops, and the change has its own. */
+  const live = () => {
+    const now = rules[canonicalKey];
+    return now?.keepNext === rule.keepNext && now.cleanup === rule.cleanup ? now : undefined;
+  };
   try {
     const detail = await getDetail(rule.mediaKey);
     if (!live()) return;
