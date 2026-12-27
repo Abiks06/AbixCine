@@ -2,8 +2,11 @@ import { isTauri } from "@tauri-apps/api/core";
 import { useSyncExternalStore } from "react";
 import type { StreamCandidate } from "../sources/types";
 import { isUnairedEpisode, resolvePlaybackRequest } from "./catalog";
+import { checkReachable, isKnownOffline, waitForReachable } from "./connectivity";
 import { bestKnownQuality, candidateMeetsTargetQuality, formatResolution, rankDownloadOptions } from "./downloadRank";
 import {
+  downloadsInitialized,
+  downloadsReady,
   ensureDownloadFolder,
   getDownloadJobs,
   hasDownloadedEpisode,
@@ -21,20 +24,19 @@ import {
   type DownloadFormat,
   type DownloadQualityPolicy,
 } from "./settings";
+import { loadSeasonQueue, saveSeasonQueue, type EpisodeOrder, type UnavailableEpisode } from "./seasonQueueStore";
 import { toast } from "./toast";
 import type { Episode, MediaDetail, PlaybackRequest } from "./types";
 
-interface QueuedEpisodeTask {
+export type { UnavailableEpisode } from "./seasonQueueStore";
+
+interface QueuedEpisodeTask extends EpisodeOrder {
   taskKey: string;
   seasonKey: string;
-  canonicalKey: string;
   detail: MediaDetail;
-  season: number;
   episode: Episode;
-  audio?: Audio;
-  preferredQuality?: number;
-  preferredFormat?: DownloadFormat;
-  qualityPolicy?: DownloadQualityPolicy;
+  /** Queued before the app was last closed: it may have been saved since. */
+  carriedOver?: boolean;
   /** The Smart Offline rule that queued it; missing when the viewer did. */
   owner?: string;
 }
@@ -63,6 +65,8 @@ export interface BatchDownloadState {
   failed: number;
   pendingKeys: ReadonlySet<string>;
   seasons: Readonly<Record<string, BatchSeasonSummary>>;
+  /** No connection: the queue goes on by itself when it's back. */
+  offline?: boolean;
 }
 
 export interface BatchQualityPrompt {
@@ -116,7 +120,78 @@ let batchState: BatchDownloadState = {
 };
 
 const listeners = new Set<() => void>();
-const emit = () => listeners.forEach((fn) => fn());
+const emit = () => {
+  persistQueue();
+  listeners.forEach((fn) => fn());
+};
+
+/** Episodes no server had, until they are tried again or dismissed. */
+let unavailable: UnavailableEpisode[] = [];
+/** The shows in the queue and in `unavailable`, to write next to them. */
+const queueShows = new Map<string, MediaDetail>();
+/** Set once the saved queue has been read: writing before that would erase it. */
+let queueLoaded = false;
+/** Episodes from before the app was closed, until the downloads folder is open and they go on. */
+let held: EpisodeOrder[] = [];
+
+function persistQueue(): void {
+  if (!queueLoaded) return;
+  // Smart Offline looks at its shows again at every start, and knows its own limits.
+  const waiting = [...(currentTask && !currentTaskAborted ? [currentTask] : []), ...batchQueue].filter((t) => !t.owner);
+  for (const t of waiting) queueShows.set(t.canonicalKey, t.detail);
+  saveSeasonQueue([...held, ...waiting], unavailable, queueShows);
+}
+
+function loadQueue(): void {
+  if (queueLoaded) return;
+  const saved = loadSeasonQueue();
+  for (const [key, show] of Object.entries(saved.shows)) if (!queueShows.has(key)) queueShows.set(key, show);
+  unavailable = [...saved.unavailable, ...unavailable];
+  held = saved.waiting;
+  queueLoaded = true;
+  emit();
+}
+
+const orderKey = (o: Pick<EpisodeOrder, "canonicalKey" | "season" | "episode" | "audio">) =>
+  batchEpisodeKey(o.canonicalKey, o.season, o.episode.number, o.audio);
+
+/** What to ask for, decided now: a season must not change its resolution halfway through. */
+function orderTerms(quality?: number, format?: DownloadFormat, policy?: DownloadQualityPolicy) {
+  const s = getSettings();
+  return {
+    preferredQuality: quality ?? getDownloadQuality(s),
+    preferredFormat: normalizeDownloadFormat(format ?? s.downloadFormat),
+    qualityPolicy: normalizeDownloadQualityPolicy(policy ?? s.downloadQualityPolicy),
+  };
+}
+
+/** Episodes no server had a downloadable stream for. */
+export function useUnavailableEpisodes(): UnavailableEpisode[] {
+  return useSyncExternalStore(
+    (cb) => {
+      listeners.add(cb);
+      return () => listeners.delete(cb);
+    },
+    () => unavailable,
+  );
+}
+
+export const getUnavailableEpisodes = () => unavailable;
+export const unavailableKey = orderKey;
+
+/** Takes them off the list; `keys` missing: all of them. */
+export function dismissUnavailable(keys?: readonly string[]): void {
+  unavailable = keys ? unavailable.filter((u) => !keys.includes(orderKey(u))) : [];
+  emit();
+}
+
+/** Looks for a server again, in the resolution that was asked for then. */
+export async function retryUnavailable(keys?: readonly string[]): Promise<number> {
+  const again = unavailable.filter((u) => !keys || keys.includes(orderKey(u)));
+  if (!again.length || !(await ensureDownloadFolder())) return 0;
+  dismissUnavailable(again.map(orderKey));
+  return enqueueOrders(again);
+}
 
 export function batchEpisodeKey(canonicalKey: string, season: number | undefined, episode: number, audio?: string): string {
   return `${canonicalKey}|${season ?? 1}|${episode}|${audio ?? ""}`;
@@ -138,7 +213,7 @@ export function pendingOwnedBatchCount(): number {
 }
 
 function ownedTaskAlreadyCovered(task: QueuedEpisodeTask): boolean {
-  if (!task.owner) return false;
+  if (!task.owner && !task.carriedOver) return false;
   if (hasDownloadedEpisode(task.canonicalKey, task.season, task.episode.number, task.audio)) return true;
   return getDownloadJobs().some((j) => {
     if (j.isFilm || j.status === "cancelled" || j.status === "completed" || j.status === "failed") return false;
@@ -422,7 +497,8 @@ function resolveBestDownloadServer(
           ensureCheckAll();
           if (session.getSnapshot().busy) return;
         }
-        finish(ranked.length > 0 ? 0 : -1);
+        // With nothing found this reports "empty"; -1 is for a search that was called off.
+        finish(0);
         return;
       }
 
@@ -494,7 +570,26 @@ function buildStateFromSeasons(
     failed,
     pendingKeys,
     seasons,
+    offline: waitingForNetwork,
   };
+}
+
+let waitingForNetwork = false;
+
+/** Without a connection every episode would come back as "no server". Resolves false when called off. */
+async function waitForNetwork(calledOff: () => boolean): Promise<boolean> {
+  if (!isKnownOffline()) return !calledOff();
+  const stop = new AbortController();
+  activeAbort = () => stop.abort();
+  waitingForNetwork = true;
+  batchState = { ...batchState, offline: true };
+  emit();
+  await waitForReachable(stop.signal);
+  activeAbort = null;
+  waitingForNetwork = false;
+  batchState = { ...batchState, offline: false };
+  emit();
+  return !calledOff();
 }
 
 function finalizeSeasonBatch(seasonKey: string) {
@@ -516,7 +611,7 @@ function finalizeSeasonBatch(seasonKey: string) {
       });
     } else if (cur.queued > 0) {
       toast(
-        `Queued ${cur.queued}/${cur.total} episodes of “${cur.title}” (S${cur.season}; ${cur.failed} unavailable)`,
+        `Queued ${cur.queued} of ${cur.total} episodes of “${cur.title}” (S${cur.season}). No server had the other ${cur.failed}: they're in Downloads, to try again.`,
         { icon: "info" },
       );
     } else if (cur.failed > 0) {
@@ -560,6 +655,8 @@ async function drainBatchQueue() {
       const effectiveQ = seasonOverride?.preferredQuality ?? task.preferredQuality;
       const effectivePolicy = seasonOverride?.qualityPolicy ?? task.qualityPolicy;
 
+      if (!(await waitForNetwork(calledOff)) && myGen !== drainGen) break;
+
       const outcome = await resolveBestDownloadServer(
         task.detail,
         task.season,
@@ -571,6 +668,15 @@ async function drainBatchQueue() {
         effectivePolicy,
       );
 
+      // The connection went while it was looking: that says nothing about the episode.
+      if (outcome.status !== "ready" && outcome.status !== "below_target" && !calledOff() && !(await checkReachable({ okForMs: 20_000 }))) {
+        if (calledOff()) continue;
+        batchQueue.unshift(task);
+        currentTask = null;
+        emit();
+        continue;
+      }
+
       const isFirstSeasonCheck = !seasonFirstChecked.has(task.seasonKey);
       if (outcome.status === "ready" || outcome.status === "below_target") {
         seasonFirstChecked.add(task.seasonKey);
@@ -578,6 +684,8 @@ async function drainBatchQueue() {
 
       let ok = false;
       let countResult = true;
+      /** Nothing to download anywhere (or not in this resolution): worth another try later. */
+      let nothingFound = false;
 
       if (myGen === drainGen && !currentTaskAborted && outcome.status !== "aborted") {
         if (
@@ -661,7 +769,10 @@ async function drainBatchQueue() {
           } else if (decision === "skip_keep_target") {
             countResult = true;
             ok = false;
+            nothingFound = true;
           }
+        } else if (outcome.status === "empty") {
+          nothingFound = true;
         } else if (outcome.chosen && outcome.req) {
           if (ownedTaskAlreadyCovered(task)) {
             countResult = false;
@@ -685,6 +796,21 @@ async function drainBatchQueue() {
       }
 
       const wasAborted = currentTaskAborted;
+      if (nothingFound && !wasAborted && !task.owner && myGen === drainGen) {
+        queueShows.set(task.canonicalKey, task.detail);
+        const missed: UnavailableEpisode = {
+          canonicalKey: task.canonicalKey,
+          season: task.season,
+          episode: { number: task.episode.number, title: task.episode.title, season: task.episode.season },
+          audio: task.audio,
+          preferredQuality: outcome.targetQuality,
+          preferredFormat: task.preferredFormat,
+          qualityPolicy: task.qualityPolicy,
+          title: task.detail.title,
+          at: Date.now(),
+        };
+        unavailable = [...unavailable.filter((u) => orderKey(u) !== task.taskKey), missed];
+      }
       currentTask = null;
       currentTaskAborted = false;
       if (myGen !== drainGen) break;
@@ -730,6 +856,62 @@ async function drainBatchQueue() {
   }
 }
 
+/** Puts saved orders back in the queue: after a restart, or to try again. Returns how many. */
+function enqueueOrders(orders: readonly EpisodeOrder[], carriedOver = false): number {
+  const nextPending = new Set(batchState.pendingKeys);
+  let added = 0;
+  for (const o of orders) {
+    const detail = queueShows.get(o.canonicalKey);
+    const taskKey = orderKey(o);
+    if (!detail || nextPending.has(taskKey)) continue;
+    const seasonKey = batchSeasonKey(o.canonicalKey, o.season);
+    nextPending.add(taskKey);
+    batchQueue.push({ ...o, episode: o.episode as Episode, taskKey, seasonKey, detail, carriedOver });
+    const prev = batchSeasons.get(seasonKey);
+    batchSeasons.set(seasonKey, {
+      batchKey: seasonKey,
+      title: detail.title,
+      canonicalKey: o.canonicalKey,
+      season: o.season,
+      currentEp: prev?.currentEp ?? o.episode.number,
+      total: (prev?.total ?? 0) + 1,
+      queued: prev?.queued ?? 0,
+      failed: prev?.failed ?? 0,
+    });
+    added++;
+  }
+  if (!added) return 0;
+  batchState = buildStateFromSeasons(currentTask, nextPending);
+  emit();
+  void drainBatchQueue();
+  return added;
+}
+
+/** Startup, and the downloads the engine resumes, come first. */
+const RESUME_QUEUE_MS = 9_000;
+
+/** After a restart: go on with the seasons that were being queued when the app closed. */
+export function installSeasonQueue(delayMs = RESUME_QUEUE_MS): () => void {
+  loadQueue();
+  if (!held.length) return () => undefined;
+  let live = true;
+  const t = setTimeout(() => {
+    void downloadsReady(60_000).then(() => {
+      // The drive isn't there: they stay saved, for the next start.
+      if (!live || !downloadsInitialized()) return;
+      const waiting = held;
+      held = [];
+      const n = enqueueOrders(waiting, true);
+      if (!n) emit();
+      if (n) toast(`Going on with ${n} episode${n === 1 ? "" : "s"} you queued before`, { icon: "download" });
+    });
+  }, delayMs);
+  return () => {
+    live = false;
+    clearTimeout(t);
+  };
+}
+
 export async function queueEpisodeDownload(
   detail: MediaDetail,
   season: number | undefined,
@@ -763,11 +945,10 @@ export async function queueEpisodeDownload(
     season: sNum,
     episode,
     audio,
-    preferredQuality,
-    preferredFormat,
-    qualityPolicy,
+    ...orderTerms(preferredQuality, preferredFormat, qualityPolicy),
     owner: opts?.owner,
   });
+  unavailable = unavailable.filter((u) => orderKey(u) !== taskKey);
 
   const prevS = batchSeasons.get(sKey);
   batchSeasons.set(sKey, {
@@ -829,7 +1010,8 @@ export async function queueSeasonDownloads(
     return;
   }
 
-  const targetQ = preferredQuality ?? getDownloadQuality(getSettings());
+  const terms = orderTerms(preferredQuality, preferredFormat, qualityPolicy);
+  const targetQ = terms.preferredQuality;
   // Seed sticky provider from any existing episode of this season that already hit target resolution.
   if (items && !seasonStickyProviders.has(sKey)) {
     const existingGood = items.find(
@@ -860,13 +1042,12 @@ export async function queueSeasonDownloads(
       season,
       episode: ep,
       audio,
-      preferredQuality,
-      preferredFormat,
-      qualityPolicy,
+      ...terms,
     });
     added++;
   }
   if (!added) return;
+  unavailable = unavailable.filter((u) => !nextPending.has(orderKey(u)));
 
   const prevS = batchSeasons.get(sKey);
   batchSeasons.set(sKey, {
@@ -882,7 +1063,14 @@ export async function queueSeasonDownloads(
 
   batchState = buildStateFromSeasons(currentTask, nextPending);
   emit();
-  toast(`Finding best download servers for ${added} episode${added === 1 ? "" : "s"}…`, { icon: "download" });
+  // Saved in another resolution isn't missing, but the viewer asked for this one: say so.
+  const otherSize = new Set(
+    (items ?? [])
+      .filter((it) => !it.isFilm && (it.canonicalKey === cKey || it.mediaKey === cKey) && (it.season ?? 1) === season && it.quality && it.quality !== targetQ)
+      .map((it) => it.episode),
+  ).size;
+  const already = otherSize ? `. ${otherSize} already saved in another resolution ${otherSize === 1 ? "stays" : "stay"} as ${otherSize === 1 ? "it is" : "they are"}` : "";
+  toast(`Finding ${formatResolution(targetQ)} servers for ${added} episode${added === 1 ? "" : "s"}${already}`, { icon: "download" });
   void drainBatchQueue();
 }
 
@@ -891,11 +1079,12 @@ export function cancelBatchDownloads(opts?: {
   canonicalKey?: string;
   season?: number;
 }): boolean {
-  if (!batchState.active && batchQueue.length === 0 && batchSeasons.size === 0 && !currentTask) {
+  if (!batchState.active && batchQueue.length === 0 && batchSeasons.size === 0 && !currentTask && !held.length) {
     return false;
   }
 
   const scoped = Boolean(opts?.canonicalKey != null || opts?.season != null);
+  held = scoped ? held.filter((o) => !taskMatchesScope(o, opts)) : [];
   if (!scoped) {
     drainGen += 1;
     batchQueue = [];
@@ -1000,6 +1189,7 @@ export function __seedBatchQueueForTest(
         season: e.season,
         episode: ep,
         audio: e.audio,
+        ...orderTerms(),
       });
     }
     batchSeasons.set(sKey, {
@@ -1015,6 +1205,23 @@ export function __seedBatchQueueForTest(
   }
   batchState = buildStateFromSeasons(null, nextPending);
   emit();
+}
+
+/** Vitest only: the app was closed. Everything in memory goes, what was saved stays. */
+export function __closeAppForTest(): void {
+  drainGen += 1;
+  currentTaskAborted = true;
+  activeAbort?.();
+  batchQueue = [];
+  held = [];
+  unavailable = [];
+  queueLoaded = false;
+  queueShows.clear();
+  batchSeasons.clear();
+  seasonFirstChecked.clear();
+  seasonPolicyOverrides.clear();
+  seasonStickyProviders.clear();
+  batchState = buildStateFromSeasons(null, new Set());
 }
 
 export function __getBatchSnapshotForTest(): BatchDownloadState {

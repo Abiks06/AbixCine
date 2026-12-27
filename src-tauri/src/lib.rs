@@ -543,6 +543,7 @@ pub fn run() {
             downloads::download_list,
             downloads::download_open_folder,
             downloads::download_organize_vault,
+            downloads::download_set_identity,
             prepare_for_update_exit,
             is_portable,
             fullscreen::get_window_fullscreen,

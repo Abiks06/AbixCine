@@ -121,12 +121,24 @@ pub(super) fn merge_tidied(live: &[DownloadedEntry], jobs: &[DownloadJob], befor
     out
 }
 
-pub(crate) fn organize_vault_root(
+/// A file changed this recently may still be on its way in (somebody is copying it).
+const STILL_ARRIVING: Duration = Duration::from_secs(60);
+
+fn may_still_be_arriving(path: &Path) -> bool {
+    let changed = path.metadata().and_then(|m| m.modified()).ok();
+    changed.and_then(|t| t.elapsed().ok()).is_some_and(|age| age < STILL_ARRIVING)
+}
+
+/// Lists videos the viewer put in the folder, where they are: nothing is moved or renamed.
+/// `unasked`: the app is looking by itself, so files still being copied wait for the next time.
+/// Returns how many files are new, or were found again in another place.
+pub(crate) fn adopt_found_files(
     root: &Path,
     items: &mut Vec<DownloadedEntry>,
-    jobs: &mut [DownloadJob],
+    jobs: &[DownloadJob],
     ffprobe: Option<&Path>,
-) -> (usize, usize) {
+    unasked: bool,
+) -> usize {
     let mut indexed_paths: HashSet<String> = items
         .iter()
         .map(|it| normalize_cmp_path(Path::new(&it.file_path)))
@@ -148,13 +160,28 @@ pub(crate) fn organize_vault_root(
         if indexed_paths.contains(&norm_v) || active_paths.contains(&norm_v) {
             continue;
         }
+        if unasked && may_still_be_arriving(&video_path) {
+            continue;
+        }
+        // A file the viewer moved to another folder here: the same one, not a new one.
+        let size = video_path.metadata().map(|m| m.len()).unwrap_or(0);
+        let name = video_path.file_name();
+        if let Some(it) = items
+            .iter_mut()
+            .find(|it| size > 0 && it.file_size == size && !Path::new(&it.file_path).is_file() && Path::new(&it.file_path).file_name() == name)
+        {
+            it.file_path = clean_native_path(&video_path.to_string_lossy()).to_string_lossy().into_owned();
+            it.missing = false;
+            it.subtitle_paths = discover_sidecars_for_video(&video_path);
+            indexed_paths.insert(norm_v);
+            continue;
+        }
         let parsed = parse_vault_filename(&video_path, root);
         let probed = ffprobe
             .and_then(|fp| probe_media_with_ffprobe(fp, &video_path))
             .unwrap_or_default();
         let final_q = probed.quality.or(parsed.quality);
         let q_verified = probed.quality.is_some();
-        let file_size = video_path.metadata().map(|m| m.len()).unwrap_or(0);
         let subtitle_paths = discover_sidecars_for_video(&video_path);
         let container = container_from_path(&video_path);
         let web_ready = is_media_web_ready(
@@ -179,7 +206,7 @@ pub(crate) fn organize_vault_root(
             year: parsed.year,
             season: parsed.season,
             episode: parsed.episode,
-            episode_title: None,
+            episode_title: parsed.episode_title,
             audio: parsed.audio,
             quality: final_q,
             quality_verified: q_verified,
@@ -192,22 +219,37 @@ pub(crate) fn organize_vault_root(
             provider_id: "local-vault".into(),
             provider_name: "Local Vault".into(),
             file_path: fp_str,
-            file_size,
+            file_size: size,
             subtitle_paths,
             poster_path: None,
             backdrop_path: None,
             downloaded_at: now,
             media_snapshot: serde_json::json!({}),
+            missing: false,
         });
         indexed_paths.insert(norm_v);
         adopted_files += 1;
     }
+    adopted_files
+}
 
+/// "Tidy folders": lists what is there, then moves every file to its place.
+pub(crate) fn organize_vault_root(
+    root: &Path,
+    items: &mut Vec<DownloadedEntry>,
+    jobs: &mut [DownloadJob],
+    ffprobe: Option<&Path>,
+) -> (usize, usize) {
+    let adopted_files = adopt_found_files(root, items, jobs, ffprobe, false);
     let mut moved_files = 0usize;
     let mut path_updates: Vec<(String, String)> = Vec::new();
     for it in items.iter_mut() {
         let cur_path = clean_native_path(&it.file_path);
         if !cur_path.is_file() {
+            continue;
+        }
+        // Its place would be named after an episode nobody knows the number of, or "Untitled".
+        if (!it.is_film && it.episode.is_none()) || it.title == "Untitled" {
             continue;
         }
         let ext = container_from_path(&cur_path);

@@ -166,6 +166,7 @@ pub(crate) struct ParsedVaultFile {
     pub year: Option<u32>,
     pub season: Option<u32>,
     pub episode: Option<u32>,
+    pub episode_title: Option<String>,
     pub audio: Option<String>,
     pub quality: Option<u32>,
 }
@@ -299,27 +300,15 @@ pub(crate) fn find_episode_marker(text: &str, loose: bool, absolute: bool) -> Op
     None
 }
 
-/// The show or film name in a release name, cut around its episode marker:
-/// "Show - S01E02 - Name [1080p]" → "Show", "S01 E02 - Show [Sub]" → "Show".
-pub(super) fn title_around_marker(src: &str, marker: Option<EpisodeMarker>) -> String {
+/// The part of a release name that holds the title, cut around its episode marker:
+/// "Show - S01E02 - Name [1080p]" → "Show", "S01 E02 - Show [Sub]" → "Show [Sub]".
+pub(super) fn around_marker(src: &str, marker: Option<EpisodeMarker>) -> &str {
     let is_sep = |c: char| c == ' ' || c == '-' || c == '.' || c == '_';
-    let mut t = match marker {
-        Some(m) if !src[..m.start].trim_matches(is_sep).is_empty() => src[..m.start].to_string(),
-        Some(m) => src[m.end..].to_string(),
-        None => src.to_string(),
-    };
-    if let Some(idx) = t.find('[') {
-        t.truncate(idx);
+    match marker {
+        Some(m) if !src[..m.start].trim_matches(is_sep).is_empty() => &src[..m.start],
+        Some(m) => &src[m.end..],
+        None => src,
     }
-    // Drop a trailing "(2019)" and anything after a remaining episode title separator.
-    let mut out = t.replace(['.', '_'], " ");
-    if let Some(open) = out.rfind('(') {
-        let inner: String = out[open + 1..].chars().take_while(|c| c.is_ascii_digit()).collect();
-        if inner.len() == 4 {
-            out.truncate(open);
-        }
-    }
-    out.trim_matches(is_sep).trim().to_string()
 }
 
 /// The shared key for every file of one local show (or one local film), so a season found on
@@ -349,27 +338,31 @@ pub(crate) fn local_vault_key(media_kind: &str, is_film: bool, title: &str, year
     }
 }
 
-/// Files adopted from disk before episode markers like "S01 E02" or "S02 - 10" were understood
-/// became one film per file. Re-read them, and give every local file of a show one shared key.
+/// Files adopted from disk before their names were read properly ("S01 E02", release words in the
+/// title) are read again, and every local file of a show gets one shared key. Files the catalogue
+/// has named since (`identity.rs`) are left as they are.
 /// Returns how many entries changed. File moves are left to the next organize pass.
 pub(crate) fn normalize_local_vault_entries(root: &Path, items: &mut [DownloadedEntry]) -> usize {
     let mut changed = 0usize;
     for it in items.iter_mut() {
-        if it.provider_id != "local-vault" {
+        if it.provider_id != "local-vault" || !it.canonical_key.starts_with("local:") {
             continue;
         }
-        if it.episode.is_none() {
-            let parsed = parse_vault_filename(&clean_native_path(&it.file_path), root);
-            if parsed.episode.is_some() && !parsed.title.is_empty() && parsed.title != "Untitled" {
-                it.title = parsed.title;
-                it.season = parsed.season.or(Some(1));
-                it.episode = parsed.episode;
-                it.is_film = false;
-                if it.media_kind == "movie" {
-                    it.media_kind = if parsed.media_kind == "movie" { "tv".into() } else { parsed.media_kind };
-                }
-                changed += 1;
+        let parsed = parse_vault_filename(&clean_native_path(&it.file_path), root);
+        let named = !parsed.title.is_empty() && parsed.title != "Untitled";
+        if it.episode.is_none() && parsed.episode.is_some() && named {
+            it.title = parsed.title;
+            it.season = parsed.season.or(Some(1));
+            it.episode = parsed.episode;
+            it.is_film = false;
+            if it.media_kind == "movie" {
+                it.media_kind = if parsed.media_kind == "movie" { "tv".into() } else { parsed.media_kind };
             }
+            changed += 1;
+        } else if named && parsed.title != it.title && parsed.episode == it.episode && parsed.is_film == it.is_film {
+            it.title = parsed.title;
+            it.year = parsed.year;
+            changed += 1;
         }
         let key = local_vault_key(&it.media_kind, it.is_film, &it.title, it.year);
         if it.canonical_key != key || it.media_key != key {
@@ -387,138 +380,108 @@ pub(crate) fn parse_vault_filename(path: &Path, root: &Path) -> ParsedVaultFile 
         .components()
         .map(|c| c.as_os_str().to_string_lossy().into_owned())
         .collect();
-    let bucket_low = comps.first().map(|s| s.to_ascii_lowercase()).unwrap_or_default();
-    let stem = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("Untitled")
-        .trim()
-        .to_string();
-    let stem_low = stem.to_ascii_lowercase();
+    let folders = &comps[..comps.len().saturating_sub(1)];
+    let bucket = match folders.first().map(|s| s.to_ascii_lowercase()).as_deref() {
+        Some("movies") => "movies",
+        Some("series") => "series",
+        Some("anime") => "anime",
+        _ => "",
+    };
+    let whole = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled").trim();
+    let stem = without_group(whole);
+    let grouped = stem.len() != whole.len();
 
-    let quality = if stem_low.contains("2160") || stem_low.contains("4k") {
-        Some(2160)
-    } else if stem_low.contains("1440") {
-        Some(1440)
-    } else if stem_low.contains("1080") {
-        Some(1080)
-    } else if stem_low.contains("720") {
-        Some(720)
-    } else if stem_low.contains("480") {
-        Some(480)
-    } else if stem_low.contains("360") {
-        Some(360)
+    let quality = quality_in(whole);
+    let audio = if has_words(whole, &["dual", "audio"]) {
+        Some("dual")
+    } else if whole.to_ascii_lowercase().contains("[dub]") {
+        Some("dub")
+    } else if whole.to_ascii_lowercase().contains("[sub]") {
+        Some("sub")
     } else {
         None
     };
 
-    let audio = if stem_low.contains("[dual audio]") || stem_low.contains("dual-audio") {
-        Some("dual".to_string())
-    } else if stem_low.contains("[dub]") {
-        Some("dub".to_string())
-    } else if stem_low.contains("[sub]") {
-        Some("sub".to_string())
-    } else {
-        None
-    };
-
-    let in_movies = bucket_low == "movies";
-    let anime_hint = bucket_low == "anime" || stem_low.contains("[sub]") || stem_low.contains("[dub]") || stem_low.contains("dual");
+    let in_movies = bucket == "movies";
+    // "[Group] Title" and the app's own [Sub] and [Dub] tags are how anime files are named. Two
+    // audio tracks on their own say nothing: plenty of films have them.
+    let anime_hint = bucket == "anime" || grouped || matches!(audio, Some("sub" | "dub"));
     // The file name first; a bare "EP09" or "Title - 10" only counts outside the Movies folder, so a
     // film called "… Episode 1" isn't split into a show.
-    let stem_marker = find_episode_marker(&stem, !in_movies, !in_movies && anime_hint);
-    let folder_marker = || {
-        comps[..comps.len().saturating_sub(1)]
-            .iter()
-            .find_map(|c| find_episode_marker(c, false, false))
+    let folder_season = folders.iter().rev().find_map(|c| season_of_folder(c));
+    let mut marker = find_episode_marker(stem, !in_movies, !in_movies && anime_hint);
+    let own_marker = marker;
+    // "Season 1/07 - Pilot.mkv": the folder names the show, the file only its number.
+    let numbered = match (marker, folder_season, leading_number(stem)) {
+        (None, Some(_), Some((episode, end))) => Some(EpisodeMarker { season: None, episode, start: 0, end }),
+        _ => None,
     };
-    let marker = stem_marker.or_else(folder_marker);
-    let mut season = marker.and_then(|m| m.season);
+    marker = marker
+        .or(numbered)
+        .or_else(|| folders.iter().find_map(|c| find_episode_marker(c, false, false)));
+    let season = marker.and_then(|m| m.season).or(folder_season);
     let episode = marker.map(|m| m.episode);
-    if season.is_none() {
-        for c in &comps {
-            let low = c.to_ascii_lowercase();
-            if let Some(rest) = low.strip_prefix("season ") {
-                if let Ok(n) = rest.trim().parse::<u32>() {
-                    season = Some(n);
-                    break;
-                }
-            } else if low == "specials" {
-                season = Some(0);
-                break;
+
+    let title_folder = (comps.len() >= 3 && !bucket.is_empty()).then(|| comps[1].as_str());
+    let read = |src: &str| {
+        let src = without_group(src);
+        read_name(around_marker(src, find_episode_marker(src, !in_movies, !in_movies && anime_hint)))
+    };
+    let from_file = if numbered.is_some() { NameParts::default() } else { read(stem) };
+    // Organized files are named by their folder; anything else by itself.
+    let mut named = match title_folder.map(read) {
+        Some(folder) if !folder.title.is_empty() => NameParts { year: folder.year.or(from_file.year), ..folder },
+        _ => from_file,
+    };
+    // A name that was only a number ("EP09"), or has no year: ask the nearest folder that names something.
+    for c in folders.iter().rev() {
+        let low = c.to_ascii_lowercase();
+        if matches!(low.as_str(), "movies" | "series" | "anime") {
+            continue;
+        }
+        let c = without_group(c);
+        let mut folder = read_name(around_marker(c, find_episode_marker(c, true, false)));
+        if season_of_folder(c).is_some() {
+            // "Fargo Season 4" names the show, "Season 4" doesn't.
+            let show = folder.title.to_ascii_lowercase().find("season").map(|at| folder.title[..at].trim().to_string());
+            match show.filter(|s| !s.is_empty()) {
+                Some(show) => folder.title = show,
+                None => continue,
             }
+        }
+        if named.title.is_empty() {
+            named = folder;
+        } else if named.year.is_none() && folder.title.eq_ignore_ascii_case(&named.title) {
+            named.year = folder.year;
         }
     }
 
-    let is_film = if episode.is_some() || bucket_low == "series" || bucket_low == "anime" {
-        false
-    } else if in_movies {
-        true
-    } else {
-        season.is_none()
-    };
-
-    let media_kind = if bucket_low == "anime" || audio.is_some() {
-        "anime".to_string()
+    // The app always numbers the episodes it saves. In the Series and Anime folders, a file with no
+    // number but a year is a film somebody put there; without a year there is no telling.
+    let is_film = episode.is_none() && season.is_none() && (matches!(bucket, "movies" | "") || named.year.is_some());
+    let media_kind = if bucket != "series" && anime_hint {
+        "anime"
     } else if is_film {
-        "movie".to_string()
+        "movie"
     } else {
-        "tv".to_string()
+        "tv"
     };
-
-    let mut year: Option<u32> = None;
-    for candidate in comps.iter().rev() {
-        for part in candidate.split(['(', ')', '.', ' ', '[', ']', '-', '_']) {
-            if part.len() == 4 {
-                if let Ok(y) = part.parse::<u32>() {
-                    if (1900..=2100).contains(&y) {
-                        year = Some(y);
-                        break;
-                    }
-                }
-            }
-        }
-        if year.is_some() {
-            break;
-        }
-    }
-
-    // Extract title from folder name when organized under Movies/Series/Anime/<Title (Year)>,
-    // otherwise strip SxxExx / [Tags] / (Year) from filename stem.
-    let raw_title_src = if comps.len() >= 3 && matches!(bucket_low.as_str(), "movies" | "series" | "anime") {
-        comps[1].clone()
-    } else {
-        stem.clone()
-    };
-    let src_marker = find_episode_marker(&raw_title_src, !in_movies, !in_movies && anime_hint);
-    let mut cleaned_title = title_around_marker(&raw_title_src, src_marker);
-    if let Some(y) = year {
-        cleaned_title = cleaned_title.replace(&format!("({y})"), "");
-    }
-    // A name that was only a marker ("EP09"): fall back to the nearest folder that names something.
-    if cleaned_title.trim().is_empty() {
-        for c in comps[..comps.len().saturating_sub(1)].iter().rev() {
-            let low = c.to_ascii_lowercase();
-            if matches!(low.as_str(), "movies" | "series" | "anime" | "specials") || low.starts_with("season ") {
-                continue;
-            }
-            let t = title_around_marker(c, find_episode_marker(c, true, false));
-            if !t.is_empty() {
-                cleaned_title = t;
-                break;
-            }
-        }
-    }
-    let title = sanitize_component(cleaned_title.trim().trim_end_matches('-').trim());
+    let episode_title = own_marker
+        .map(|m| m.end)
+        .or(numbered.map(|m| m.end))
+        .and_then(|end| episode_name(&stem[end..]))
+        // "S01 E02 - Witch Hat Atelier": the show's name comes after the number.
+        .filter(|name| !name.eq_ignore_ascii_case(&named.title));
 
     ParsedVaultFile {
-        title,
-        media_kind,
+        title: sanitize_component(&named.title),
+        media_kind: media_kind.into(),
         is_film,
-        year,
+        year: named.year,
         season,
         episode,
-        audio,
+        episode_title,
+        audio: audio.map(str::to_string),
         quality,
     }
 }

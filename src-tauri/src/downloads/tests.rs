@@ -407,6 +407,7 @@ fn cleans_up_orphaned_artwork_only_when_no_other_entry_references_it() {
         backdrop_path: Some(shared_backdrop.to_string_lossy().into_owned()),
         downloaded_at: 1,
         media_snapshot: serde_json::json!({}),
+        missing: false,
     };
 
     let ep1 = mk("ep1", Some(&poster_file));
@@ -861,6 +862,7 @@ fn remove_keeps_the_entry_when_the_file_is_in_use() {
         backdrop_path: None,
         downloaded_at: 1,
         media_snapshot: serde_json::json!({}),
+        missing: false,
     };
     let state = StateLock(Mutex::new(ManagerState {
         root: Some(base.clone()),
@@ -889,7 +891,7 @@ fn remove_keeps_the_entry_when_the_file_is_in_use() {
 }
 
 #[test]
-fn reconcile_missing_files_prunes_deleted_entries_but_preserves_when_root_missing() {
+fn files_deleted_outside_the_app_are_marked_missing_not_forgotten() {
     let base = std::env::temp_dir().join(format!("abixcine_reconcile_test_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let ep_dir = base.join("Series").join("Andor (2022)").join("Season 01");
@@ -930,35 +932,139 @@ fn reconcile_missing_files_prunes_deleted_entries_but_preserves_when_root_missin
         backdrop_path: None,
         downloaded_at: 1000,
         media_snapshot: serde_json::json!({}),
+        missing: false,
     };
 
-    let mut g = ManagerState {
-        root: Some(base.clone()),
-        items: vec![
+    let mgr = DownloadManager::new();
+    {
+        let mut g = mgr.state.lock();
+        g.root = Some(base.clone());
+        g.items = vec![
             mk_entry("dl_1", 1, &ep1, vec![sub1.to_string_lossy().into_owned()]),
             mk_entry("dl_2", 2, &ep2, Vec::new()),
-        ],
-        ..Default::default()
-    };
+        ];
+    }
 
-    // Simulate user deleting ep2 and sub1 via File Explorer
+    // The viewer deletes ep2 and sub1 in File Explorer: the episode is marked, not forgotten.
     std::fs::remove_file(&ep2).unwrap();
     std::fs::remove_file(&sub1).unwrap();
+    let snap = mgr.reconcile_snapshot();
+    assert_eq!(snap.root_missing, Some(false));
+    assert_eq!(snap.items.iter().map(|it| (it.id.as_str(), it.missing)).collect::<Vec<_>>(), [("dl_1", false), ("dl_2", true)]);
+    assert!(snap.items[0].subtitle_paths.is_empty());
 
-    let (removed, _, changed) = g.reconcile_missing_files_locked();
-    assert!(changed);
-    assert_eq!(removed.len(), 1);
-    assert_eq!(removed[0].id, "dl_2");
-    assert_eq!(g.items.len(), 1);
-    assert_eq!(g.items[0].id, "dl_1");
-    assert!(g.items[0].subtitle_paths.is_empty());
+    // Put back, it is simply there again.
+    std::fs::write(&ep2, b"ep2").unwrap();
+    assert!(mgr.reconcile_snapshot().items.iter().all(|it| !it.missing));
 
-    // If the entire root directory disappears (unplugged drive), keep items intact
+    // Moved to another folder inside the downloads folder, tidying finds the same file again.
+    let elsewhere = base.join("Sorted by me");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::rename(&ep2, elsewhere.join(ep2.file_name().unwrap())).unwrap();
+    let mut items = mgr.reconcile_snapshot().items;
+    assert!(items[1].missing);
+    let (_, adopted) = organize_vault_root(&base, &mut items, &mut [], None);
+    assert_eq!((adopted, items.len()), (0, 2));
+    assert!(!items[1].missing && Path::new(&items[1].file_path).is_file());
+
+    // The whole folder gone (an unplugged drive): nothing is said about its files.
+    let before: Vec<bool> = mgr.snapshot().items.iter().map(|it| it.missing).collect();
     std::fs::remove_dir_all(&base).unwrap();
-    let (removed2, _, changed2) = g.reconcile_missing_files_locked();
-    assert!(!changed2);
-    assert!(removed2.is_empty());
-    assert_eq!(g.items.len(), 1);
+    let snap = mgr.reconcile_snapshot();
+    assert_eq!(snap.root_missing, Some(true));
+    assert_eq!(snap.items.iter().map(|it| it.missing).collect::<Vec<_>>(), before);
+}
+
+#[test]
+fn reads_messy_names_without_inventing_anything() {
+    let root = Path::new(r"C:\Vault");
+    let read = |p: &str| parse_vault_filename(&root.join(p), root);
+
+    let f = read(r"Dune.Part.Two.2024.1080p.WEB-DL.x264-GROUP.mkv");
+    assert_eq!((f.title.as_str(), f.year, f.is_film, f.quality, f.media_kind.as_str()), ("Dune Part Two", Some(2024), true, Some(1080), "movie"));
+
+    let e = read(r"[SubsPlease] Sousou no Frieren - 05 (1080p) [A1B2C3D4].mkv");
+    assert_eq!((e.title.as_str(), e.season, e.episode, e.is_film, e.media_kind.as_str()), ("Sousou no Frieren", None, Some(5), false, "anime"));
+
+    // A film kept in the Anime folder is a film.
+    let f = read(r"Anime\A Silent Voice (2016)\A Silent Voice (2016) [1080p].mkv");
+    assert_eq!((f.title.as_str(), f.year, f.is_film, f.media_kind.as_str()), ("A Silent Voice", Some(2016), true, "anime"));
+    // One with nothing to go by isn't called a film, or given an episode number.
+    let u = read(r"Anime\Creditless Opening.mkv");
+    assert_eq!((u.title.as_str(), u.is_film, u.episode), ("Creditless Opening", false, None));
+
+    // Two audio tracks don't make a film anime, and "Individual" doesn't mean dual audio.
+    assert_eq!(read(r"Movies\RRR (2022) [Dual Audio] [1080p].mkv").media_kind, "movie");
+    assert_eq!(read(r"The Individual (2020).mkv").media_kind, "movie");
+
+    // Numbered files in a season's folder.
+    let e = read(r"Fargo\Season 2\07 - Did You Do This.mkv");
+    assert_eq!((e.title.as_str(), e.season, e.episode, e.episode_title.as_deref()), ("Fargo", Some(2), Some(7), Some("Did You Do This")));
+    let e = read(r"Series\Severance (2022)\Season 01\Severance - S01E02 - Half Loop [1080p].mkv");
+    assert_eq!((e.title.as_str(), e.year, e.episode_title.as_deref()), ("Severance", Some(2022), Some("Half Loop")));
+    // The year in an episode's name isn't the show's.
+    assert_eq!(read(r"Show - S01E03 - 1984 [1080p].mkv").year, None);
+}
+
+#[test]
+fn a_file_with_no_episode_number_keeps_its_name_and_place() {
+    let base = std::env::temp_dir().join(format!("abx_org_unnumbered_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let folder = base.join("Anime").join("Frieren").join("Season 01");
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("Creditless Opening.mkv");
+    std::fs::write(&file, b"video").unwrap();
+    let mut items = Vec::new();
+    let (moved, adopted) = organize_vault_root(&base, &mut items, &mut [], None);
+    assert_eq!((moved, adopted), (0, 1));
+    assert!(file.is_file(), "it used to be renamed to S01E01");
+    assert_eq!((items[0].season, items[0].episode), (Some(1), None));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn files_put_in_the_folder_are_listed_where_they_are_once_they_have_arrived() {
+    let base = std::env::temp_dir().join(format!("abx_adopt_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let file = base.join("Heat.1995.1080p.BluRay.mkv");
+    std::fs::write(&file, b"video").unwrap();
+    let mut items = Vec::new();
+    assert_eq!(adopt_found_files(&base, &mut items, &[], None, true), 0, "still being copied, perhaps");
+    let earlier = SystemTime::now() - Duration::from_secs(120);
+    std::fs::File::options().write(true).open(&file).unwrap().set_modified(earlier).unwrap();
+    assert_eq!(adopt_found_files(&base, &mut items, &[], None, true), 1);
+    assert_eq!((items[0].title.as_str(), items[0].year), ("Heat", Some(1995)));
+    assert!(file.is_file());
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn the_catalogue_names_a_file_and_can_be_overruled() {
+    let root = Path::new(r"C:\Vault");
+    let file = r"C:\Vault\Anime\Frieren\Season 01\Frieren - S01E05 [1080p].mkv";
+    let mut items = index_with(&["found", "ours"]).items;
+    items[0].provider_id = "local-vault".into();
+    items[0].file_path = file.into();
+    items[0].canonical_key = "local:anime:frieren".into();
+    items[1].provider_id = "vix".into();
+    let ours = items[1].canonical_key.clone();
+    let known: TitleIdentity = serde_json::from_value(serde_json::json!({
+        "canonicalKey": "anilist:154587", "mediaKey": "anilist:154587", "title": "Frieren: Beyond Journey's End",
+        "mediaKind": "anime", "isFilm": false, "year": 2023, "mediaSnapshot": { "title": "Frieren" },
+    }))
+    .unwrap();
+    let ids = ["found".to_string(), "ours".to_string()];
+    // Only files found in the folder: a download already knows what it is.
+    assert_eq!(set_identity(root, &mut items, &ids, Some(&known), (Some("p.jpg".into()), None)), 1);
+    assert_eq!((items[0].canonical_key.as_str(), items[0].year, items[0].poster_path.as_deref()), ("anilist:154587", Some(2023), Some("p.jpg")));
+    assert_eq!(items[1].canonical_key, ours);
+    // Opening the folder again doesn't put the made-up name back.
+    assert_eq!(normalize_local_vault_entries(root, &mut items), 0);
+    // "Not this title": back to what the name says.
+    assert_eq!(set_identity(root, &mut items, &ids, None, (None, None)), 1);
+    assert_eq!((items[0].canonical_key.as_str(), items[0].title.as_str(), items[0].episode), ("local:anime:frieren", "Frieren", Some(5)));
+    assert!(items[0].poster_path.is_none());
 }
 
 #[test]
@@ -1183,6 +1289,7 @@ fn rereads_old_adoptions_and_groups_local_shows_under_one_key() {
         backdrop_path: None,
         downloaded_at: 0,
         media_snapshot: serde_json::json!({}),
+        missing: false,
     };
     let mut items = vec![
         mk(r"C:\Vault\Movies\S01 E02 - Witch Hat Atelier\S01 E02 - Witch Hat Atelier [Sub] [1080p].mkv", "S01 E02 - Witch Hat Atelier", "anime"),

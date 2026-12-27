@@ -437,6 +437,7 @@ impl DownloadManager {
                         backdrop_path,
                         downloaded_at: now_ms(),
                         media_snapshot: job.media_snapshot.clone(),
+                        missing: false,
                     };
                     let mut superseded = Vec::new();
                     let mut remaining = Vec::new();

@@ -22,6 +22,7 @@ use tokio::sync::{Notify, Semaphore};
 use crate::stream::{self, Hdrs};
 
 mod naming;
+mod release_name;
 mod hls;
 mod failover;
 mod store;
@@ -29,9 +30,11 @@ mod folder;
 mod media;
 mod subtitles;
 mod organize;
+mod identity;
 mod transfer;
 
 use naming::*;
+use release_name::*;
 use hls::*;
 use failover::*;
 use store::*;
@@ -39,6 +42,7 @@ use folder::*;
 use media::*;
 use subtitles::*;
 use organize::*;
+use identity::*;
 pub(crate) use hls::normalize_video_resolution;
 
 const MAX_CONCURRENT_JOBS: usize = 2;
@@ -478,12 +482,19 @@ pub struct DownloadedEntry {
     pub downloaded_at: u64,
     #[serde(default)]
     pub media_snapshot: serde_json::Value,
+    /// The file isn't where it was saved: deleted or moved outside the app. The entry stays, so the
+    /// viewer can find it, save it again or forget it; it never counts as something to play.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub missing: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadSnapshot {
     pub root: Option<String>,
+    /// The downloads folder itself can't be reached (its drive is unplugged). `None`: not looked at.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub root_missing: Option<bool>,
     pub jobs: Vec<DownloadJobView>,
     pub items: Vec<DownloadedEntry>,
     /// Something the viewer should know about how the list loaded.
@@ -958,56 +969,6 @@ impl ManagerState {
         self.save_on_unlock();
         (to_clean, active_views)
     }
-
-    /// Prunes entries whose media files were externally deleted (e.g., via File Explorer).
-    /// Skips pruning when the entire Downloads root directory is offline/unplugged.
-    #[cfg(test)]
-    fn reconcile_missing_files_locked(&mut self) -> (Vec<DownloadedEntry>, Option<PathBuf>, bool) {
-        let Some(root) = self.root.clone() else {
-            return (Vec::new(), None, false);
-        };
-        if !root.is_dir() {
-            return (Vec::new(), None, false);
-        }
-
-        let mut kept = Vec::with_capacity(self.items.len());
-        let mut removed = Vec::new();
-        let mut changed = false;
-
-        for mut it in self.items.drain(..) {
-            if Path::new(&it.file_path).is_file() {
-                let prev_subs = it.subtitle_paths.len();
-                it.subtitle_paths.retain(|sp| Path::new(sp).is_file());
-                let discovered = discover_sidecars_for_video(Path::new(&it.file_path));
-                let merged = merge_sidecar_paths(&mut it.subtitle_paths, discovered);
-                if it.subtitle_paths.len() != prev_subs || merged {
-                    changed = true;
-                }
-                kept.push(it);
-            } else {
-                removed.push(it);
-                changed = true;
-            }
-        }
-        self.items = kept;
-
-        if !removed.is_empty() {
-            let removed_ids: HashSet<&str> = removed.iter().map(|r| r.id.as_str()).collect();
-            let removed_paths: HashSet<&str> = removed.iter().map(|r| r.file_path.as_str()).collect();
-            self.jobs.retain(|j| {
-                if j.status != DownloadStatus::Completed {
-                    return true;
-                }
-                !removed_ids.contains(j.id.as_str())
-                    && !j.file_path.as_deref().is_some_and(|p| removed_paths.contains(p))
-            });
-        }
-
-        if changed {
-            self.save_on_unlock();
-        }
-        (removed, Some(root), changed)
-    }
 }
 
 pub(crate) struct DownloadManager {
@@ -1036,14 +997,23 @@ impl DownloadManager {
             jobs: g.jobs.iter().map(DownloadJobView::from).collect(),
             items: g.items.clone(),
             notice: None,
+            root_missing: None,
         }
     }
 
+    /// Compares the list with the disk. Files deleted or moved outside the app are marked missing, not
+    /// forgotten; with the whole folder gone (an unplugged drive) nothing about its files changes.
     fn reconcile_snapshot(&self) -> DownloadSnapshot {
+        let mut snap = self.reconcile_with_disk();
+        snap.root_missing = snap.root.as_deref().map(|r| !Path::new(r).is_dir());
+        snap
+    }
+
+    fn reconcile_with_disk(&self) -> DownloadSnapshot {
         // Snapshot paths under lock, then run all filesystem checks & cached read_dir() scans
         // OUTSIDE the global mutex so active downloads and UI commands never stall on disk I/O.
-        // (item id, file path, subtitle paths)
-        type ItemCheck = (String, String, Vec<String>);
+        // (item id, file path, subtitle paths, marked missing)
+        type ItemCheck = (String, String, Vec<String>, bool);
         if FOLDER_BUSY.load(Ordering::SeqCst) {
             return self.snapshot();
         }
@@ -1052,7 +1022,7 @@ impl DownloadManager {
             let list = g
                 .items
                 .iter()
-                .map(|it| (it.id.clone(), it.file_path.clone(), it.subtitle_paths.clone()))
+                .map(|it| (it.id.clone(), it.file_path.clone(), it.subtitle_paths.clone(), it.missing))
                 .collect();
             (g.root.clone(), list)
         };
@@ -1067,12 +1037,12 @@ impl DownloadManager {
         // Cache directory listings per parent folder so a 24-episode season folder is read_dir()'d
         // ONCE instead of 24-72 times per reconcile.
         let mut dir_cache: HashMap<PathBuf, CachedDirListing> = HashMap::new();
-        // Item id -> the path that was missing.
-        let mut missing_ids: HashMap<String, String> = HashMap::new();
+        // Item id -> the path that was looked at, and whether nothing is there now.
+        let mut moved_on: HashMap<String, (String, bool)> = HashMap::new();
         let mut sub_updates: HashMap<String, Vec<String>> = HashMap::new();
         let mut any_changed = false;
 
-        for (id, file_path, mut subs) in item_checks {
+        for (id, file_path, mut subs, was_missing) in item_checks {
             let p = Path::new(&file_path);
             if p.is_file() {
                 let prev_len = subs.len();
@@ -1080,11 +1050,15 @@ impl DownloadManager {
                 let discovered = discover_sidecars_for_video_cached(p, &mut dir_cache);
                 let merged = merge_sidecar_paths(&mut subs, discovered);
                 if subs.len() != prev_len || merged {
-                    sub_updates.insert(id, subs);
+                    sub_updates.insert(id.clone(), subs);
                     any_changed = true;
                 }
-            } else {
-                missing_ids.insert(id, file_path);
+                if was_missing {
+                    moved_on.insert(id, (file_path, false));
+                    any_changed = true;
+                }
+            } else if !was_missing {
+                moved_on.insert(id, (file_path, true));
                 any_changed = true;
             }
         }
@@ -1093,36 +1067,28 @@ impl DownloadManager {
             return self.snapshot();
         }
 
-        let (removed, remaining, discovered_subs, persist_payload, snap) = {
+        let (discovered_subs, persist_payload, snap) = {
             let mut g = self.state.lock();
-            let mut kept = Vec::with_capacity(g.items.len());
-            let mut removed = Vec::new();
-            for mut it in g.items.drain(..) {
-                // Moved or saved again meanwhile: not missing after all.
-                if missing_ids.get(&it.id).is_some_and(|p| *p == it.file_path) {
-                    removed.push(it);
-                } else {
-                    if let Some(new_subs) = sub_updates.remove(&it.id) {
-                        it.subtitle_paths = new_subs;
-                    }
-                    kept.push(it);
+            let mut gone: HashSet<String> = HashSet::new();
+            for it in g.items.iter_mut() {
+                if let Some(new_subs) = sub_updates.remove(&it.id) {
+                    it.subtitle_paths = new_subs;
+                }
+                // Moved or saved again meanwhile: what was seen isn't about this file any more.
+                let Some((_, missing)) = moved_on.get(&it.id).filter(|(p, _)| *p == it.file_path) else { continue };
+                it.missing = *missing;
+                if *missing {
+                    gone.insert(it.id.clone());
+                    gone.insert(it.file_path.clone());
                 }
             }
-            g.items = kept;
-
-            if !removed.is_empty() {
-                let rem_ids: HashSet<&str> = removed.iter().map(|r| r.id.as_str()).collect();
-                let rem_paths: HashSet<&str> = removed.iter().map(|r| r.file_path.as_str()).collect();
+            if !gone.is_empty() {
                 g.jobs.retain(|j| {
-                    if j.status != DownloadStatus::Completed {
-                        return true;
-                    }
-                    !rem_ids.contains(j.id.as_str())
-                        && !j.file_path.as_deref().is_some_and(|p| rem_paths.contains(p))
+                    j.status != DownloadStatus::Completed
+                        || !(gone.contains(&j.id) || j.file_path.as_ref().is_some_and(|p| gone.contains(p)))
                 });
             }
 
-            let remaining = if removed.is_empty() { Vec::new() } else { g.items.clone() };
             let discovered_subs: Vec<String> = g
                 .items
                 .iter()
@@ -1131,14 +1097,15 @@ impl DownloadManager {
             let persist_payload = g
                 .root
                 .clone()
-                .map(|r| (r, g.jobs.clone(), g.items.clone(), !removed.is_empty(), next_store_order()));
+                .map(|r| (r, g.jobs.clone(), g.items.clone(), !gone.is_empty(), next_store_order()));
             let snap = DownloadSnapshot {
                 root: g.root.as_ref().map(|p| p.to_string_lossy().into_owned()),
                 jobs: g.jobs.iter().map(DownloadJobView::from).collect(),
                 items: g.items.clone(),
                 notice: None,
+                root_missing: None,
             };
-            (removed, remaining, discovered_subs, persist_payload, snap)
+            (discovered_subs, persist_payload, snap)
         };
 
         if let Some((r, jobs, items, write_queue, order)) = persist_payload {
@@ -1146,9 +1113,6 @@ impl DownloadManager {
             if write_queue {
                 let _ = save_store_copy(&queue_path(&r), &QueueStore { jobs }, order);
             }
-        }
-        for entry in &removed {
-            remove_orphaned_artwork(&root, &remaining, entry);
         }
         if !discovered_subs.is_empty() {
             if let Some(app) = self.app.lock().ok().and_then(|g| g.clone()) {
@@ -1193,10 +1157,12 @@ impl DownloadManager {
         mark_interrupted(&mut q.jobs);
 
         let (mut idx, index_origin) = load_index(&canonical)?;
-        idx.items.retain(|it| Path::new(&it.file_path).is_file());
+        for it in &mut idx.items {
+            it.missing = !Path::new(&it.file_path).is_file();
+        }
         let mut idx_changed = normalize_local_vault_entries(&canonical, &mut idx.items) > 0;
         let mut dir_cache: HashMap<PathBuf, CachedDirListing> = HashMap::new();
-        for it in &mut idx.items {
+        for it in idx.items.iter_mut().filter(|it| !it.missing) {
             let prev_len = it.subtitle_paths.len();
             it.subtitle_paths.retain(|sp| Path::new(sp).is_file());
             let discovered = discover_sidecars_for_video_cached(Path::new(&it.file_path), &mut dir_cache);
@@ -1224,7 +1190,7 @@ impl DownloadManager {
         let legacy_to_probe: Vec<(String, PathBuf)> = idx
             .items
             .iter()
-            .filter(|it| !it.web_ready)
+            .filter(|it| !it.web_ready && !it.missing)
             .map(|it| (it.id.clone(), PathBuf::from(&it.file_path)))
             .collect();
 
@@ -1244,6 +1210,7 @@ impl DownloadManager {
             jobs: g.jobs.iter().map(DownloadJobView::from).collect(),
             items: g.items.clone(),
             notice: store_notice(queue_origin, index_origin),
+            root_missing: None,
         };
         drop(g);
 
@@ -2044,12 +2011,14 @@ impl DownloadManager {
 
         let mut merged_items = existing_idx.items;
         for it in old_items.into_iter().rev() {
-            if Path::new(&it.file_path).is_file() {
+            if it.missing || Path::new(&it.file_path).is_file() {
                 upsert_index_entry(&mut merged_items, it);
             }
         }
-        merged_items.retain(|it| Path::new(&it.file_path).is_file());
         for it in &mut merged_items {
+            it.missing = !Path::new(&it.file_path).is_file();
+        }
+        for it in merged_items.iter_mut().filter(|it| !it.missing) {
             let discovered = discover_sidecars_for_video(Path::new(&it.file_path));
             merge_sidecar_paths(&mut it.subtitle_paths, discovered);
             let _ = scope.allow_file(Path::new(&it.file_path));
@@ -2079,6 +2048,7 @@ impl DownloadManager {
                 jobs: g.jobs.iter().map(DownloadJobView::from).collect(),
                 items: g.items.clone(),
                 notice: store_notice(queue_origin, index_origin),
+                root_missing: None,
             }
         };
 
@@ -3002,7 +2972,8 @@ pub async fn download_list() -> DownloadSnapshot {
 }
 
 #[tauri::command]
-pub async fn download_organize_vault(app: tauri::AppHandle) -> Result<OrganizeVaultResult, String> {
+/// `move_files: false` only lists files the viewer put in the folder, without touching them.
+pub async fn download_organize_vault(app: tauri::AppHandle, move_files: Option<bool>) -> Result<OrganizeVaultResult, String> {
     let ffprobe = crate::ffmpeg_tool(&app, "ffprobe").ok();
     tauri::async_runtime::spawn_blocking(move || {
         let mgr = manager();
@@ -3020,8 +2991,11 @@ pub async fn download_organize_vault(app: tauri::AppHandle) -> Result<OrganizeVa
         };
         let before: HashSet<String> = items.iter().map(|it| it.id.clone()).collect();
         let old_paths: HashMap<String, Option<String>> = jobs.iter().map(|j| (j.id.clone(), j.file_path.clone())).collect();
-        let (moved_files, adopted_files) =
-            organize_vault_root(&root, &mut items, &mut jobs, ffprobe.as_deref());
+        let (moved_files, adopted_files) = if move_files.unwrap_or(true) {
+            organize_vault_root(&root, &mut items, &mut jobs, ffprobe.as_deref())
+        } else {
+            (0, adopt_found_files(&root, &mut items, &jobs, ffprobe.as_deref(), true))
+        };
         let mut g = mgr.state.lock();
         g.items = merge_tidied(&g.items, &g.jobs, &before, items);
         for tidied in jobs {
@@ -3045,6 +3019,7 @@ pub async fn download_organize_vault(app: tauri::AppHandle) -> Result<OrganizeVa
             jobs: g.jobs.iter().map(DownloadJobView::from).collect(),
             items: g.items.clone(),
             notice: None,
+            root_missing: None,
         };
         Ok(OrganizeVaultResult {
             snapshot,
@@ -3055,6 +3030,30 @@ pub async fn download_organize_vault(app: tauri::AppHandle) -> Result<OrganizeVa
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Files found in the folder get the title the catalogue knows them by, or (`identity` empty) go back
+/// to what their names say.
+#[tauri::command]
+pub async fn download_set_identity(ids: Vec<String>, identity: Option<TitleIdentity>) -> Result<DownloadSnapshot, String> {
+    let mgr = manager();
+    let root = mgr.state.lock().root.clone().ok_or("Choose a Downloads folder in Settings first.")?;
+    let art = match &identity {
+        Some(known) => {
+            known.check()?;
+            cache_title_artwork(&root, &known.canonical_key, known.poster_url.as_deref(), known.backdrop_url.as_deref()).await
+        }
+        None => (None, None),
+    };
+    let mut g = mgr.state.lock();
+    if g.root.as_ref() != Some(&root) {
+        return Err("The downloads folder changed meanwhile. Try again.".into());
+    }
+    if set_identity(&root, &mut g.items, &ids, identity.as_ref(), art) > 0 {
+        g.save_on_unlock();
+    }
+    drop(g);
+    Ok(mgr.snapshot())
 }
 
 /// What to show for `target`, and whether it is a file (shown selected in its folder, never opened).

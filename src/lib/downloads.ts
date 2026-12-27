@@ -129,10 +129,14 @@ export interface DownloadedEntry {
   backdropPath?: string;
   downloadedAt: number;
   mediaSnapshot?: Partial<MediaDetail>;
+  /** Deleted or moved outside the app. Kept apart in the store: it is nothing to play. */
+  missing?: boolean;
 }
 
 export interface DownloadSnapshot {
   root?: string | null;
+  /** The whole folder can't be reached (its drive is unplugged). Absent when nobody looked. */
+  rootMissing?: boolean;
   jobs: DownloadJob[];
   items: DownloadedEntry[];
   /** Something the viewer should know about how the list loaded (it was damaged, say). */
@@ -143,7 +147,11 @@ export interface DownloadsStoreState {
   root: string | null;
   defaultDir: string | null;
   jobs: DownloadJob[];
+  /** Files that are there. */
   items: DownloadedEntry[];
+  /** Files that were saved and aren't where they were. */
+  missing: DownloadedEntry[];
+  rootMissing: boolean;
   switchingIds: ReadonlySet<string>;
 }
 
@@ -158,6 +166,8 @@ let state: DownloadsStoreState = {
   defaultDir: null,
   jobs: [],
   items: [],
+  missing: [],
+  rootMissing: false,
   switchingIds: new Set<string>(),
 };
 
@@ -232,7 +242,7 @@ let reconcileCleanup: (() => void) | null = null;
 
 function itemSignature(items: DownloadedEntry[]): string {
   return items
-    .map((it) => `${it.id}|${it.filePath}|${it.fileSize}|${it.webReady ? 1 : 0}|${it.quality ?? ""}|${it.subtitlePaths?.length ?? 0}`)
+    .map((it) => `${it.id}|${it.canonicalKey}|${it.filePath}|${it.fileSize}|${it.webReady ? 1 : 0}|${it.quality ?? ""}|${it.subtitlePaths?.length ?? 0}`)
     .join("\n");
 }
 
@@ -252,17 +262,23 @@ function notifyDownloadsChanged() {
 function applySnapshot(snap: DownloadSnapshot) {
   if (!snap || typeof snap !== "object" || Array.isArray(snap)) return;
   const nextRoot = snap.root ?? state.root;
-  const nextItems = Array.isArray(snap.items) ? snap.items : [];
+  const listed = Array.isArray(snap.items) ? snap.items : [];
+  const nextItems = listed.filter((it) => !it.missing);
+  const nextMissing = listed.filter((it) => it.missing);
   const nextJobs = Array.isArray(snap.jobs) ? snap.jobs : [];
   const itemsChanged = itemSignature(state.items) !== itemSignature(nextItems);
   const jobsChanged = jobsSignature(state.jobs) !== jobsSignature(nextJobs);
-  const rootChanged = nextRoot !== state.root;
-  if (!itemsChanged && !jobsChanged && !rootChanged) return;
+  const missingChanged = itemSignature(state.missing) !== itemSignature(nextMissing);
+  const rootMissing = snap.rootMissing ?? (nextRoot === state.root && state.rootMissing);
+  const rootChanged = nextRoot !== state.root || rootMissing !== state.rootMissing;
+  if (!itemsChanged && !jobsChanged && !rootChanged && !missingChanged) return;
   state = {
     ...state,
     root: nextRoot,
     jobs: jobsChanged ? nextJobs : state.jobs,
     items: itemsChanged ? nextItems : state.items,
+    missing: missingChanged ? nextMissing : state.missing,
+    rootMissing,
   };
   emit();
   if (itemsChanged) notifyDownloadsChanged();
@@ -615,7 +631,7 @@ async function attachProgressListener() {
       const timer = window.setInterval(() => {
         if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
         if (!downloadsInitialized()) openFolderAgain();
-        else if (state.items.length > 0) void refreshDownloads({ minIntervalMs: 30_000 });
+        else if (state.items.length > 0 || state.missing.length > 0) void refreshDownloads({ minIntervalMs: 30_000 });
       }, 60_000);
       reconcileCleanup = () => {
         window.removeEventListener("focus", onFocus);
@@ -900,7 +916,7 @@ function cancelDownloadFolderPrompt() {
   resolveSetup(null);
 }
 
-function compactSnapshot(media: Media, detail?: MediaDetail): Partial<MediaDetail> {
+export function compactSnapshot(media: Media, detail?: MediaDetail): Partial<MediaDetail> {
   const src: Partial<MediaDetail> = detail ?? media;
   return {
     key: media.key,
@@ -932,7 +948,7 @@ function compactSnapshot(media: Media, detail?: MediaDetail): Partial<MediaDetai
 }
 
 const TMDB_ART_RX = /^(https:\/\/image\.tmdb\.org\/t\/p\/)[a-z0-9]+(\/.+)$/;
-function sizeTmdbArt(url: string | undefined, size: string): string | undefined {
+export function sizeTmdbArt(url: string | undefined, size: string): string | undefined {
   const m = url?.match(TMDB_ART_RX);
   return m ? `${m[1]}${size}${m[2]}` : url;
 }
@@ -1809,7 +1825,7 @@ export async function openDownloadsFolder(path?: string): Promise<void> {
 export function clearDownloadsConfig(): void {
   initializedRoot = null;
   updateSettings({ downloadsPath: undefined });
-  state = { ...state, root: null, jobs: [], items: [] };
+  state = { ...state, root: null, jobs: [], items: [], missing: [], rootMissing: false };
   emit();
   notifyDownloadsChanged();
 }
@@ -1852,14 +1868,35 @@ export function hasDownloadedMatchForWatch(
 ): boolean {
   return items.some((e) => {
     if (!detailMatchesKey(e, key) && !detailMatchesKey(e, canonicalKey)) return false;
-    if (!e.isFilm && episode != null) {
-      if (season != null && (e.season != null ? e.season !== season : season === 0)) return false; // seasonless is never a Special
-      if (e.episode != null && e.episode !== episode) return false;
-    }
+    if (!e.isFilm && episode != null && !isSavedEpisode(e, season, episode, undefined, e.mediaKey === key)) return false;
     if (audio && e.audio && e.audio !== "dual" && e.audio !== audio) return false;
     return true;
   });
 }
+
+/**
+ * Is this file that episode? A file with no episode number is none of them: it used to count as every
+ * one, so a stray extra could play in place of the episode asked for. One with no season is the show's
+ * first season, or `absolute`, the number counted over the whole show (anime), never a Special.
+ * `sameEntry`: the file belongs to this very season's own catalogue entry, whose numbers start at 1.
+ */
+function isSavedEpisode(
+  e: { season?: number; episode?: number },
+  season: number | undefined,
+  episode: number,
+  absolute?: number,
+  sameEntry = false,
+): boolean {
+  if (e.episode == null) return false;
+  if (e.season != null) return e.episode === episode && (season == null || e.season === season);
+  if (season === 0) return false;
+  if ((season ?? 1) <= 1 || sameEntry) return e.episode === episode;
+  return absolute != null && e.episode === absolute;
+}
+
+/** The file belongs to the season that was asked for, not just to its show. */
+const ownEntry = (e: { mediaKey: string; canonicalKey: string }, req: PlaybackRequest) =>
+  e.mediaKey === req.media.key && e.mediaKey !== e.canonicalKey;
 
 /** Match completed downloaded entries in the index for a playback request. */
 export function findDownloadedEntries(
@@ -1871,10 +1908,7 @@ export function findDownloadedEntries(
   return items.filter((e) => {
     if (!entryMatchesKeys(e, keys)) return false;
     if (film !== e.isFilm) return false;
-    if (!film && req.episode != null) {
-      if (req.season != null && e.season != null && e.season !== req.season) return false;
-      if (e.episode != null && e.episode !== req.episode) return false;
-    }
+    if (!film && req.episode != null && !isSavedEpisode(e, req.season, req.episode, req.absolute, ownEntry(e, req))) return false;
     if (req.audio && e.audio && e.audio !== "dual" && e.audio !== req.audio) return false;
     return true;
   });
@@ -1893,10 +1927,7 @@ export function findDownloadJob(
     if (j.status === "cancelled") return false;
     if (!entryMatchesKeys(j, keys)) return false;
     if (film !== j.isFilm) return false;
-    if (!film && req.episode != null) {
-      if (req.season != null && j.season != null && j.season !== req.season) return false;
-      if (j.episode != null && j.episode !== req.episode) return false;
-    }
+    if (!film && req.episode != null && !isSavedEpisode(j, req.season, req.episode, req.absolute, ownEntry(j, req))) return false;
     if (req.audio && j.audio && j.audio !== "dual" && j.audio !== req.audio) return false;
     if (rawCand) {
       return j.url === rawCand || j.providerId === candidate?.providerId;
@@ -2104,9 +2135,41 @@ export async function organizeDownloadedVault(): Promise<OrganizeVaultResult | n
     applySnapshot(res.snapshot);
     return res;
   } catch (e: unknown) {
-    toast(couldNot("organize vault", e), { icon: "info" });
+    toast(couldNot("tidy the folders", e), { icon: "info" });
     return null;
   }
+}
+
+/** Lists videos the viewer put in the folder themself, without moving them. Returns how many are new. */
+export async function listFoundFiles(): Promise<number> {
+  if (!isTauri() || !downloadsInitialized() || state.rootMissing) return 0;
+  try {
+    const res = await invoke<OrganizeVaultResult>("download_organize_vault", { moveFiles: false });
+    applySnapshot(res.snapshot);
+    return res.adoptedFiles;
+  } catch {
+    return 0; // the folder is busy, or gone: next time
+  }
+}
+
+/** What the catalogue calls some files found in the folder. */
+export interface TitleIdentity {
+  canonicalKey: string;
+  mediaKey: string;
+  title: string;
+  mediaKind: string;
+  isFilm: boolean;
+  year?: number;
+  /** For files whose names don't say a season. */
+  season?: number;
+  posterUrl?: string;
+  backdropUrl?: string;
+  mediaSnapshot: Partial<MediaDetail>;
+}
+
+/** Names files found in the folder (`null`: back to what their file names say). */
+export async function setFileIdentity(ids: string[], identity: TitleIdentity | null): Promise<void> {
+  applySnapshot(await invoke<DownloadSnapshot>("download_set_identity", { ids, identity }));
 }
 
 /** Return the saved offline entry for a specific episode (and optional audio variant), if present. */
@@ -2120,8 +2183,7 @@ export function findDownloadedEpisode(
   return items.find((e) => {
     if (e.isFilm) return false;
     if (e.canonicalKey !== canonicalKey && e.mediaKey !== canonicalKey) return false;
-    if (season != null && (e.season != null ? e.season !== season : season === 0)) return false; // seasonless is never a Special
-    if (e.episode !== episode) return false;
+    if (!isSavedEpisode(e, season, episode, undefined, e.mediaKey === canonicalKey && e.mediaKey !== e.canonicalKey)) return false;
     if (audio && e.audio && e.audio !== "dual" && e.audio !== audio) return false;
     return true;
   });

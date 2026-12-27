@@ -226,6 +226,19 @@ function Shell() {
   useEffect(() => {
     void initDownloads();
   }, []);
+  // Seasons still being queued when the app closed, and videos put in the downloads folder by hand.
+  useEffect(() => {
+    if (!isTauri()) return;
+    let off: (() => void)[] = [];
+    let live = true;
+    void Promise.all([import("./lib/batchDownload"), import("./lib/foundFiles")]).then(([queue, files]) => {
+      if (live) off = [queue.installSeasonQueue(), files.installFoundFiles()];
+    });
+    return () => {
+      live = false;
+      off.forEach((stop) => stop());
+    };
+  }, []);
   // The download queue's progress on the Windows taskbar button, like Explorer copies.
   useEffect(() => installTaskbarProgress(subscribeDownloads, getDownloadJobs), []);
   // Smart Offline: keep each opted-in show's next episodes downloaded as they're watched.
