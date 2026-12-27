@@ -137,6 +137,8 @@ test("downloads: an episode's options open whole over the row, and the season's 
   }, show);
   await go(page, show);
   await expect(page.getByRole("button", { name: "Play episode 1", exact: true })).toBeFocused();
+  // The cards come a moment after Play: until then Down has nowhere to go.
+  await expect(page.locator(".ne-card [data-hit]").first()).toBeVisible();
   for (const k of ["ArrowDown", "Tab", "Tab", "Enter"]) await page.keyboard.press(k);
   const options = page.getByRole("dialog", { name: "Episode 1 download options" });
   await expect(options).toBeInViewport({ ratio: 1 });
