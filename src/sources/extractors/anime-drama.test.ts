@@ -250,6 +250,19 @@ describe("kickassanimeProvider", () => {
 });
 
 describe("anikotoProvider", () => {
+  it("doesn't take a show for its film, but takes the film when it is listed as a special", async () => {
+    const card = (title: string, href: string) => `<div class="item"><a class="name d-title" data-jp="${title}" href="/watch/${href}">${title}</a><span class="ep-status sub">SUB</span></div>`;
+    const film = { media: makeMedia({ title: "Jujutsu Kaisen 0", originalTitle: "Jujutsu Kaisen 0", format: "MOVIE", synonyms: [] }), audio: "sub" } as unknown as PlaybackRequest;
+    const opened = async (listed: string) => {
+      mockHttpFetch.mockReset();
+      mockHttpFetch.mockImplementation(async (url: string) => (url.includes("/filter?") ? { status: 200, url, body: listed } : { status: 404, url, body: "" }));
+      await anikotoProvider.find(film, makeSettings(), new AbortController().signal);
+      return new Set(mockHttpFetch.mock.calls.map(([u]) => String(u).split("/watch/")[1]).filter(Boolean));
+    };
+    expect(await opened(card("Jujutsu Kaisen", "show"))).toEqual(new Set());
+    expect(await opened(card("Jujutsu Kaisen", "show") + card("Jujutsu Kaisen 0", "film"))).toEqual(new Set(["film"]));
+  });
+
   it("decrypts AES-256-CBC enc payloads and parses search/episodes/servers HTML", async () => {
     const keyBytes = new Uint8Array(32);
     keyBytes.set(new TextEncoder().encode("i?LMTAx0Q6,:}50U"), 0);

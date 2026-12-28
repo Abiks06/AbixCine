@@ -167,14 +167,16 @@ function pickBestCard(cards: AnikotoCard[], req: PlaybackRequest, wantDub: boole
   if (strictHit) return strictHit.item;
 
   // Exclude cards labeled for another season or wrong movie/series format when falling back.
+  const targets = target.titles.filter((t): t is string => Boolean(t?.trim()));
+  const names = new Set(targets.map(normalizeMatchTitle));
   const seasonCompatible = pool.filter((c) => {
-    if (isMovie !== c.isMovie && isMovie) return true;
+    // A film listed as a special still counts, but only under its very name: a show and its film are alike.
+    if (isMovie !== c.isMovie) return [c.title, c.altTitle].some((t) => t && names.has(normalizeMatchTitle(t)));
     const cs = cardSeason(c);
     return isMovie || cs == null || cs === wantSeason;
   });
   if (seasonCompatible.length === 0) return null;
 
-  const targets = target.titles.filter((t): t is string => Boolean(t?.trim()));
   let best: AnikotoCard | null = null;
   let bestScore = -1;
 
