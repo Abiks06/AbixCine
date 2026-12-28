@@ -76,6 +76,19 @@ jobs:
         shell: bash
         run: echo "value=$(node -p "require('./src-tauri/tauri.conf.json').version")" >> "$GITHUB_OUTPUT"
 
+      # What is new, in front of how to install it. The first line is what installed copies show with
+      # the update, so it has to be one plain sentence. Rewrite the file for every release.
+      - name: Read release notes
+        id: notes
+        shell: bash
+        run: |
+          {
+            echo "value<<END_OF_NOTES"
+            cat .github/release-notes.md
+            echo
+            echo "END_OF_NOTES"
+          } >> "$GITHUB_OUTPUT"
+
       # Writes a tauri config overlay that turns on Authenticode signing for every binary Tauri
       # produces (abixcine.exe, the NSIS setup + uninstaller, the MSI) — only when credentials exist.
       - name: Configure Windows code signing
@@ -139,6 +152,8 @@ jobs:
           tagName: v__VERSION__
           releaseName: AbixCine v__VERSION__
           releaseBody: |
+            ${{ steps.notes.outputs.value }}
+
             **Install:** download **AbixCine_*_x64-setup.exe** below and run it (64-bit Windows 10 or 11).
 
             Other ways to install:
