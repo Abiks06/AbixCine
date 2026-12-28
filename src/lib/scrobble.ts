@@ -300,11 +300,11 @@ async function traktToken(c: Connection): Promise<Connection> {
     redirect_uri: "urn:ietf:wg:oauth:2.0:oob",
     grant_type: "refresh_token",
   });
-  if (r.status !== 200 || !r.json?.access_token) return c;
-  // Disconnected or connected anew while Trakt was answering: that stands.
+  // Disconnected or connected anew while Trakt was answering, whatever it answered: that stands.
   const current = store.conns.trakt;
-  if (!current) throw new Offline("disconnected meanwhile");
+  if (!current) throw new Error("disconnected meanwhile");
   if (current.token !== c.token) return current;
+  if (r.status !== 200 || !r.json?.access_token) return c;
   const next = { ...c, token: r.json.access_token, refreshToken: r.json.refresh_token ?? c.refreshToken, expiresAt: Date.now() + (num(r.json.expires_in) ?? 7776000) * 1000 };
   save({ ...store, conns: { ...store.conns, trakt: next } });
   return next;
@@ -419,6 +419,8 @@ async function drain() {
         save({ ...store, sent: [...store.sent, id].slice(-MAX_SENT) });
         if (r === "ok") note(s, true, `Sent: ${w.title}${w.episode != null && !w.film ? ` · episode ${w.entryEpisode ?? w.episode}` : ""}`);
       } catch (e) {
+        // Disconnected while it was being asked: nothing waits for it, and nobody is told.
+        if (!store.conns[s]) continue;
         if (e instanceof Offline || e instanceof SignedOut) {
           waiting = true;
           resting.add(s);

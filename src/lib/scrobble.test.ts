@@ -123,16 +123,19 @@ describe("sending to trackers", () => {
     expect(last()).toMatchObject({ ok: false, note: "AniList: Not Found." });
   });
 
-  it("leaves Trakt disconnected when that happens while its sign-in is being renewed", async () => {
+  it.each([200, 503])("leaves Trakt disconnected when that happens while its sign-in is being renewed (%i)", async (status) => {
     connect({ trakt: { clientId: "c", clientSecret: "s", token: "old", refreshToken: "r", expiresAt: Date.now() + 1000 }, simkl: { clientId: "c", token: "t" } });
     const s = await import("./scrobble");
     answer = (url) => {
       if (url.includes("/oauth/token")) s.disconnect("trakt");
-      return { status: 200, body: JSON.stringify({ access_token: "new" }) };
+      return { status: url.includes("/oauth/token") ? status : 200, body: JSON.stringify({ access_token: "new" }) };
     };
     s.scrobble(film(1));
     await settle();
     expect(s.connection("trakt")).toBeUndefined();
+    // The other tracker has it, so nothing is left waiting.
+    expect(sent.some((x) => x.url.includes("simkl"))).toBe(true);
+    expect(JSON.parse(localStorage.getItem("abx.scrobble.v1")!).queue).toEqual([]);
     expect(sent.some((x) => x.url.includes("trakt") && x.url.includes("history"))).toBe(false);
   });
 
