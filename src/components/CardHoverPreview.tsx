@@ -121,6 +121,10 @@ function PreviewCard({
         : `(${d.voteCount})`
       : null;
 
+  // Closed from under the pointer (Escape, a click), it never hears the pointer leave.
+  const lit = useRef(false);
+  useEffect(() => () => void (lit.current && previewLight(null)), []);
+
   // Its place is worked out from a guessed height. In the new look the text is larger, and the
   // buttons are the last thing on it, so it is lifted by what would hang below the window.
   const card = useRef<HTMLDivElement>(null);
@@ -150,10 +154,12 @@ function PreviewCard({
       }}
       onPointerEnter={() => {
         keepHoverPreviewOpen();
+        lit.current = true;
         previewLight(d);
       }}
       onPointerLeave={() => {
         cancelHoverPreview(120);
+        lit.current = false;
         previewLight(null);
       }}
     >

@@ -318,7 +318,8 @@ export function AccountMenu({ open, onToggle, onClose }: { open: boolean; onTogg
 export function TitleBar({ onOpenPalette }: { onOpenPalette: () => void }) {
   const nav = useNavigate();
   // The Search page has its own, bigger box: a second one right above it was noise (Ctrl+K still works).
-  const onSearchPage = useLocation().pathname.startsWith("/search");
+  const { pathname } = useLocation();
+  const onSearchPage = pathname.startsWith("/search");
   const s = useSettings();
   const [activePop, setActivePop] = useState<"menu" | "themes" | "downloads" | null>(null);
   const menu = activePop === "menu";
@@ -338,6 +339,9 @@ export function TitleBar({ onOpenPalette }: { onOpenPalette: () => void }) {
   const showWin = showWindowButtons();
   const activeTheme = resolveTheme(s.theme);
   const dynamicLight = s.dynamicLight !== false;
+
+  // Back and the keyboard change the page without a press on the bar.
+  useEffect(() => setActivePop(null), [pathname]);
 
   useEffect(() => {
     if (!activePop) return;
