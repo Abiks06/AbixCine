@@ -28,6 +28,9 @@ export type UpdateState =
   | { status: "ready"; version: string; waiting?: boolean }
   | { status: "error"; phase: "check" | "install"; message: string };
 
+/** How often to look whether the film has been left. */
+const LOOK_MS = 1000;
+
 let state: UpdateState = { status: isTauri() ? "idle" : "unsupported" };
 let dismissed: string | null = null;
 let pending: import("@tauri-apps/plugin-updater").Update | null = null;
@@ -88,12 +91,12 @@ export async function installUpdate() {
   }
   if (!watching()) return finishUpdate();
   set({ status: "ready", version: u.version, waiting: true });
-  const left = () => {
+  // Looked at, not listened for: a link inside the app changes the address without any event.
+  const look = setInterval(() => {
     if (watching()) return;
-    window.removeEventListener("hashchange", left);
+    clearInterval(look);
     void finishUpdate();
-  };
-  window.addEventListener("hashchange", left);
+  }, LOOK_MS);
 }
 
 /** Install what was downloaded. On Windows the installer runs in passive mode and ends the app. */

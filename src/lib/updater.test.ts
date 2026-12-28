@@ -27,10 +27,9 @@ vi.mock("@tauri-apps/plugin-updater", () => ({
 }));
 vi.mock("./downloads", () => ({ resumeInterruptedDownloads: async () => void app.resumed++ }));
 
-const go = (hash: string) => {
-  location.hash = hash;
-  window.dispatchEvent(new Event("hashchange"));
-};
+/** As the app's own links do it in Edge: the address changes and no event tells (happy-dom sends one). */
+const go = (hash: string) => history.pushState(null, "", hash);
+window.addEventListener("hashchange", (e) => e.stopImmediatePropagation());
 const fresh = async () => {
   vi.resetModules();
   return import("./updater");
@@ -64,7 +63,7 @@ describe("installing an update", () => {
     go("#/watch/tmdb:movie:2");
     expect(app.installed).toBe(0);
     go("#/");
-    await vi.waitFor(() => expect(app.installed).toBe(1));
+    await vi.waitFor(() => expect(app.installed).toBe(1), { timeout: 3000 });
   });
 
   it("carries on with the downloads when the installer didn't start", async () => {
