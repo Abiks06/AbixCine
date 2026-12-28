@@ -31,7 +31,8 @@ export function normalizeMatchTitle(raw?: string | null): string {
   t = t.replace(TRAILING_YEAR, "");
   // "Odyssey, The" (library naming) and "The Odyssey" are the same title.
   t = t.replace(/,\s*(?:the|a|an)\s*$/, "");
-  t = t.replace(/&/g, " and ").replace(/['’‘`´]/g, "");
+  // "SPY×FAMILY" is listed as "Spy x Family".
+  t = t.replace(/&/g, " and ").replace(/×/g, " x ").replace(/['’‘`´]/g, "");
   t = t.replace(/[^\p{L}\p{N}]+/gu, " ").trim();
   t = t.replace(/^(?:the|a|an)\s+/, "");
   return t

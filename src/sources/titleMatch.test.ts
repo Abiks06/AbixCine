@@ -52,6 +52,8 @@ const describeRow = (r: (typeof ODYSSEYS)[number]) => ({ titles: [r.title], year
 describe("normalizeMatchTitle", () => {
   it("ignores case, diacritics, punctuation, a leading article, '&' and a trailing year", () => {
     expect(normalizeMatchTitle("The Odyssey")).toBe("odyssey");
+    for (const t of ["SPY×FAMILY", "SPY × FAMILY"]) expect(normalizeMatchTitle(t)).toBe(normalizeMatchTitle("Spy x Family"));
+    expect(normalizeMatchTitle("がっこう")).not.toBe(normalizeMatchTitle("かっこう"));
     expect(normalizeMatchTitle("Odyssey, The")).toBe("odyssey");
     expect(normalizeMatchTitle("THE ODYSSEY (2026)")).toBe("odyssey");
     expect(normalizeMatchTitle("Amélie")).toBe(normalizeMatchTitle("Amelie"));
