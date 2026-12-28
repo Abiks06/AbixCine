@@ -2299,7 +2299,7 @@ fn asking_again_in_another_size_replaces_the_size_asked_for() {
 #[test]
 fn a_server_that_never_answers_is_left_at_once_for_one_as_good() {
     for (other_quality, asked_times) in [(2160, 1), (1080, 1 + SAME_SERVER_RETRIES as usize)] {
-        let root = temp_root("dead");
+        let root = temp_root(&format!("silent{other_quality}"));
         let ts = film(50_000);
         let asked = Arc::new(AtomicUsize::new(0));
         let asked_c = asked.clone();
