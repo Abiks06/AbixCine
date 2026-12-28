@@ -18,7 +18,7 @@ import {
   useSettings,
   type DownloadQualityPolicy,
 } from "../lib/settings";
-import { useModalFocusTrap } from "../lib/useModalFocusTrap";
+import { isTopModal, useModalFocusTrap } from "../lib/useModalFocusTrap";
 import { Icon } from "./Icon";
 import { say } from "../stage/look";
 
@@ -124,7 +124,7 @@ export function DownloadQualityModal() {
   useEffect(() => {
     if (!activeGroup || batchPrompt) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || busy) return;
+      if (e.key !== "Escape" || busy || !isTopModal(modalRef.current)) return;
       e.preventDefault();
       e.stopPropagation();
       setDismissedIds((prev) => {

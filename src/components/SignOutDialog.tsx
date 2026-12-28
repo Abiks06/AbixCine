@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useAuth } from "../lib/account";
 import { cancelSignOut, requestSignOut, signOutAnyway, useSignOutStep } from "../lib/signOut";
-import { useModalFocusTrap } from "../lib/useModalFocusTrap";
+import { isTopModal, useModalFocusTrap } from "../lib/useModalFocusTrap";
 import { Icon } from "./Icon";
 
 /** Shown when signing out would throw away changes the account doesn't have yet. */
@@ -21,7 +21,7 @@ export function SignOutDialog() {
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || !isTopModal(box.current)) return;
       e.preventDefault();
       e.stopPropagation();
       if (!busy) cancelSignOut();

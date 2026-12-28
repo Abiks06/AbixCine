@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { useDownloadSetupPrompt } from "../lib/downloads";
-import { useModalFocusTrap } from "../lib/useModalFocusTrap";
+import { isTopModal, useModalFocusTrap } from "../lib/useModalFocusTrap";
 import { Icon } from "./Icon";
 import { say } from "../stage/look";
 
@@ -16,7 +16,7 @@ export function DownloadFolderModal() {
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !busy) {
+      if (e.key === "Escape" && !busy && isTopModal(modalRef.current)) {
         e.preventDefault();
         e.stopPropagation();
         cancel();
