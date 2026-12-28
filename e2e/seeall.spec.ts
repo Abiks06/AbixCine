@@ -1,39 +1,9 @@
+import { fill } from "./picture";
 import { test, expect, RETURNING_GUEST } from "./world";
 import type { Page } from "@playwright/test";
 
-/** Enough films for the wall, each with a picture. */
-const MANY = Array.from({ length: 40 }, (_, i) => ({
-  id: 500 + i,
-  media_type: "movie",
-  title: `Picture ${i + 1}`,
-  original_title: `Picture ${i + 1}`,
-  overview: "A film that only exists in tests.",
-  release_date: `${1980 + i}-05-10`,
-  vote_average: 7.6,
-  vote_count: 1200,
-  popularity: 50,
-  genre_ids: [[18, 35, 27, 80][i % 4]],
-  original_language: "en",
-  origin_country: ["US"],
-  poster_path: `/p${i}.png`,
-  backdrop_path: `/b${i}.png`,
-}));
-const PIXEL = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkaPj/HwAEhgKA7Zf4WQAAAABJRU5ErkJggg==", "base64");
-
 test.use({ saved: { ...RETURNING_GUEST, "abx.newLook.v1": 1 } });
 
-async function fill(page: Page) {
-  const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "*" };
-  await page.route("https://image.tmdb.org/**", (route) => route.fulfill({ headers, contentType: "image/png", body: PIXEL }));
-  await page.route("https://api.themoviedb.org/3/**", (route) => {
-    const path = new URL(route.request().url()).pathname;
-    if (route.request().method() === "OPTIONS") return route.fulfill({ headers, json: {} });
-    const one = MANY.find((f) => path === `/3/movie/${f.id}`);
-    if (one) return route.fulfill({ headers, json: { ...one, genres: [{ id: 18, name: "Drama" }], runtime: 101, status: "Released", credits: { cast: [], crew: [] }, images: { logos: [] }, videos: { results: [] }, recommendations: { results: [] }, similar: { results: [] }, release_dates: { results: [] }, external_ids: {} } });
-    if (/\/(movie|all)\b/.test(path) && !/providers/.test(path)) return route.fulfill({ headers, json: { page: 1, total_pages: 1, results: MANY } });
-    return route.fallback();
-  });
-}
 const name = (page: Page) => page.locator(".nh-wall-name");
 const hero = (page: Page) => page.locator(".nh-info");
 const seeAll = (page: Page) => page.getByRole("button", { name: "See all titles", exact: true }).first();

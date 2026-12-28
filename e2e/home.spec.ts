@@ -8,15 +8,18 @@ test.use({ saved: { ...RETURNING_GUEST, "abx.progress.v1": progress, "abx.watchl
 
 const inWindow = (page: Page) => page.locator(".nh-info");
 const turnOn = (page: Page) => page.addInitScript(() => localStorage.setItem("abx.newLook.v1", "1"));
+/** Before the first page only: what the switch in Settings does has to hold. */
+const turnOff = (page: Page) => page.addInitScript(() => localStorage.getItem("abx.newLook.v1") ?? localStorage.setItem("abx.newLook.v1", "0"));
 
 test("the new Home and top bar come with their switch, and go with it", async ({ page, world }) => {
+  await turnOff(page);
   await page.goto("/");
   await expect(page.getByText("Browse by genre")).toBeVisible();
   await expect(page.locator(".stage, .nh, .lb")).toHaveCount(0);
 
   await page.goto("/#/settings");
   await page.getByRole("button", { name: /Appearance/ }).or(page.getByRole("tab", { name: /Appearance/ })).first().click();
-  const look = page.getByLabel(/New look \(early test\)/);
+  const look = page.getByLabel(/^New look/);
   const trailers = page.getByLabel(/Trailer previews/);
   await expect(trailers).toBeDisabled();
   await look.check();

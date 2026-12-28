@@ -46,7 +46,7 @@ const pages = {
   settings: () => import("./pages/Settings"),
   watch: () => import("./pages/Watch"),
 };
-/** The new look (src/home, src/stage). Nothing of it loads while its switch is off. */
+/** The new look (src/home, src/stage). Nothing of it loads while it is switched off. */
 const look = () => import("./home");
 const StageHost = lazy(() => look().then((m) => ({ default: m.StageHost })));
 const TopBar = lazy(() => look().then((m) => ({ default: m.TopBar })));

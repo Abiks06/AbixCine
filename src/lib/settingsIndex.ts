@@ -37,7 +37,7 @@ export const SETTINGS: readonly SettingRef[] = [
     ["How much colour", "theme color palette dark light bright night mode tint afterglow full appearance", "new"],
     ["Appearance & Theme", "colour color dark light mode palette", "old"],
     ["Dynamic poster light", "glow ambient accent colour color", "old"],
-    ["New look (early test)", "redesign picture preview beta home"],
+    ["New look", "redesign old design classic picture preview home"],
     ["Trailer previews", "autoplay video home sound"],
   ]),
   ...inSection("playback", [

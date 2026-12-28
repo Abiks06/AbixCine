@@ -3,20 +3,17 @@ import { isLightTheme, resolveTheme } from "../lib/themes";
 import { dress } from "./worn";
 
 /**
- * The switch for the new look while it is being built beside the old one. It is kept on this PC only:
- * settings follow the account to other devices, and an unfinished look shouldn't. A copy made for
- * trying it out (built with VITE_NEW_LOOK=1) starts with it on, until someone turns it off there.
+ * The switch between the new look, which everyone starts with, and the old one. It is kept on this PC
+ * only: settings follow the account to other devices, and those may run a version without it.
  */
 const KEY = "abx.newLook.v1";
-const TRIAL = import.meta.env.VITE_NEW_LOOK === "1";
 const listeners = new Set<() => void>();
 
 function read() {
   try {
-    const kept = localStorage.getItem(KEY);
-    return kept === null ? TRIAL : kept === "1";
+    return localStorage.getItem(KEY) !== "0";
   } catch {
-    return TRIAL;
+    return true;
   }
 }
 let on = read();
@@ -26,8 +23,7 @@ export const newLook = () => on;
 export function setNewLook(next: boolean) {
   on = next;
   try {
-    if (next === TRIAL) localStorage.removeItem(KEY);
-    else localStorage.setItem(KEY, next ? "1" : "0");
+    localStorage.setItem(KEY, next ? "1" : "0");
   } catch {
     /* it holds until the app closes */
   }

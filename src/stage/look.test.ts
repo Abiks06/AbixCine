@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { howMuch, markLook, newLook, say, setHowMuch, setNewLook } from "./look";
 
-afterEach(() => setNewLook(false));
+afterEach(() => setNewLook(true));
 
 describe("the new look's switch", () => {
-  it("is off until someone turns it on", () => expect(newLook()).toBe(false));
+  it("is on until someone turns it off", () => expect(newLook()).toBe(true));
   it("is kept outside the settings that follow the account to other devices", () => {
     setNewLook(true);
     expect(newLook()).toBe(true);
@@ -13,29 +13,19 @@ describe("the new look's switch", () => {
   });
 });
 
-describe("a copy made for trying it out", () => {
-  afterEach(() => {
-    vi.unstubAllEnvs();
-    localStorage.clear();
-  });
+it("stays as someone leaves it", async () => {
   const opened = async () => {
     vi.resetModules();
     return import("./look");
   };
-
-  it("starts with the new look, and stays as someone leaves it", async () => {
-    vi.stubEnv("VITE_NEW_LOOK", "1");
-    const first = await opened();
-    expect(first.newLook()).toBe(true);
-    first.setNewLook(false);
-    const second = await opened();
-    expect(second.newLook()).toBe(false);
-    second.setNewLook(true);
-    expect((await opened()).newLook()).toBe(true);
-  });
-  it("leaves every other copy as it was", async () => {
-    expect((await opened()).newLook()).toBe(false);
-  });
+  localStorage.clear();
+  const first = await opened();
+  expect(first.newLook()).toBe(true);
+  first.setNewLook(false);
+  const second = await opened();
+  expect(second.newLook()).toBe(false);
+  second.setNewLook(true);
+  expect((await opened()).newLook()).toBe(true);
 });
 
 describe("how much colour", () => {
@@ -91,6 +81,7 @@ describe("the look's mark on the page", () => {
     expect(marks()).toEqual([]);
   });
   it("keeps the old look's words with the old look", () => {
+    setNewLook(false);
     expect(say("TRANSFERS", "Downloading")).toBe("TRANSFERS");
     setNewLook(true);
     expect(say("TRANSFERS", "Downloading")).toBe("Downloading");

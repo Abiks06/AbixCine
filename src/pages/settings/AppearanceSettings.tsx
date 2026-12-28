@@ -100,8 +100,8 @@ export function AppearanceSettings() {
       {look ? <HowMuchColour /> : <Themes />}
       <label className="setting-line toggle">
         <div>
-          <strong>New look (early test)</strong>
-          <span className="muted">A new design for every page, with the player as it was. On this PC only.</span>
+          <strong>New look</strong>
+          <span className="muted">Turn it off for the old design and its themes. On this PC only.</span>
         </div>
         <input type="checkbox" className="switch" checked={look} onChange={(e) => setNewLook(e.target.checked)} />
       </label>

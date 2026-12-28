@@ -59,6 +59,6 @@ describe("a person whose titles can't be shown", () => {
     world.person = async () => ({ name: "Denis Villeneuve", credits: [] });
     await act(async () => document.querySelector<HTMLButtonElement>(".pm-empty button")!.click());
     expect(words("h2")).toBe("Denis Villeneuve");
-    expect(buttons()).toEqual(["Search catalog for Denis Villeneuve"]);
+    expect(buttons()).toEqual(["Search for Denis Villeneuve"]);
   });
 });

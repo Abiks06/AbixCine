@@ -201,6 +201,9 @@ export const RETURNING_GUEST = {
   "abx.stremio.v1": { addons: [{ id: "test.addon", name: "Test Addon", manifestUrl: "https://addon.test/manifest.json", resources: ["stream"], types: ["movie"], idPrefixes: ["tt"] }] },
 };
 
+/** The same viewer after switching the new look off. Without this they are in the new one, like everyone. */
+export const OLD_LOOK = { ...RETURNING_GUEST, "abx.newLook.v1": 0 };
+
 export const test = base.extend<{ world: World; saved: Record<string, unknown> }>({
   /** What the app finds in its storage. Set it with `test.use({ saved: … })`. */
   saved: [RETURNING_GUEST, { option: true }],
