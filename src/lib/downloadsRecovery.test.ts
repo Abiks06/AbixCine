@@ -15,6 +15,9 @@ const h = vi.hoisted(() => ({
   listener: undefined as undefined | ((ev: { payload: unknown }) => void),
   toasts: [] as string[],
   job: {} as Record<string, unknown>,
+  /** What the search has, when it isn't the usual five. */
+  snap: undefined as undefined | { candidates: unknown[]; busy: boolean; lanes: unknown[] },
+  heard: new Set<() => void>(),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -71,7 +74,7 @@ vi.mock("../sources/session", () => ({
       probe: { ok: true, quality: 1080, qualities: [1080] },
     });
     const snap = { candidates: [1, 2, 3, 4, 5].map(mk), busy: false, lanes: [] };
-    return { retain() {}, release() {}, start() {}, checkAll() {}, getSnapshot: () => snap, subscribe: () => () => {} };
+    return { retain() {}, release() {}, start() {}, checkAll() {}, getSnapshot: () => h.snap ?? snap, subscribe: (cb: () => void) => (h.heard.add(cb), () => h.heard.delete(cb)) };
   },
 }));
 
@@ -88,7 +91,7 @@ async function open() {
 describe("downloads that go wrong", () => {
   beforeEach(() => {
     vi.resetModules();
-    Object.assign(h, { calls: [], started: [], switched: [], found: [], onSearch: undefined, moving: undefined, drive: true, listener: undefined, toasts: [], job: {} });
+    Object.assign(h, { calls: [], started: [], switched: [], found: [], onSearch: undefined, moving: undefined, drive: true, listener: undefined, toasts: [], job: {}, snap: undefined });
   });
 
   describe("another server", () => {
@@ -129,6 +132,68 @@ describe("downloads that go wrong", () => {
       h.listener!({ payload: { ...running, status: "paused" } });
       expect(await d.switchDownloadToNextServer({ ...running, status: "paused" } as never)).toBe(true);
       expect(h.switched).toHaveLength(1);
+    });
+  });
+
+  describe("in 4K", () => {
+    const held = { id: "j", title: "Film", canonicalKey: "k", mediaKey: "k", mediaKind: "movie", isFilm: true, providerId: "p1", providerName: "S1", url: "https://x/1.m3u8", requestedQuality: 2160, preferredQuality: 2160, availableQuality: 1080, status: "awaitingQuality" };
+    const at = (n: number, q: number) => ({ providerId: `p${n}`, providerName: `S${n}`, url: `https://x/${n}.m3u8`, kind: "hls", probe: { ok: true, quality: q } });
+    const show = (candidates: unknown[], busy: boolean) => {
+      h.snap = { candidates, busy, lanes: [] };
+      [...h.heard].forEach((l) => l());
+    };
+    /** What the "take 1080p instead?" question is about. */
+    const asked = async (d: typeof import("./downloads")) => {
+      let ids: string[] = [];
+      const root = createRoot(document.createElement("div"));
+      const Probe = () => ((ids = d.useAwaitingQualityJobs().map((j) => j.id)), null);
+      flushSync(() => root.render(createElement(Probe)));
+      root.unmount();
+      return ids;
+    };
+
+    it("a server that is slow to answer is waited for", async () => {
+      const d = await open();
+      vi.useFakeTimers();
+      try {
+        const run = d.switchDownloadToNextServer({ ...held, status: "failed" } as never, { auto: true });
+        show([at(2, 1080)], true);
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(h.switched).toHaveLength(0);
+        show([at(2, 1080), at(3, 2160)], true);
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(await run).toBe(true);
+        expect(h.switched[0].source).toMatchObject({ providerId: "p3" });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("the rest of the servers are asked before the viewer is offered less", async () => {
+      const d = await open();
+      h.snap = { candidates: [at(2, 1080)], busy: true, lanes: [] };
+      h.job = held;
+      h.listener!({ payload: { ...held, status: "downloading" } });
+      h.listener!({ payload: held });
+      await vi.waitFor(() => expect(h.heard.size).toBe(1), 3000);
+      expect(await asked(d)).toEqual([]);
+      show([at(2, 1080), at(3, 2160)], false);
+      await vi.waitFor(() => expect(h.switched).toHaveLength(1), 3000);
+      expect(h.switched[0].source).toMatchObject({ providerId: "p3" });
+    });
+
+    it.each(["awaitingQuality", "failed"])("nothing smaller is taken, and it is looked for only once (%s)", async (status) => {
+      const d = await open();
+      h.snap = { candidates: [at(2, 1080)], busy: false, lanes: [] };
+      const end = { ...held, status, error: status === "failed" ? "Exact 4K unavailable (best found: 1080p)" : undefined };
+      for (let i = 0; i < 2; i++) {
+        h.listener!({ payload: { ...held, status: "downloading" } });
+        h.listener!({ payload: end });
+        await new Promise((r) => setTimeout(r, 80));
+      }
+      expect(h.switched).toHaveLength(0);
+      if (status === "failed") expect(h.toasts.filter((t) => /Download failed/.test(t))).toHaveLength(2);
+      else expect(await asked(d)).toEqual(["j"]);
     });
   });
 

@@ -230,6 +230,8 @@ const OWN_IDS = new Set(["jellyfin", "stremio", "plugins"]);
 /** Providers that routinely serve 4K and are worth waiting for when 4K was requested. */
 const UHD_CAPABLE_PROVIDERS = new Set(["jellyfin", "stremio", "flixnest", "cinejoy"]);
 const UHD_SLOW_PROVIDERS = new Set(["cinejoy"]);
+/** Pages that have been seen to give 4K: opened first when all servers are looked through for it. */
+const UHD_PAGES = new Set(["vidfast", "vidcore", "vidnest"]);
 /** How long the anime servers get before the rest are asked as well. */
 const WAVE_MS = 4000;
 /** This many ready streams from the anime servers is enough: one to play, one to fall back on. */
@@ -1161,14 +1163,19 @@ export class SourceSession {
     // Before the pick, a ready stream means the pick is a moment away: capturing now would only
     // compete with it. After a Local pick, skip automatic embed backups completely.
     const ready = this.readyCount();
-    if (!this.pickKey && ready > 0) return;
+    // Unless every server is wanted: that is for a download, which has no use for a pick.
+    const all = this.target >= Number.MAX_SAFE_INTEGER && !this.filmPlaying();
+    if (!this.pickKey && ready > 0 && !all) return;
     if (this.pickKey && isLocalProvider(this.cands.get(this.pickKey)?.providerId) && this.target < Number.MAX_SAFE_INTEGER) return;
     if (!this.captureOpen && this.directSettled()) this.captureOpen = true;
     if (this.captureOpen && !this.backupsHeld) {
       // Racing for a first stream: several pages at once. Filling backups: no more than are still needed.
-      const limit = this.pickKey ? Math.min(CAPTURE_POOL_BACKUP, this.target - ready) : this.hedged ? CAPTURE_POOL_HEDGED : CAPTURE_POOL;
+      const limit = all ? CAPTURE_POOL_HEDGED : this.pickKey ? Math.min(CAPTURE_POOL_BACKUP, this.target - ready) : this.hedged ? CAPTURE_POOL_HEDGED : CAPTURE_POOL;
+      // Six or more are only ever wanted for a download.
+      const uhd = this.target >= 6 && Math.max(this.s.preferredQuality, getDownloadQuality(this.s)) >= 2160;
       while (this.captureQueue.length && this.running(true) < limit && wantMore()) {
-        const key = this.takeBest(this.captureQueue);
+        const first = uhd && this.captureQueue.some((k) => UHD_PAGES.has(this.cands.get(k)?.providerId ?? ""));
+        const key = this.takeBest(this.captureQueue, first ? (c) => UHD_PAGES.has(c.providerId) : undefined);
         if (!key) break;
         this.launch(key, false);
       }
@@ -1183,6 +1190,13 @@ export class SourceSession {
     if (!pinned) return undefined;
     if ((this.lanes.get("local")?.status === "searching" || this.lanes.get("downloads")?.status === "searching") && !pinned.manual) return undefined;
     return this.captureQueue.find((k) => this.cands.get(k)?.providerId === pinned.providerId);
+  }
+
+  /** A stream is being watched, from this search or another: it needs the connection and the PC more. */
+  private filmPlaying() {
+    if (this.playedKey) return true;
+    for (const s of sessions.values()) if (s.playedKey && s.refs > 0) return true;
+    return false;
   }
 
   private directSettled() {

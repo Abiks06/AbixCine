@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { __setConnectivityFetcher, checkReachable } from "../lib/connectivity";
-import { getSettings } from "../lib/settings";
+import { getSettings, updateSettings } from "../lib/settings";
 import type { PlaybackRequest } from "../lib/types";
 import { CIRCUIT_STREAK_THRESHOLD, getHealth, isCircuitOpen, lastPick, recordLookupFailure, recordPlayback, resetHealth } from "./health";
 import { isBelowHd } from "./hd";
@@ -655,6 +655,52 @@ describe("source session: anime servers first", () => {
     session.retain();
     await tick(500);
     expect(session.getSnapshot().pick?.providerId).toBe("vixsrc");
+  });
+});
+
+describe("source session: looking through every server", () => {
+  const ids = ["vidlink", "vidmario", "vidsrcsu", "vidnest", "vidfast", "vidcore"];
+  const all = () => make([provider("castle", "external", () => new Promise(() => {})), ...ids.map((id) => provider(id, "embed", [embed(id)]))], Object.fromEntries(ids.map((id) => [id, { ms: 5000 }])));
+
+  it("opens four pages at once, those known for 4K first", async () => {
+    const usual = getSettings().preferredQuality;
+    updateSettings({ preferredQuality: 2160 });
+    const { session, calls } = all();
+    updateSettings({ preferredQuality: usual });
+    session.start(6);
+    await tick(50);
+    session.checkAll();
+    await tick(100);
+    expect(calls).toHaveLength(4);
+    expect(calls.slice(0, 3).sort()).toEqual(["vidcore", "vidfast", "vidnest"]);
+  });
+
+  it("doesn't wait until the stream to play has been chosen", async () => {
+    // Ready at once, but its last check, which the choice waits for, takes seconds.
+    const { session, calls } = make(
+      [provider("vidrock", "external", [direct("vidrock")]), provider("vidcore", "embed", [embed("vidcore")])],
+      {},
+      { confirm: () => new Promise(() => {}) },
+    );
+    session.start(6);
+    await tick(100);
+    session.checkAll();
+    await tick(100);
+    expect(session.getSnapshot().pick).toBeUndefined();
+    expect(calls).toEqual(["vidrock", "vidcore"]);
+  });
+
+  it("opens fewer while a film is playing", async () => {
+    const watching = acquireSession(request("tmdb:movie:9"));
+    watching.retain();
+    watching.report(candKey(watching.addManual("https://cdn.example/film.m3u8")), true);
+    const { session, calls } = all();
+    session.start(6);
+    await tick(50);
+    session.checkAll();
+    await tick(100);
+    expect(calls).toHaveLength(3);
+    watching.release();
   });
 });
 

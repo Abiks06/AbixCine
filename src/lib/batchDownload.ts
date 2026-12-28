@@ -3,7 +3,7 @@ import { useSyncExternalStore } from "react";
 import type { StreamCandidate } from "../sources/types";
 import { isUnairedEpisode, resolvePlaybackRequest } from "./catalog";
 import { checkReachable, isKnownOffline, waitForReachable } from "./connectivity";
-import { bestKnownQuality, candidateMeetsTargetQuality, formatResolution, rankDownloadOptions } from "./downloadRank";
+import { bestKnownQuality, formatResolution, rankDownloadOptions } from "./downloadRank";
 import {
   downloadsInitialized,
   downloadsReady,
@@ -24,6 +24,7 @@ import {
   type DownloadFormat,
   type DownloadQualityPolicy,
 } from "./settings";
+import { searchDownloadServers } from "./serverSearch";
 import { loadSeasonQueue, saveSeasonQueue, type EpisodeOrder, type UnavailableEpisode } from "./seasonQueueStore";
 import { toast } from "./toast";
 import type { Episode, MediaDetail, PlaybackRequest } from "./types";
@@ -85,11 +86,6 @@ export interface BatchQualityPrompt {
 }
 
 export type BatchQualityDecision = "switch_season" | "accept_once" | "skip_keep_target" | "cancel";
-
-const RESOLVE_TIMEOUT_MS = 22_000;
-const EXTRA_SETTLE_GRACE_MS = 2_000;
-const QUALITY_CHECK_ALL_AT_MS = 2_500;
-const QUALITY_WAIT_GRACE_MS = 12_000;
 
 let batchQueue: QueuedEpisodeTask[] = [];
 const batchSeasons = new Map<string, BatchSeasonSummary>();
@@ -405,37 +401,23 @@ function resolveBestDownloadServer(
     }
 
     const stickyProvider = seasonStickyProviders.get(seasonKey);
-    const session = acquireSession(req);
-    session.retain();
-    session.start(6);
-
-    let done = false;
-    let expandedAll = false;
-    let hardTimer: ReturnType<typeof setTimeout> | undefined;
-    let expandTimer: ReturnType<typeof setTimeout> | undefined;
-    let graceTimer: ReturnType<typeof setTimeout> | undefined;
-    let qualityTimer: ReturnType<typeof setTimeout> | undefined;
-
-    const finish = (candidateIndex: number) => {
-      if (done) return;
-      done = true;
-      clearTimeout(hardTimer);
-      clearTimeout(expandTimer);
-      clearTimeout(graceTimer);
-      clearTimeout(qualityTimer);
-      unsub();
+    const search = searchDownloadServers(acquireSession(req), targetQ, {
+      rank: (c) => rankDownloadOptions(c, targetQ, { preferredProviderId: stickyProvider }),
+      // The season's own server is still being asked.
+      hold: (best, snap) =>
+        Boolean(stickyProvider) &&
+        best.providerId !== stickyProvider &&
+        snap.lanes.some((l) => l.providerId === stickyProvider && l.status === "searching"),
+    });
+    activeAbort = search.stop;
+    void search.done.then((ranked) => {
       activeAbort = null;
-
-      const snap = session.getSnapshot();
-      const ranked = rankDownloadOptions(snap.candidates, targetQ, { preferredProviderId: stickyProvider });
-      const chosen = ranked[candidateIndex];
-      const fallbacks = ranked.filter((c) => c !== chosen).slice(0, 10);
-      session.release();
-
-      if (candidateIndex < 0 || resolveGen !== drainGen || currentTaskAborted) {
+      if (!ranked || resolveGen !== drainGen || currentTaskAborted) {
         resolve({ status: "aborted", targetQuality: targetQ, format: targetFmt, policy });
         return;
       }
+      const chosen = ranked[0];
+      const fallbacks = ranked.slice(1, 11);
       if (!chosen) {
         resolve({ status: "empty", targetQuality: targetQ, format: targetFmt, policy });
         return;
@@ -470,66 +452,7 @@ function resolveBestDownloadServer(
         format: targetFmt,
         policy,
       });
-    };
-
-    const ensureCheckAll = () => {
-      if (!expandedAll) {
-        expandedAll = true;
-        session.checkAll();
-      }
-    };
-
-    expandTimer = setTimeout(() => {
-      const snap = session.getSnapshot();
-      const hasTarget = snap.candidates.some((c) => candidateMeetsTargetQuality(c, targetQ));
-      if (!hasTarget) ensureCheckAll();
-    }, QUALITY_CHECK_ALL_AT_MS);
-
-    const check = () => {
-      if (resolveGen !== drainGen || currentTaskAborted) {
-        finish(-1);
-        return;
-      }
-      const snap = session.getSnapshot();
-      const ranked = rankDownloadOptions(snap.candidates, targetQ, { preferredProviderId: stickyProvider });
-      if (!snap.busy) {
-        if (!expandedAll && !ranked.some((c) => candidateMeetsTargetQuality(c, targetQ))) {
-          ensureCheckAll();
-          if (session.getSnapshot().busy) return;
-        }
-        // With nothing found this reports "empty"; -1 is for a search that was called off.
-        finish(0);
-        return;
-      }
-
-      if (ranked.length > 0) {
-        const topMeetsTarget = candidateMeetsTargetQuality(ranked[0], targetQ);
-        const stickyStillPending =
-          Boolean(stickyProvider) &&
-          ranked[0].providerId !== stickyProvider &&
-          snap.lanes.some(
-            (l) => l.providerId === stickyProvider && l.status === "searching",
-          );
-
-        if (topMeetsTarget && !stickyStillPending && (ranked.length >= 2 || (snap.pick && ranked.includes(snap.pick)))) {
-          finish(0);
-          return;
-        }
-        if (topMeetsTarget) {
-          if (!graceTimer) graceTimer = setTimeout(() => finish(0), EXTRA_SETTLE_GRACE_MS);
-        } else {
-          if (!expandedAll) ensureCheckAll();
-          if (!qualityTimer) {
-            qualityTimer = setTimeout(() => finish(0), QUALITY_WAIT_GRACE_MS);
-          }
-        }
-      }
-    };
-
-    activeAbort = () => finish(-1);
-    hardTimer = setTimeout(() => finish(0), RESOLVE_TIMEOUT_MS);
-    const unsub = session.subscribe(check);
-    check();
+    });
   }));
 }
 

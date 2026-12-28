@@ -186,7 +186,11 @@ let listenerReady = false;
 let unlistenProgress: UnlistenFn | null = null;
 let batchCancelHook: ((scope?: { canonicalKey?: string; season?: number }) => boolean) | null = null;
 /** Automatic server changes since a download last finished or was changed by hand, and the servers they left. */
-const autoRecoveries = new Map<string, { count: number; tried: Set<string> }>();
+const autoRecoveries = new Map<string, { count: number; tried: Set<string>; lookedForExact?: boolean }>();
+/** Out of servers in the wanted size, and being looked for once more before the viewer is asked to take less. */
+const lookingForExact = new Set<string>();
+/** The end of an "Exact only" download. */
+const NO_EXACT = /exact\s+\S+\s+unavailable/i;
 /** More than this and the problem isn't the server: each round can cost a whole film's worth of data. */
 const MAX_AUTO_RECOVERIES = 2;
 /** Failures another server can't fix: the disk, its folder, or the exact quality that was asked for. */
@@ -356,7 +360,7 @@ export function useAwaitingQualityJobs(): DownloadJob[] {
       return () => listeners.delete(cb);
     },
     () => {
-      const list = state.jobs.filter((j) => j.status === "awaitingQuality");
+      const list = state.jobs.filter((j) => j.status === "awaitingQuality" && !lookingForExact.has(j.id));
       const sig = list
         .map((j) => `${j.id}:${j.preferredQuality ?? ""}:${j.availableQuality ?? ""}:${j.resolvedQuality ?? ""}:${j.providerName}`)
         .join("|");
@@ -582,6 +586,26 @@ function recoverInTurn(job: DownloadJob): Promise<boolean> {
   });
 }
 
+/**
+ * The servers a download started with are those that had answered by then, and all of them turned out
+ * smaller or dead. Others may have the wanted size, so look once before settling for less.
+ */
+function lookForExact(job: DownloadJob): Promise<boolean> | null {
+  const past = autoRecoveries.get(job.id) ?? { count: 0, tried: new Set<string>() };
+  if (past.lookedForExact || !(job.requestedQuality ?? job.preferredQuality)) return null;
+  past.lookedForExact = true;
+  autoRecoveries.set(job.id, past);
+  lookingForExact.add(job.id);
+  emit();
+  return inRecoveryLane(async () => {
+    if (state.jobs.find((j) => j.id === job.id)?.status !== job.status) return true;
+    return switchDownloadToNextServer(job, { auto: true, exact: true });
+  }).finally(() => {
+    lookingForExact.delete(job.id);
+    emit();
+  });
+}
+
 async function attachProgressListener() {
   if (listenerReady || !isTauri()) return;
   listenerReady = true;
@@ -609,8 +633,15 @@ async function attachProgressListener() {
         const qPart = qInfo.verified ? ` (${qInfo.label} ${fmtTag})` : ` (${fmtTag})`;
         toast(`Saved “${job.title}${epTag}”${qPart} for offline playback`, { icon: "check" });
         void refreshDownloads().then(() => notifyDownloadsChanged());
+      } else if (job.status === "awaitingQuality" && prev?.status !== "awaitingQuality") {
+        void lookForExact(job);
       } else if (job.status === "failed" && prev?.status !== "failed") {
         const msg = job.error || "";
+        const again = NO_EXACT.test(msg) ? lookForExact(job) : null;
+        if (again) {
+          void again.then((switched) => !switched && toast(`Download failed: ${plainReason(msg) || job.title}`, { icon: "info" }));
+          return;
+        }
         const past = autoRecoveries.get(job.id) ?? { count: 0, tried: new Set<string>() };
         if (!NOT_THE_SERVER.test(msg) && past.count < MAX_AUTO_RECOVERIES) {
           past.count++;
@@ -1525,7 +1556,8 @@ export async function switchDownloadSource(
 
 export async function switchDownloadToNextServer(
   job: DownloadJob,
-  opts?: { auto?: boolean },
+  /** `exact`: only a server with the size that was asked for will do. */
+  opts?: { auto?: boolean; exact?: boolean },
 ): Promise<boolean> {
   if (!isTauri()) return false;
   if (state.switchingIds.has(job.id)) return false;
@@ -1542,10 +1574,11 @@ export async function switchDownloadToNextServer(
     toast(`Finding another server for “${job.title}”…`, { icon: "download" });
   }
   try {
-    const [{ acquireSession }, { getDetail, resolvePlaybackRequest }, { candidateMeetsTargetQuality, rankDownloadOptions }] = await Promise.all([
+    const [{ acquireSession }, { getDetail, resolvePlaybackRequest }, { candidateMeetsTargetQuality, rankDownloadOptions }, { searchDownloadServers }] = await Promise.all([
       import("../sources/session"),
       import("./catalog"),
       import("./downloadRank"),
+      import("./serverSearch"),
     ]);
 
     const detail = await getDetail(job.canonicalKey || job.mediaKey).catch(() => null);
@@ -1575,68 +1608,16 @@ export async function switchDownloadToNextServer(
     // What was asked for, not a smaller size accepted when that wasn't to be had.
     const targetQ = job.requestedQuality ?? job.preferredQuality ?? getDownloadQuality(getSettings());
     const targetFmt = normalizeDownloadFormat(job.preferredFormat ?? getSettings().downloadFormat);
-    const session = acquireSession(req);
-    session.retain();
-    session.start(6);
-    session.checkAll();
-
-    const picked = await new Promise<{ next: StreamCandidate; rest: StreamCandidate[] } | null>((resolve) => {
-      let settled = false;
-      let hardTimer: ReturnType<typeof setTimeout> | undefined;
-      let graceTimer: ReturnType<typeof setTimeout> | undefined;
-
-      const pickFromSnap = () => {
-        const snap = session.getSnapshot();
-        const ranked = rankDownloadOptions(snap.candidates, targetQ);
-        const freshUrl = ranked.filter(
-          (c) => unwrapProxyUrl(c.downloadUrl ?? c.url).url.toLowerCase() !== currentUrlLow,
-        );
-        const exactFreshProvider = freshUrl.find(
-          (c) => !tried.has(c.providerId) && candidateMeetsTargetQuality(c, targetQ),
-        );
-        const exactAny = freshUrl.find((c) => candidateMeetsTargetQuality(c, targetQ));
-        const freshProvider = freshUrl.find((c) => !tried.has(c.providerId));
-        return {
-          snap,
-          chosen: exactFreshProvider ?? exactAny ?? freshProvider ?? freshUrl[0],
-          meetsTarget: Boolean(exactFreshProvider ?? exactAny),
-          ranked: freshUrl,
-        };
-      };
-
-      const finish = (useResult: boolean) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(hardTimer);
-        clearTimeout(graceTimer);
-        unsub();
-        const { chosen, ranked } = pickFromSnap();
-        session.release();
-        if (!useResult || !chosen) {
-          resolve(null);
-          return;
-        }
-        resolve({ next: chosen, rest: ranked.filter((c) => c !== chosen) });
-      };
-
-      const check = () => {
-        const { snap, chosen, meetsTarget } = pickFromSnap();
-        if (chosen && !snap.busy) {
-          finish(true);
-          return;
-        }
-        if (chosen && meetsTarget && !graceTimer) {
-          graceTimer = setTimeout(() => finish(true), 1200);
-        }
-        if (!snap.busy && !chosen) {
-          finish(false);
-        }
-      };
-
-      hardTimer = setTimeout(() => finish(true), 12_000);
-      const unsub = session.subscribe(check);
-      check();
-    });
+    const found = await searchDownloadServers(acquireSession(req), targetQ, {
+      rank: (all) => {
+        const fresh = rankDownloadOptions(all, targetQ).filter((c) => unwrapProxyUrl(c.downloadUrl ?? c.url).url.toLowerCase() !== currentUrlLow);
+        const fits = (c: StreamCandidate) => candidateMeetsTargetQuality(c, targetQ);
+        const isNew = (c: StreamCandidate) => !tried.has(c.providerId);
+        const best = fresh.find((c) => isNew(c) && fits(c)) ?? fresh.find(fits) ?? (opts?.exact ? undefined : (fresh.find(isNew) ?? fresh[0]));
+        return best ? [best, ...fresh.filter((c) => c !== best)] : [];
+      },
+    }).done;
+    const picked = found?.length ? { next: found[0], rest: found.slice(1) } : null;
 
     if (calledOff()) return true;
     if (!picked) {
@@ -1688,6 +1669,20 @@ export async function pauseDownload(id: string): Promise<void> {
     }
   } catch (e: unknown) {
     toast(couldNot("pause download", e), { icon: "info" });
+  }
+}
+
+/** Save a download that isn't finished as MP4 or MKV after all. What was fetched is kept. */
+export async function setDownloadFormat(id: string, format: DownloadFormat): Promise<void> {
+  if (!isTauri()) return;
+  try {
+    const job = await invoke<DownloadJob | null>("download_set_format", { id, format });
+    if (job) {
+      state = { ...state, jobs: state.jobs.map((j) => (j.id === job.id ? job : j)) };
+      emit();
+    }
+  } catch (e: unknown) {
+    toast(couldNot("change the format", e), { icon: "info" });
   }
 }
 
