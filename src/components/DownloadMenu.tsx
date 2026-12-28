@@ -23,18 +23,18 @@ import {
   removeDownloadedItem,
   resolveQualityMismatch,
   resumeDownload,
+  setDownloadFormat,
   startDownload,
   switchDownloadToNextServer,
   useDownloadsForMedia,
 } from "../lib/downloads";
 import { estimateDownloadSize, wontFit } from "../lib/downloadSize";
 import { fmtSize } from "../lib/library";
+import { findAndDownload, stopFindingDownload, useFindingDownload } from "../lib/quickDownload";
 import { freeBytes } from "../lib/smartOffline";
-import type { DownloadFormat, DownloadQualityPolicy } from "../lib/settings";
-import { toast } from "../lib/toast";
+import { normalizeDownloadFormat, type DownloadFormat, type DownloadQualityPolicy } from "../lib/settings";
 import type { MediaDetail, PlaybackRequest } from "../lib/types";
 import { candKey } from "../sources/registry";
-import { acquireSession } from "../sources/session";
 import { useSourceSession } from "../sources/useSourceSession";
 import { Icon } from "./Icon";
 import { audioLabel, qualityLabel } from "./SourceBoard";
@@ -61,7 +61,7 @@ export function DownloadMenu({
   const dlPrefs = useDownloadPrefs();
   const canonicalKey = detail?.canonicalKey ?? detail?.key ?? req.media.key;
   const [open, setOpen] = useState(false);
-  const [resolving, setResolving] = useState(false);
+  const resolving = useFindingDownload(req);
   // Only start a non-warm source session when the user opens the Download menu (never eagerly on
   // Title mount, which previously spawned 3-4 hidden WebView2 sniffers and ran warm preview mode
   // that skipped Debrid 4K/1080p sources).
@@ -71,14 +71,17 @@ export function DownloadMenu({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [free, setFree] = useState<number>();
   const wrapRef = useRef<HTMLDivElement>(null);
-  const resolveAbortRef = useRef<(() => void) | null>(null);
+  const mounted = useRef(true);
 
   const targetQuality = dlPrefs.quality;
   const targetFormat = dlPrefs.format;
   const targetLabel = targetQuality >= 2160 ? "4K" : `${targetQuality}p`;
   const formatLabel = targetFormat.toUpperCase();
 
-  useEffect(() => () => resolveAbortRef.current?.(), []);
+  useEffect(() => {
+    mounted.current = true;
+    return () => void (mounted.current = false);
+  }, []);
 
   useEffect(() => {
     if (!open || !session) return;
@@ -156,6 +159,14 @@ export function DownloadMenu({
   const savedQLabel = saved?.quality ? (saved.quality >= 2160 ? "4K" : `${saved.quality}p`) : null;
   const savedFmtLabel = saved ? entryContainer(saved) : null;
 
+  /** The choice above, where it isn't what this download is being saved as, or was. */
+  const choice = `${targetLabel} ${formatLabel}`;
+  const jobOpen = activeJob && !resolving && (isPaused || isAwaiting || isFailed || (isBusy && activeJob.status !== "remuxing"));
+  const otherSize = jobOpen && (activeJob.requestedQuality ?? activeJob.preferredQuality ?? targetQuality) !== targetQuality;
+  const otherFormat = jobOpen && normalizeDownloadFormat(activeJob.preferredFormat) !== targetFormat;
+  const savedOther =
+    saved && !resolving && !isBusy && !isPaused && !isAwaiting && !isFailed && ((saved.quality ?? targetQuality) !== targetQuality || savedFmtLabel?.toLowerCase() !== targetFormat);
+
   const triggerQuickDownload = () => {
     if (resolving) return;
     const readyTop = ranked[0];
@@ -170,91 +181,13 @@ export function DownloadMenu({
       return;
     }
 
-    // Run full non-warm quality-targeted discovery (matching batchDownload) so 1-click downloads
-    // include Debrid and slower 1080p/4K servers before locking a source.
-    setResolving(true);
-    const activeSession = acquireSession(req);
-    activeSession.retain();
-    activeSession.start(6);
-    let expandedAll = false;
-    let settled = false;
-    let hardTimer: ReturnType<typeof setTimeout> | undefined;
-    let expandTimer: ReturnType<typeof setTimeout> | undefined;
-    let settleTimer: ReturnType<typeof setTimeout> | undefined;
-    let qualityTimer: ReturnType<typeof setTimeout> | undefined;
-
-    const finish = (cancelled: boolean) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(hardTimer);
-      clearTimeout(expandTimer);
-      clearTimeout(settleTimer);
-      clearTimeout(qualityTimer);
-      unsub();
-      resolveAbortRef.current = null;
-      const finalRanked = rankDownloadOptions(activeSession.getSnapshot().candidates, targetQuality);
-      activeSession.release();
-      setResolving(false);
-      if (cancelled) return;
-      const top = finalRanked[0];
-      if (!top) {
-        toast(`No downloadable stream found for “${req.media.title}”`, { icon: "info" });
-        setOpen(true);
-        return;
-      }
-      void startDownload(req, top, detail, episodeTitle, {
-        fallbacks: finalRanked.slice(1, 13),
-        preferredQuality: targetQuality,
-        preferredFormat: targetFormat,
-        qualityPolicy: dlPrefs.policy,
-        replaceExisting: true,
-      });
-    };
-
-    const ensureCheckAll = () => {
-      if (!expandedAll) {
-        expandedAll = true;
-        activeSession.checkAll();
-      }
-    };
-
-    expandTimer = setTimeout(() => {
-      const curRanked = rankDownloadOptions(activeSession.getSnapshot().candidates, targetQuality);
-      if (!curRanked.some((c) => candidateMeetsTargetQuality(c, targetQuality))) ensureCheckAll();
-    }, 2200);
-
-    const check = () => {
-      const s = activeSession.getSnapshot();
-      const curRanked = rankDownloadOptions(s.candidates, targetQuality);
-      if (!s.busy) {
-        if (!expandedAll && !curRanked.some((c) => candidateMeetsTargetQuality(c, targetQuality))) {
-          ensureCheckAll();
-          if (activeSession.getSnapshot().busy) return;
-        }
-        finish(false);
-        return;
-      }
-      if (curRanked.length > 0) {
-        const topMatches = candidateMeetsTargetQuality(curRanked[0], targetQuality);
-        if (topMatches && curRanked.length >= 2) {
-          finish(false);
-          return;
-        }
-        if (topMatches) {
-          if (!settleTimer) settleTimer = setTimeout(() => finish(false), 1800);
-        } else {
-          ensureCheckAll();
-          if (!qualityTimer) qualityTimer = setTimeout(() => finish(false), 12_000);
-        }
-      }
-    };
-
-    resolveAbortRef.current = () => finish(true);
-    hardTimer = setTimeout(() => finish(false), 20_000);
-    const unsub = activeSession.subscribe(check);
-    check();
+    void findAndDownload(req, { quality: targetQuality, format: targetFormat, policy: dlPrefs.policy, detail, episodeTitle }).then((ok) => {
+      if (!ok && mounted.current) setOpen(true);
+    });
   };
 
+  /** Everything the listed servers had is used up: the app is looking for the wanted size elsewhere. */
+  const lookingOn = isAwaiting && Boolean(activeJob && switchingIds.has(activeJob.id));
   const mainLabel = resolving ? (
     <span>Finding {targetLabel}…</span>
   ) : isBusy ? (
@@ -265,6 +198,8 @@ export function DownloadMenu({
     ) : (
       <span>{activeQStr ? `${activeQStr} · ` : ""}{pct}%</span>
     )
+  ) : lookingOn ? (
+    <span>Finding {targetLabel}…</span>
   ) : isAwaiting ? (
     <span>No {targetLabel} · {availQStr}?</span>
   ) : isFailed ? (
@@ -292,7 +227,7 @@ export function DownloadMenu({
             : "download";
 
   const onMainClick = () => {
-    if (isBusy || isPaused || isAwaiting || isFailed || saved) {
+    if (resolving || isBusy || isPaused || isAwaiting || isFailed || saved) {
       setOpen((x) => !x);
       return;
     }
@@ -566,7 +501,40 @@ export function DownloadMenu({
             </div>
           )}
 
-          {!isBusy && !isPaused && !isAwaiting && !isFailed && !saved && (
+          {(otherSize || otherFormat) && (
+            <button
+              type="button"
+              className="dl-quick-cta"
+              onClick={() => (otherSize ? triggerQuickDownload() : void setDownloadFormat(activeJob.id, targetFormat))}
+            >
+              <Icon name="refresh" size={14} />
+              <span>
+                <strong>Change this download to {choice}</strong>
+                <small>{otherSize ? "Starts again from the beginning" : "Keeps what is already downloaded"}</small>
+              </span>
+            </button>
+          )}
+
+          {savedOther && (
+            <button type="button" className="dl-quick-cta" onClick={triggerQuickDownload}>
+              <Icon name="download" size={14} />
+              <span>
+                <strong>Download again in {choice}</strong>
+                <small>{saved.providerId === "local-vault" ? "Your own file stays" : "Replaces the saved copy once it is done"}</small>
+              </span>
+            </button>
+          )}
+
+          {resolving && (
+            <div className="dl-active-acts">
+              <span className="dlq-badge-dim">Asking every server for {targetLabel}. It goes on if you leave this page.</span>
+              <button type="button" className="chip danger" onClick={() => stopFindingDownload(req)}>
+                Stop looking
+              </button>
+            </div>
+          )}
+
+          {!resolving && !isBusy && !isPaused && !isAwaiting && !isFailed && !saved && (
             ranked.length > 0 ? (() => {
               const topEffQ = effectiveQualityForTarget(ranked[0], targetQuality);
               const topEffLabel = topEffQ ? formatResolution(topEffQ) : targetLabel;
@@ -578,10 +546,10 @@ export function DownloadMenu({
                   ? `${topEffLabel} (closest to ${targetLabel})`
                   : topEffLabel;
               return (
-                <button type="button" className="dl-quick-cta" disabled={resolving} onClick={triggerQuickDownload}>
+                <button type="button" className="dl-quick-cta" onClick={triggerQuickDownload}>
                   <Icon name="download" size={14} />
                   <span>
-                    <strong>{resolving ? `Finding ${targetLabel}…` : `Download now · ${ranked[0].providerName}`}</strong>
+                    <strong>{`Download now · ${ranked[0].providerName}`}</strong>
                     <small>
                       {qHint} · {formatLabel}
                       {ranked.length > 1
