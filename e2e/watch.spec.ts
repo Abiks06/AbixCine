@@ -121,6 +121,26 @@ for (const [style, font] of [["Mono", "JetBrains Mono"], ["Rounded", "Nunito"]])
   });
 }
 
+test("pointing at the seek bar shows the film there", async ({ page, world }) => {
+  await play(page);
+  await wake(page);
+  const bar = (await page.getByRole("slider", { name: /seek/i }).first().boundingBox())!;
+  await page.mouse.move(bar.x + bar.width * 0.6, bar.y + bar.height / 2);
+  const thumb = page.locator(".scrub-thumb");
+  await expect(thumb).toBeVisible({ timeout: 5000 });
+  // Drawn too early it would be there, and black.
+  const contrast = await thumb.evaluate(async (i: HTMLImageElement) => {
+    await i.decode();
+    const c = Object.assign(document.createElement("canvas"), { width: 32, height: 18 });
+    const ctx = c.getContext("2d")!;
+    ctx.drawImage(i, 0, 0, 32, 18);
+    const reds = ctx.getImageData(0, 0, 32, 18).data.filter((_, n) => n % 4 === 0);
+    return Math.max(...reds) - Math.min(...reds);
+  });
+  expect(contrast).toBeGreaterThan(100);
+  expect(world.errors).toEqual([]);
+});
+
 test("the place is remembered", async ({ page, world }) => {
   await play(page);
   await wake(page);

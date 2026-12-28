@@ -121,6 +121,8 @@ export class TrickplayEngine {
   private wanted: { bucket: number; resolve: (v: string | null) => void }[] = [];
   private ready: Promise<boolean>;
   private disposed = false;
+  /** Ends the seek that is running. */
+  private giveUp = () => {};
 
   constructor(kind: "hls" | "file", url: string) {
     this.video = document.createElement("video");
@@ -238,13 +240,11 @@ export class TrickplayEngine {
           finish(null); // a tainted (non-CORS) frame can't be read back
         }
       };
-      const onSeeked = () => {
-        // The decoded frame is ready on the next video frame callback (or right away without one).
-        const rvfc = (v as HTMLVideoElement & { requestVideoFrameCallback?: (cb: () => void) => number }).requestVideoFrameCallback;
-        if (rvfc) rvfc.call(v, draw);
-        else draw();
-      };
+      // The frame can be drawn by now. Waiting for requestVideoFrameCallback would be for ever: a paused
+      // video that isn't in the page never puts a frame up.
+      const onSeeked = () => draw();
       const timer = setTimeout(() => finish(null), SEEK_TIMEOUT_MS);
+      this.giveUp = () => finish(null);
       v.addEventListener("seeked", onSeeked);
       v.currentTime = target;
     });
@@ -254,6 +254,7 @@ export class TrickplayEngine {
     this.disposed = true;
     for (const w of this.wanted) w.resolve(null);
     this.wanted = [];
+    this.giveUp();
     try {
       this.hls?.destroy();
     } catch {
