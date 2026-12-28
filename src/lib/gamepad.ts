@@ -21,21 +21,37 @@ const REPEAT_MS = 110;
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"]), [role="slider"], [role="tab"]';
 
-function visible(el: HTMLElement): boolean {
+/** Does any of it lie in the window, or no further than `windows` windows outside it? */
+function within(r: DOMRect, windows = 0): boolean {
+  const w = window.innerWidth * windows;
+  const h = window.innerHeight * windows;
+  return r.bottom >= -h && r.right >= -w && r.top <= window.innerHeight + h && r.left <= window.innerWidth + w;
+}
+
+function shown(el: HTMLElement, windows = 0): boolean {
   if (el.closest('[inert], [aria-hidden="true"]')) return false;
   const r = el.getBoundingClientRect();
-  if (r.width < 2 || r.height < 2) return false;
-  if (r.bottom < 0 || r.right < 0 || r.top > window.innerHeight || r.left > window.innerWidth) return false;
+  if (r.width < 2 || r.height < 2 || !within(r, windows)) return false;
   const cs = getComputedStyle(el);
   return cs.visibility !== "hidden" && cs.display !== "none" && cs.opacity !== "0";
 }
 
-/** The candidates focus may move to: inside an open dialog only, else the whole page. */
-function candidates(): HTMLElement[] {
-  const modal = topModal() ?? document.querySelector<HTMLElement>('[aria-modal="true"]');
-  const root: ParentNode = modal ?? document;
-  return [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(visible);
+/** Can scrolling bring it into the window? Not when it is in a panel that waits beside it. */
+function reachable(el: HTMLElement): boolean {
+  for (let p: HTMLElement | null = el; p; p = p.parentElement) {
+    if (getComputedStyle(p).position === "fixed") return within(p.getBoundingClientRect());
+  }
+  return true;
 }
+
+/** Everything focus may move to: inside an open dialog only, else the whole page. */
+function controls(): HTMLElement[] {
+  const modal = topModal() ?? document.querySelector<HTMLElement>('[aria-modal="true"]');
+  return [...(modal ?? document).querySelectorAll<HTMLElement>(FOCUSABLE)];
+}
+
+/** Those of them in the window. */
+const candidates = () => controls().filter((el) => shown(el));
 
 /** Nearest element in a direction: distance along it, with a penalty for drifting sideways. */
 export function nearestInDirection(from: DOMRect, dir: Dir, rects: { el: HTMLElement; r: DOMRect }[]): HTMLElement | null {
@@ -65,13 +81,35 @@ export function nearestInDirection(from: DOMRect, dir: Dir, rects: { el: HTMLEle
   return best;
 }
 
+/**
+ * Where that direction leads: to the nearest control in the window, else to what lies just outside it.
+ * A row that begins below the edge would never be reached otherwise.
+ */
+export function focusTarget(dir: Dir): HTMLElement | null {
+  const all = controls();
+  const here = all.filter((el) => shown(el));
+  const active = document.activeElement;
+  // Still on its way into the window counts too: the page scrolls after the focus.
+  const cur = active instanceof HTMLElement && all.includes(active) && shown(active, 1) ? active : null;
+  if (!cur) return here[0] ?? null;
+  const from = cur.getBoundingClientRect();
+  const measured = (els: HTMLElement[]) => els.filter((el) => el !== cur).map((el) => ({ el, r: el.getBoundingClientRect() }));
+  const near = nearestInDirection(from, dir, measured(here));
+  if (near) return near;
+  const sideways = dir === "left" || dir === "right";
+  const seen = new Set(here);
+  let rest = measured(all.filter((el) => !seen.has(el) && shown(el, 1)))
+    // Sideways only along the same row.
+    .filter(({ r }) => !sideways || (r.bottom > from.top && r.top < from.bottom));
+  for (;;) {
+    const next = nearestInDirection(from, dir, rest);
+    if (!next || reachable(next)) return next;
+    rest = rest.filter(({ el }) => el !== next);
+  }
+}
+
 function moveFocus(dir: Dir) {
-  const list = candidates();
-  if (!list.length) return;
-  const cur = document.activeElement instanceof HTMLElement && list.includes(document.activeElement) ? document.activeElement : null;
-  const target = cur
-    ? nearestInDirection(cur.getBoundingClientRect(), dir, list.filter((el) => el !== cur).map((el) => ({ el, r: el.getBoundingClientRect() })))
-    : list[0];
+  const target = focusTarget(dir);
   if (!target) return;
   target.focus({ preventScroll: true });
   target.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
@@ -110,6 +148,16 @@ export function ownArrows(): boolean {
   if (document.querySelector(".menu-scrim")) return false;
   const modal = topModal() ?? document.querySelector('[aria-modal="true"]');
   return modal ? modal.hasAttribute("data-own-arrows") : document.querySelector("[data-own-arrows]") !== null;
+}
+
+/** B: close what is open, the thing in front first, else go back. */
+export function closeOrBack() {
+  const menu = document.querySelector<HTMLElement>(".menu-scrim");
+  if (document.querySelector('[aria-modal="true"], .psheet.open')) key("Escape");
+  // Not every menu listens for Escape, but each closes when what is behind it is pressed.
+  else if (menu) menu.click();
+  else if (document.querySelector(".player")) key("Escape");
+  else history.back();
 }
 
 export function installGamepad(): () => void {
@@ -173,11 +221,7 @@ export function installGamepad(): () => void {
     }
     if (b(1)) {
       down.add("b");
-      press("b", now, false, () => {
-        if (document.querySelector('[aria-modal="true"], .psheet.open')) key("Escape");
-        else if (document.querySelector(".player")) key("Escape");
-        else history.back();
-      });
+      press("b", now, false, closeOrBack);
     }
     if (b(9)) {
       down.add("start");

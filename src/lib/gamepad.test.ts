@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { nearestInDirection, ownArrows, stepFrom } from "./gamepad";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { closeOrBack, focusTarget, nearestInDirection, ownArrows, stepFrom } from "./gamepad";
 
 const rect = (left: number, top: number, w = 100, h = 40) =>
   ({ left, top, right: left + w, bottom: top + h, width: w, height: h, x: left, y: top, toJSON: () => ({}) }) as DOMRect;
@@ -39,6 +39,70 @@ describe("nearestInDirection", () => {
   it("stays put at an edge", () => {
     expect(nearestInDirection(from(2), "right", others(2))).toBeNull();
     expect(nearestInDirection(from(0), "up", others(0))).toBeNull();
+  });
+});
+
+describe("focusTarget", () => {
+  // Each button says where it is: "left top".
+  beforeEach(() => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const [x, y] = (this.dataset.at ?? "0 0").split(" ").map(Number);
+      return rect(x, y);
+    });
+    vi.stubGlobal("innerWidth", 1000);
+    vi.stubGlobal("innerHeight", 600);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    document.body.innerHTML = "";
+  });
+  const page = (html: string, on: string) => {
+    document.body.innerHTML = html;
+    document.getElementById(on)!.focus();
+  };
+
+  it("goes on to a row that lies wholly below the window", () => {
+    page('<button id="a" data-at="0 500"></button><button id="b" data-at="0 700"></button><button id="far" data-at="0 5000"></button>', "a");
+    expect(focusTarget("down")?.id).toBe("b");
+    expect(focusTarget("up")).toBeNull();
+  });
+
+  it("prefers what can be seen, and goes sideways only along its own row", () => {
+    page('<button id="a" data-at="850 100"></button><button id="next" data-at="1050 100"></button><button id="other" data-at="1050 300"></button><button id="below" data-at="850 400"></button><button id="hidden" data-at="850 650"></button>', "a");
+    expect(focusTarget("right")?.id).toBe("next");
+    expect(focusTarget("down")?.id).toBe("below");
+    document.getElementById("next")!.remove();
+    expect(focusTarget("right")).toBeNull();
+  });
+
+  it("goes on from a control the page is still scrolling to", () => {
+    page('<button id="top" data-at="0 0"></button><button id="a" data-at="0 700"></button><button id="b" data-at="0 800"></button>', "a");
+    expect(focusTarget("down")?.id).toBe("b");
+  });
+
+  it("stays out of a panel that waits beside the window", () => {
+    page('<button id="a" data-at="850 100"></button><aside style="position: fixed" data-at="1100 0"><button id="in" data-at="1150 100"></button></aside>', "a");
+    expect(focusTarget("right")).toBeNull();
+  });
+});
+
+describe("closeOrBack", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.body.innerHTML = "";
+  });
+
+  it("closes an open menu before it leaves the page", () => {
+    const back = vi.spyOn(history, "back").mockImplementation(() => {});
+    document.body.innerHTML = '<div class="menu-scrim"></div>';
+    const scrim = document.querySelector<HTMLElement>(".menu-scrim")!;
+    scrim.onclick = () => scrim.remove();
+    closeOrBack();
+    expect(document.querySelector(".menu-scrim")).toBeNull();
+    expect(back).not.toHaveBeenCalled();
+    closeOrBack();
+    expect(back).toHaveBeenCalledTimes(1);
   });
 });
 
