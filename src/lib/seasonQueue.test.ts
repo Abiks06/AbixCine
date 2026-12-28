@@ -85,6 +85,8 @@ describe("a season being queued", () => {
     installSeasonQueue(0);
     h.found.set(1, [cand(1080)]);
     await queueSeasonDownloads(show, 1, eps, undefined, 4, [], [], 720, "mkv", "strict");
+    // The first download of a run loads code first, which takes longer on a busy PC.
+    await vi.waitFor(() => expect(h.started).toHaveLength(1), 5000);
     await settle();
     // Episode 1 is with the engine (the test's server has no 720p to refuse); 2 is being looked for.
     expect(loadSeasonQueue().waiting.map((o) => o.episode.number)).toEqual([2, 3, 4]);
