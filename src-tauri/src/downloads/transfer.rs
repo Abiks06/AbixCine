@@ -35,16 +35,12 @@ impl DownloadManager {
             let outcome = match fetched {
                 Ok((path, size, subs)) => {
                     self.note_finished(&mut job, &path, &subs);
-                    if matches!(job.kind.as_str(), "hls" | "dash") {
-                        Ok((path, size, subs))
-                    } else {
-                        match self.maybe_remux_direct_to_preferred_format(&job, &path, size, &sig).await {
-                            Ok((conv_path, conv_size)) => {
-                                self.note_finished(&mut job, &conv_path, &subs);
-                                Ok((conv_path, conv_size, subs))
-                            }
-                            Err(stop) => Err(stop),
+                    match self.maybe_remux_direct_to_preferred_format(&job, &path, size, &sig).await {
+                        Ok((conv_path, conv_size)) => {
+                            self.note_finished(&mut job, &conv_path, &subs);
+                            Ok((conv_path, conv_size, subs))
                         }
+                        Err(stop) => Err(stop),
                     }
                 }
                 Err(stop) => Err(stop),
@@ -934,9 +930,18 @@ impl DownloadManager {
                 .get(reqwest::header::CONTENT_TYPE)
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_string);
+            let mut res = res;
+            // Read ahead under a label that isn't video, to go by what the file is.
+            let mut ahead = None;
             if is_invalid_video_content_type(ct.as_deref()) {
-                let _ = tokio::fs::remove_file(&part_path).await;
-                return Err(JobStop::Failed("Server returned a webpage instead of video".into()));
+                ahead = tokio::select! {
+                    stop = wait_interrupt(sig) => return Err(stop),
+                    c = tokio::time::timeout(Duration::from_secs(20), res.chunk()) => c.ok().and_then(Result::ok).flatten(),
+                };
+                if is_text_not_media(ct.as_deref(), ahead.as_deref().unwrap_or_default()) {
+                    let _ = tokio::fs::remove_file(&part_path).await;
+                    return Err(JobStop::Failed("Server returned a webpage instead of video".into()));
+                }
             }
 
             // Update extension if Content-Type revealed MKV/WebM on a tokenised URL without file extension.
@@ -984,7 +989,6 @@ impl DownloadManager {
                 j.percent = pct(downloaded, total_bytes);
             });
 
-            let mut res = res;
             let transfer_started = Instant::now();
             let mut stall_anchor = Instant::now();
             let mut stall_bytes = 0u64;
@@ -1014,7 +1018,12 @@ impl DownloadManager {
                             }
                         }
                     }
-                    c = tokio::time::timeout(Duration::from_secs(20), res.chunk()) => c,
+                    c = async {
+                        match ahead.take() {
+                            Some(first) => Ok(Ok(Some(first))),
+                            None => tokio::time::timeout(Duration::from_secs(20), res.chunk()).await,
+                        }
+                    } => c,
                 };
 
                 match next_chunk {
@@ -1142,10 +1151,17 @@ impl DownloadManager {
         dl_size: u64,
         sig: &JobSignals,
     ) -> Result<(PathBuf, u64), JobStop> {
-        let target_fmt = normalize_preferred_format(job.preferred_format.as_deref());
-        let cur_ext = container_from_path(dl_path);
+        let target_fmt = self.wanted_format(job);
+        let named = container_from_path(dl_path);
+        let cur_ext = real_container(dl_path).map_or_else(|| named.clone(), str::to_string);
         if cur_ext == target_fmt {
-            return Ok((dl_path.to_path_buf(), dl_size));
+            if named == target_fmt {
+                return Ok((dl_path.to_path_buf(), dl_size));
+            }
+            // The right format under the wrong name.
+            let renamed = dl_path.with_extension(target_fmt);
+            tokio::fs::rename(dl_path, &renamed).await.map_err(|e| JobStop::Failed(format!("Could not finalize file: {e}")))?;
+            return Ok((renamed, dl_size));
         }
         let Some(app) = self.app.lock().ok().and_then(|g| g.clone()) else {
             let _ = tokio::fs::remove_file(dl_path).await;
@@ -1622,6 +1638,8 @@ impl DownloadManager {
             }
 
             if let Some(stop) = first_err {
+                // What is here decides whether this server gets another chance.
+                self.update_job_progress(&job.id, |j| j.bytes_downloaded = total_bytes_done.load(Ordering::Relaxed));
                 if let JobStop::Failed(ref msg) = stop {
                     let token_expired = msg.contains("HTTP 401")
                         || msg.contains("HTTP 403")
@@ -1690,7 +1708,7 @@ impl DownloadManager {
         let work_dir_c = work_dir.clone();
         let mp4_path_c = mp4_path.clone();
         let mkv_path_c = mkv_path.clone();
-        let pref_fmt = normalize_preferred_format(job.preferred_format.as_deref()).to_string();
+        let pref_fmt = self.wanted_format(job).to_string();
         let cancel_c = sig.cancel.clone();
         let replaced_c = sig.replaced.clone();
         let pause_c = sig.pause.clone();

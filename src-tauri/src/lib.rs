@@ -530,6 +530,7 @@ pub fn run() {
             library_db::library_copy_load,
             snap::place_max_button,
             downloads::download_pause,
+            downloads::download_set_format,
             downloads::download_pause_all,
             downloads::download_resume,
             downloads::download_resume_all,

@@ -2153,6 +2153,228 @@ fn a_part_is_cut_out_when_the_server_sends_the_whole_file() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+fn piece(url: &str, dest: &Path) -> Result<u64, String> {
+    tauri::async_runtime::block_on(download_single_segment(url, None, dest, &Hdrs::default(), &JobSignals::default()))
+        .map_err(|e| match e {
+            JobStop::Failed(msg) => msg,
+            _ => "stopped".into(),
+        })
+}
+
+fn labelled(label: &str, body: &[u8]) -> Vec<u8> {
+    let mut out = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: {label}\r\nConnection: close\r\n\r\n", body.len()).into_bytes();
+    out.extend_from_slice(body);
+    out
+}
+
+/// Seen on real servers: ".ts" pieces sent as a Qt language file, a script or a stylesheet.
+#[test]
+fn video_under_a_text_label_is_kept_and_a_page_is_not() {
+    let root = temp_root("labels");
+    let mut ts = film(40_000);
+    ts[..4].copy_from_slice(&[0x47, 0x40, 0x11, 0x10]);
+    let served = ts.clone();
+    let server = TestServer::start(0, move |req| {
+        let path = req.split(' ').nth(1).unwrap_or("").to_string();
+        match path.as_str() {
+            "/linguist" => labelled("text/vnd.trolltech.linguist; charset=utf-8", &served),
+            "/script" => labelled("text/javascript", &served),
+            "/key" => labelled("text/plain", b"0123456789abcdef"),
+            _ => labelled("text/plain", &b"Too many people are watching, try again in a while. ".repeat(4)),
+        }
+    });
+    let at = |path: &str| format!("http://127.0.0.1:{}{path}", server.port);
+    let dest = root.join("vseg_0.ts");
+    for path in ["/linguist", "/script"] {
+        assert_eq!(piece(&at(path), &dest), Ok(40_000), "{path}");
+        assert_eq!(std::fs::read(&dest).unwrap(), ts);
+    }
+    assert_eq!(piece(&at("/key"), &root.join("vkey_0.key")), Ok(16));
+    assert_eq!(piece(&at("/busy"), &root.join("x.ts")).unwrap_err(), "Server returned text/plain instead of a media segment");
+
+    // The same for a film that is one file.
+    let whole = film_job(&root, at("/linguist"));
+    let (_, job) = run_to_end(DownloadJob { url: at("/script"), ..whole });
+    assert_eq!(job.status, DownloadStatus::Failed, "too small to be a film");
+    assert!(job.error.unwrap().contains("too small"), "but not taken for a page");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_large_piece_on_a_slow_line_is_waited_for_while_it_keeps_coming() {
+    use std::io::{Read, Write};
+    let root = temp_root("slowpiece");
+    let body = film(60_000);
+    let served = body.clone();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://127.0.0.1:{}/s.ts", listener.local_addr().unwrap().port());
+    let asked = Arc::new(AtomicUsize::new(0));
+    let asked_c = asked.clone();
+    std::thread::spawn(move || {
+        for sock in listener.incoming() {
+            let Ok(mut sock) = sock else { return };
+            asked_c.fetch_add(1, Ordering::Relaxed);
+            let _ = sock.read(&mut [0u8; 2048]);
+            let _ = write!(sock, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: video/mp2t\r\n\r\n", served.len());
+            for part in served.chunks(5_000) {
+                std::thread::sleep(SEGMENT_WAIT / 4);
+                let _ = sock.write_all(part);
+            }
+        }
+    });
+    let dest = root.join("vseg_0.ts");
+    assert_eq!(piece(&url, &dest), Ok(60_000), "three times as long as an answer may take to begin");
+    assert_eq!(asked.load(Ordering::Relaxed), 1);
+    assert_eq!(std::fs::read(&dest).unwrap(), body);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_file_is_known_by_its_bytes_not_its_name() {
+    let root = temp_root("container");
+    let mut mkv = film(80_000);
+    mkv[..4].copy_from_slice(&[0x1a, 0x45, 0xdf, 0xa3]);
+    let mut mp4 = film(80_000);
+    mp4[4..12].copy_from_slice(b"ftypisom");
+    let mut ts = film(80_000);
+    (ts[0], ts[188]) = (0x47, 0x47);
+    let (mkv_c, mp4_c, ts_c) = (mkv.clone(), mp4.clone(), ts.clone());
+    let server = TestServer::start(0, move |req| match req.split(' ').nth(1).unwrap_or("") {
+        "/really-mkv.mp4" => serve(req, &mkv_c, usize::MAX / 2),
+        "/really-ts.mp4" => serve(req, &ts_c, usize::MAX / 2),
+        _ => serve(req, &mp4_c, usize::MAX / 2),
+    });
+    let get = |path: &str, format: &str| {
+        let mut job = film_job(&root, format!("http://127.0.0.1:{}{path}", server.port));
+        job.preferred_format = Some(format.into());
+        run_to_end(job).1
+    };
+    // Converting needs the app itself, which a test doesn't have: asking for it is what counts.
+    for (path, format, from) in [("/really-mkv.mp4", "mp4", "MKV"), ("/really-ts.mp4", "mp4", "TS"), ("/really-mp4.mkv", "mkv", "MP4")] {
+        let error = get(path, format).error.unwrap_or_default();
+        assert!(error.contains(&format!("convert downloaded {from} file")), "{path}: {error}");
+    }
+    for (path, format, bytes) in [("/really-mkv.mp4", "mkv", &mkv), ("/really-mp4.mkv", "mp4", &mp4)] {
+        let mgr_job = get(path, format);
+        assert_eq!(mgr_job.status, DownloadStatus::Completed, "{:?}", mgr_job.error);
+        let file = PathBuf::from(mgr_job.file_path.unwrap());
+        assert_eq!(file.extension().unwrap(), format);
+        assert_eq!(&std::fs::read(&file).unwrap(), bytes);
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_format_can_change_until_the_file_is_made() {
+    let mgr = DownloadManager::new();
+    let job = quality_job("ask", 1080);
+    let id = job.id.clone();
+    mgr.state.lock().jobs.push(job.clone());
+    assert_eq!(mgr.set_format(&id, "mkv").unwrap().preferred_format.as_deref(), Some("mkv"));
+    assert_eq!(mgr.wanted_format(&job), "mkv", "also for a download that began before the change");
+    mgr.state.lock().jobs[0].status = DownloadStatus::Remuxing;
+    assert_eq!(mgr.set_format(&id, "mp4").unwrap().preferred_format.as_deref(), Some("mkv"));
+}
+
+#[test]
+fn asking_again_in_another_size_replaces_the_size_asked_for() {
+    for (new_request, want) in [(true, 720), (false, 2160)] {
+        let mut job = quality_job("ask", 2160);
+        job.requested_quality = Some(2160);
+        let source = fallback_from_job(&job, None);
+        let sw = PendingSourceSwitch {
+            source,
+            extra_fallbacks: Vec::new(),
+            preferred_quality: Some(720),
+            preferred_format: Some("mkv".into()),
+            quality_policy: None,
+            new_request,
+        };
+        DownloadManager::apply_source_switch_to_job(&mut job, sw);
+        assert_eq!((job.requested_quality, job.preferred_quality), (Some(want), Some(720)));
+        assert_eq!(job.preferred_format.as_deref(), Some("mkv"));
+    }
+}
+
+#[test]
+fn a_server_that_never_answers_is_left_at_once_for_one_as_good() {
+    for (other_quality, asked_times) in [(2160, 1), (1080, 1 + SAME_SERVER_RETRIES as usize)] {
+        let root = temp_root("dead");
+        let ts = film(50_000);
+        let asked = Arc::new(AtomicUsize::new(0));
+        let asked_c = asked.clone();
+        // Closes the connection without a word.
+        let dead = TestServer::start(0, move |req| {
+            // The question whether the internet works is a HEAD.
+            if req.starts_with("GET") {
+                asked_c.fetch_add(1, Ordering::SeqCst);
+            }
+            Vec::new()
+        });
+        let good = TestServer::start(0, move |req| match req.split(' ').nth(1).unwrap_or("") {
+            "/v.m3u8" => labelled(
+                "application/vnd.apple.mpegurl",
+                b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\n0.ts\n#EXT-X-ENDLIST\n",
+            ),
+            _ => labelled("video/mp2t", &ts),
+        });
+        let mut job = film_job(&root, format!("http://127.0.0.1:{}/v.m3u8", dead.port));
+        job.kind = "hls".into();
+        job.quality = Some(2160);
+        job.preferred_quality = Some(2160);
+        job.fallbacks = vec![DownloadFallbackSource {
+            provider_id: "other".into(),
+            provider_name: "Other".into(),
+            url: format!("http://127.0.0.1:{}/v.m3u8", good.port),
+            kind: "hls".into(),
+            headers: Hdrs::default(),
+            quality: Some(other_quality),
+            subtitles: Vec::new(),
+        }];
+        let (_, job) = run_to_end(job);
+        assert_eq!(job.provider_id, "other");
+        assert_eq!(asked.load(Ordering::SeqCst), asked_times, "with a {other_quality}p server left");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[test]
+fn a_server_that_is_busy_for_a_moment_keeps_the_download() {
+    let root = temp_root("busy");
+    let ts = film(50_000);
+    let asked = Arc::new(Mutex::new(HashMap::<String, u32>::new()));
+    let asked_c = asked.clone();
+    let server = TestServer::start(0, move |req| {
+        let path = req.split(' ').nth(1).unwrap_or("").to_string();
+        let nth = {
+            let mut m = asked_c.lock().unwrap();
+            let n = m.entry(path.clone()).or_insert(0);
+            *n += 1;
+            *n
+        };
+        match path.as_str() {
+            "/v.m3u8" => labelled(
+                "application/vnd.apple.mpegurl",
+                b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-KEY:METHOD=AES-128,URI=\"k\"\n#EXTINF:4,\n0.ts\n#EXTINF:4,\n1.ts\n#EXTINF:4,\n2.ts\n#EXT-X-ENDLIST\n",
+            ),
+            "/k" => labelled("application/octet-stream", &[7u8; 16]),
+            // Longer than the tries one piece gets.
+            "/2.ts" if nth <= SEGMENT_MAX_ATTEMPTS as u32 + 1 => {
+                b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+            }
+            _ => labelled("video/mp2t", &ts),
+        }
+    });
+    let mut job = film_job(&root, format!("http://127.0.0.1:{}/v.m3u8", server.port));
+    job.kind = "hls".into();
+    let (_, job) = run_to_end(job);
+    // Joining the pieces needs the app itself, which a test doesn't have: getting there means all came.
+    assert_eq!(job.error.as_deref(), Some("App handle unavailable for remux"));
+    let asked = asked.lock().unwrap();
+    assert_eq!((asked["/0.ts"], asked["/1.ts"]), (1, 1), "what was saved is kept");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn init_parts_inside_the_video_file_keep_their_range_and_clear_parts_say_so() {
     let text = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI=\"all.mp4\",BYTERANGE=\"720@0\"\n#EXT-X-KEY:METHOD=AES-128,URI=\"k\"\n#EXTINF:4,\n#EXT-X-BYTERANGE:1000@720\nall.mp4\n#EXT-X-DISCONTINUITY\n#EXT-X-KEY:METHOD=NONE\n#EXT-X-MAP:URI=\"all.mp4\",BYTERANGE=\"700@9000\"\n#EXTINF:4,\n#EXT-X-BYTERANGE:1000@9700\nall.mp4\n#EXT-X-ENDLIST\n";

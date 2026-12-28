@@ -124,6 +124,21 @@ pub(crate) fn container_from_path(path: &Path) -> String {
     normalize_video_ext(path.extension().and_then(|e| e.to_str()).unwrap_or("mp4")).to_string()
 }
 
+/// What a file really is, by its first bytes. Servers give an MKV an .mp4 name, or none at all.
+pub(crate) fn real_container(path: &Path) -> Option<&'static str> {
+    use std::io::Read;
+    let mut head = Vec::new();
+    std::fs::File::open(path).ok()?.take(512).read_to_end(&mut head).ok()?;
+    if head.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
+        let webm = head.windows(4).any(|w| w == b"webm");
+        return Some(if webm { "webm" } else { "mkv" });
+    }
+    if head.get(4..8) == Some(b"ftyp") {
+        return Some(if head.get(8..12) == Some(b"qt  ") { "mov" } else { "mp4" });
+    }
+    (head.first() == Some(&0x47) && head.get(188) == Some(&0x47)).then_some("ts")
+}
+
 pub(crate) fn select_ffprobe_video_stream(
     streams: &[(usize, Option<u32>, u64)],
     preferred_quality: Option<u32>,

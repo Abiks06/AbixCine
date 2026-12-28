@@ -20,6 +20,15 @@ pub(super) fn fallback_is_already_tried(job: &DownloadJob, fb: &DownloadFallback
     job.tried_providers.iter().any(|p| p == &fb.provider_id)
 }
 
+/// Another server, not tried yet, is said to have the size asked for or the size this one has.
+pub(super) fn has_equal_untried_fallback(job: &DownloadJob) -> bool {
+    job.fallbacks.iter().any(|fb| {
+        !fallback_is_already_tried(job, fb, false)
+            && stream::validate_http_url(&fb.url).is_ok()
+            && (fb.quality.is_some() && (fb.quality == job.preferred_quality || fb.quality == job.quality))
+    })
+}
+
 pub(super) fn has_better_untried_fallback(job: &DownloadJob, actual_h: u32, target: u32) -> bool {
     job.fallbacks.iter().any(|fb| {
         !fallback_is_already_tried(job, fb, true)
@@ -135,6 +144,14 @@ pub(super) fn is_connection_error(msg: &str) -> bool {
     ]
     .iter()
     .any(|p| msg.starts_with(p))
+}
+
+/// The server answered, but only that it can't right now.
+pub(super) fn is_busy_error(msg: &str) -> bool {
+    msg.strip_prefix("Segment HTTP ")
+        .and_then(|code| code.trim().parse::<u16>().ok())
+        .is_some_and(|code| code == 408 || stream::is_retryable_status(code))
+        || (msg.starts_with("Server returned ") && msg.ends_with(" instead of a media segment"))
 }
 
 /// Whether anything out there answers: the app's own services, or a server of this download (the

@@ -49,6 +49,9 @@ const MAX_CONCURRENT_JOBS: usize = 2;
 const HLS_SEGMENT_CONCURRENCY: usize = 4;
 const PROGRESS_EMIT_MS: u128 = 350;
 const SEGMENT_MAX_ATTEMPTS: usize = 3;
+/// How long a piece of video may take to begin. Once it comes, only a standstill ends it: a 4K piece is
+/// 10 to 25 MB, which a slow line shared by four of them can't deliver in any fixed time.
+const SEGMENT_WAIT: Duration = if cfg!(test) { Duration::from_millis(400) } else { Duration::from_secs(45) };
 const DIRECT_MAX_RECONNECTS: usize = 3;
 const DIRECT_MIN_VALID_BYTES: u64 = 65_536;
 /// This much new data means the connection works again: earlier drops no longer count.
@@ -582,6 +585,15 @@ pub(crate) fn is_invalid_video_content_type(ct: Option<&str>) -> bool {
         || low == "text/xml"
 }
 
+/// A server's word for what it sends means little: some call their video "text/css", or go by ".ts" and
+/// call it a language file. Under such a label, only bytes that read as text are not video.
+fn is_text_not_media(label: Option<&str>, body: &[u8]) -> bool {
+    // A key is 16 bytes, and may well be readable.
+    is_invalid_video_content_type(label)
+        && body.len() != 16
+        && !body[..body.len().min(512)].iter().any(|b| *b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r' | 0x0c))
+}
+
 /// A download that waits for the internet doesn't keep the PC awake.
 struct WaitingForNetwork<'a>(&'a DownloadManager);
 
@@ -716,6 +728,8 @@ struct PendingSourceSwitch {
     preferred_quality: Option<u32>,
     preferred_format: Option<String>,
     quality_policy: Option<String>,
+    /// The viewer asked for this title anew: the size is now the one they picked this time.
+    new_request: bool,
 }
 
 #[derive(Default)]
@@ -1322,7 +1336,11 @@ impl DownloadManager {
             job.preferred_quality = Some(pq);
             // Keep the original request: a switch (manual or automatic recovery) changes the
             // source, not what the user asked for.
-            job.requested_quality.get_or_insert(pq);
+            if sw.new_request {
+                job.requested_quality = Some(pq);
+            } else {
+                job.requested_quality.get_or_insert(pq);
+            }
         }
         if let Some(ref pf) = sw.preferred_format {
             job.preferred_format = Some(normalize_preferred_format(Some(pf)).to_string());
@@ -1402,6 +1420,7 @@ impl DownloadManager {
                     req.preferred_quality,
                     req.preferred_format.clone(),
                     req.quality_policy.clone(),
+                    true,
                 )? {
                     return Ok(view);
                 }
@@ -1500,6 +1519,25 @@ impl DownloadManager {
         Ok(view)
     }
 
+    /// Save this download as `format` instead. Nothing fetched so far is lost: the file is only made,
+    /// or converted, at the end. Too late once that has begun.
+    fn set_format(&self, id: &str, format: &str) -> Option<DownloadJobView> {
+        let format = normalize_preferred_format(Some(format));
+        let open = |j: &DownloadJob| !matches!(j.status, DownloadStatus::Remuxing | DownloadStatus::Completed);
+        self.update_job(id, true, |j| {
+            if open(j) {
+                j.preferred_format = Some(format.to_string());
+            }
+        });
+        self.state.lock().jobs.iter().find(|j| j.id == id).map(DownloadJobView::from)
+    }
+
+    /// The format picked for `job`, which may have changed since it began.
+    fn wanted_format(&self, job: &DownloadJob) -> &'static str {
+        let now = self.state.lock().jobs.iter().find(|j| j.id == job.id).and_then(|j| j.preferred_format.clone());
+        normalize_preferred_format(now.as_deref().or(job.preferred_format.as_deref()))
+    }
+
     // Takes the replacement source as the frontend resolved it, field by field.
     #[allow(clippy::too_many_arguments)]
     fn switch_source(
@@ -1511,6 +1549,7 @@ impl DownloadManager {
         preferred_quality: Option<u32>,
         preferred_format: Option<String>,
         quality_policy: Option<String>,
+        new_request: bool,
     ) -> Result<Option<DownloadJobView>, String> {
         self.set_app(app);
         stream::validate_http_url(&source.url)?;
@@ -1524,6 +1563,7 @@ impl DownloadManager {
             preferred_quality,
             preferred_format,
             quality_policy,
+            new_request,
         };
 
         let mut cleanup_target: Option<DownloadJob> = None;
@@ -2195,7 +2235,16 @@ impl DownloadManager {
                 let g = self.state.lock();
                 g.jobs.iter().find(|j| j.id == job.id).map_or(0, |j| j.bytes_downloaded)
             };
-            if !is_connection_error(msg) || !tries.again(bytes) {
+            // A server that had been sending well and is busy for a moment: going elsewhere would throw
+            // away what is saved, up to a whole 4K film.
+            // With nothing saved there is nothing to lose: a server that doesn't answer is left at once
+            // for another with the same size.
+            let worth_it = if bytes == 0 {
+                is_connection_error(msg) && !has_equal_untried_fallback(job)
+            } else {
+                is_connection_error(msg) || is_busy_error(msg)
+            };
+            if !worth_it || !tries.again(bytes) {
                 return Ok(false);
             }
             self.update_job(&job.id, true, |j| {
@@ -2504,7 +2553,8 @@ async fn fetch_text_with_headers(url: &str, headers: &Hdrs, sig: &JobSignals) ->
     check_sig(sig)?;
     stream::validate_http_url(url).map_err(JobStop::Failed)?;
     let req_fut = stream::apply(download_client().get(url), headers)
-        .timeout(Duration::from_secs(20))
+        // As long as the player gives one: it is a few kilobytes.
+        .timeout(Duration::from_secs(13))
         .send();
     let res = tokio::select! {
         stop = wait_interrupt(sig) => return Err(stop),
@@ -2600,7 +2650,7 @@ async fn download_single_segment(
             sleep_interruptible(sig, wait).await?;
         }
 
-        let mut rb = stream::apply(download_client().get(url), headers).timeout(Duration::from_secs(45));
+        let mut rb = stream::apply(download_client().get(url), headers);
         if let Some((off, len)) = byte_range {
             rb = rb.header(
                 reqwest::header::RANGE,
@@ -2610,11 +2660,12 @@ async fn download_single_segment(
 
         let send_res = tokio::select! {
             stop = wait_interrupt(sig) => return Err(stop),
-            r = rb.send() => r,
+            r = tokio::time::timeout(SEGMENT_WAIT, rb.send()) => r,
         };
 
         match send_res {
-            Ok(mut res) if res.status().is_success() => {
+            Err(_) => last_err = "Segment request failed: no answer".into(),
+            Ok(Ok(mut res)) if res.status().is_success() => {
                 // The whole file instead of the part asked for: pick the part out of it.
                 let cut_out = byte_range.filter(|_| res.status() != reqwest::StatusCode::PARTIAL_CONTENT);
                 if cut_out.is_some_and(|(off, _)| off > MAX_IGNORED_RANGE_SKIP) {
@@ -2626,14 +2677,9 @@ async fn download_single_segment(
                     .get(reqwest::header::CONTENT_TYPE)
                     .and_then(|v| v.to_str().ok())
                     .map(str::to_string);
-                if is_invalid_video_content_type(ct.as_deref()) {
-                    let ct_desc = ct.unwrap_or_else(|| "text".into());
-                    return Err(JobStop::Failed(format!(
-                        "Server returned {ct_desc} instead of a media segment"
-                    )));
-                }
 
                 let mut buf = Vec::new();
+                let (mut slow_since, mut slow_bytes) = (Instant::now(), 0usize);
                 let mut checked_prefix = false;
                 let mut stream_err: Option<String> = None;
 
@@ -2661,6 +2707,15 @@ async fn download_single_segment(
                                 }
                             }
                             crate::pace::charge(chunk.len() as u64);
+                            slow_bytes += chunk.len();
+                            let slow_for = slow_since.elapsed().as_secs_f64();
+                            if slow_for >= STALL_WINDOW_SECS {
+                                if (slow_bytes as f64) / slow_for < STALL_MIN_BPS {
+                                    stream_err = Some("Segment stalled while downloading".into());
+                                    break;
+                                }
+                                (slow_since, slow_bytes) = (Instant::now(), 0);
+                            }
                             match cut_out {
                                 None => buf.extend_from_slice(&chunk),
                                 Some(want) => {
@@ -2688,6 +2743,8 @@ async fn download_single_segment(
                     last_err = err;
                 } else if cut_out.is_some_and(|(_, len)| (buf.len() as u64) < len) {
                     last_err = "Segment read error: the server stopped early".into();
+                } else if is_text_not_media(ct.as_deref(), &buf) {
+                    last_err = format!("Server returned {} instead of a media segment", ct.as_deref().unwrap_or("text"));
                 } else {
                     check_sig(sig)?;
                     if let Err(e) = tokio::fs::write(&part, &buf).await {
@@ -2700,14 +2757,14 @@ async fn download_single_segment(
                     return Ok(buf.len() as u64);
                 }
             }
-            Ok(res) => {
+            Ok(Ok(res)) => {
                 let code = res.status().as_u16();
                 last_err = format!("Segment HTTP {code}");
                 if !stream::is_retryable_status(code) && code != 408 {
                     break;
                 }
             }
-            Err(e) => {
+            Ok(Err(e)) => {
                 last_err = format!("Segment request failed: {e}");
             }
         }
@@ -2901,7 +2958,13 @@ pub async fn download_switch_source(
         preferred_quality,
         preferred_format,
         quality_policy,
+        false,
     )
+}
+
+#[tauri::command(async)]
+pub fn download_set_format(id: String, format: String) -> Option<DownloadJobView> {
+    manager().set_format(&id, &format)
 }
 
 #[tauri::command(async)]
