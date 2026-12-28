@@ -87,6 +87,16 @@ describe("naming the files in the folder", () => {
     expect(named[0].args).toMatchObject({ ids: ["a", "b"], identity: { canonicalKey: "tmdb:tv:125988", title: "Silo" } });
   });
 
+  it("names an episode that turns up later too", async () => {
+    const silo = media("tmdb:tv:125988", "Silo", 2023, "tv");
+    h.search.mockResolvedValue([silo]);
+    h.detail.mockResolvedValue({ ...silo, canonicalKey: silo.key });
+    for (const [id, episode] of [["a", 1], ["b", 2]] as const) {
+      __setDownloadsStateForTest({ items: [file(id, { season: 1, episode, year: 2023 })] });
+      expect(await identifyFoundFiles()).toBe(1);
+    }
+  });
+
   it("asks again after the catalogue was unreachable, and never after the viewer said no", async () => {
     __setDownloadsStateForTest({ items: [file("a", { season: 1, episode: 1 })] });
     h.search.mockRejectedValueOnce(new Error("offline")).mockResolvedValue([]);

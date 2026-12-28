@@ -143,8 +143,7 @@ export function identifyFoundFiles(): Promise<number> {
         if (match) {
           await setFileIdentity(f.ids, identityFrom(match, await getDetail(match.key)));
           named++;
-        }
-        tried.add(f.key);
+        } else tried.add(f.key);
       } catch {
         // The catalogue didn't answer: the next look asks again.
       }

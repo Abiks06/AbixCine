@@ -120,7 +120,11 @@ export function buildTmdbCast(kind: "movie" | "tv", rawCast: TmdbCastRaw[] | und
     list = [...list].sort(
       (a, b) => (b.total_episode_count ?? 0) - (a.total_episode_count ?? 0) || (a.order ?? 999) - (b.order ?? 999),
     );
-    if (list.length > 12) list = list.filter((c) => (c.total_episode_count ?? 0) >= 2);
+    if (list.length > 12) {
+      // Nobody is a guest in a show of one episode.
+      const regulars = list.filter((c) => (c.total_episode_count ?? 0) >= 2);
+      if (regulars.length) list = regulars;
+    }
   }
   return list.slice(0, limit).map((c) => {
     const character = aggregate

@@ -81,9 +81,15 @@ export function reportAppReady() {
     .catch(() => {});
 }
 
-const describe = (e: unknown) =>
-  e instanceof Error ? `${e.name}: ${e.message}
-${e.stack ?? ""}` : typeof e === "string" ? e : JSON.stringify(e) ?? String(e);
+function describe(e: unknown): string {
+  if (e instanceof Error) return `${e.name}: ${e.message}\n${e.stack ?? ""}`;
+  if (typeof e === "string") return e;
+  try {
+    return JSON.stringify(e) ?? String(e);
+  } catch {
+    return String(e); // it refers to itself
+  }
+}
 
 /**
  * Write an error React caught (an error boundary swallows it, so window.onerror never sees it)

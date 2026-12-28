@@ -65,6 +65,11 @@ describe("TMDB series cast", () => {
     expect(cast.map((c) => c.name)).toEqual(["Lead", "Second"]);
     expect(cast[1].character).toBe("Jesse");
   });
+
+  it("keeps the whole cast of a show with one episode so far", () => {
+    const raw = Array.from({ length: 14 }, (_, i) => ({ id: i, name: `Actor ${i}`, total_episode_count: 1, order: i, roles: [{ character: "Someone", episode_count: 1 }] }));
+    expect(buildTmdbCast("tv", raw, img)).toHaveLength(14);
+  });
 });
 
 describe("TMDB person filmography", () => {
