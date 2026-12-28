@@ -123,6 +123,15 @@ describe("download subtitle prioritization and offline catalog fallback", () => 
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
+  it("shows the saved episodes of a season TMDB can't be asked about", async () => {
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("Failed to fetch"));
+    updateSettings({ tmdbKey: "test" });
+    const saved = { id: "s", providerId: "x", providerName: "x", mediaKey: "tmdb:tv:77", canonicalKey: "tmdb:tv:77", title: "Show", mediaKind: "tv", isFilm: false, season: 2, episode: 4, filePath: "C:\\V\\4.mkv", fileSize: 1, subtitlePaths: [], downloadedAt: 1 } as unknown as DownloadedEntry;
+    __setDownloadsStateForTest({ items: [saved] });
+    const show = { key: "tmdb:tv:77", kind: "tv", title: "Show", overview: "", genres: [], seasons: [{ number: 2, name: "Season 2", episodeCount: 8 }] } as unknown as Parameters<typeof getSeasonEpisodes>[0];
+    expect((await getSeasonEpisodes(show, 2)).map((e) => e.number)).toEqual([4]);
+  });
+
   it("persists downloadQuality and downloadFormat across settings and helpers", () => {
     updateSettings({ preferredQuality: 1080, downloadQuality: undefined, downloadFormat: "mp4" });
     expect(getDownloadQuality(getSettings())).toBe(1080);

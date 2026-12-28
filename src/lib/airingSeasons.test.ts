@@ -9,7 +9,7 @@ const NOW = Date.UTC(2026, 10, 20, 12);
 const DAY = 86_400_000;
 const sec = (ms: number) => Math.floor(ms / 1000);
 
-type Season = { id: number; status: string; episodes: number | null; next?: { episode: number; airingAt: number } };
+type Season = { id: number; status: string; episodes: number | null; format?: string; next?: { episode: number; airingAt: number } };
 let seasons: Season[];
 let asked: number[][];
 let timers: ReturnType<typeof setTimeout>[];
@@ -17,7 +17,7 @@ let hydrated: () => void;
 /** Titles say which season it is (else only the id tables can tell). */
 let numbered: boolean;
 
-const facts = (s: Season) => ({ id: s.id, status: s.status, format: "TV", episodes: s.episodes, nextAiringEpisode: s.next ?? null });
+const facts = (s: Season) => ({ id: s.id, status: s.status, format: s.format ?? "TV", episodes: s.episodes, nextAiringEpisode: s.next ?? null });
 /** What AniList answers: an entry, and the seasons after it `depth` further. */
 const chain = (i: number, depth: number): unknown => ({
   ...facts(seasons[i]),
@@ -150,6 +150,15 @@ describe("an anime's page", () => {
     expect(detail.seasons?.map((s) => s.episodeCount)).toEqual([24, 12]);
     expect(detail.nextAiring).toMatchObject({ season: 3, episode: 1 });
     // A first episode still to come belongs to season 3: the ones before it can be watched.
+    expect(resolveNextEpisode(detail, 1, 3)).toMatchObject({ s: 1, e: 4 });
+  });
+
+  it("doesn't take a special that is airing for the season itself", async () => {
+    seasons[3] = { id: 4, status: "RELEASING", format: "OVA", episodes: 6, next: { episode: 2, airingAt: sec(NOW + DAY) } };
+    const { getDetail, resolveNextEpisode } = await import("./catalog");
+    const detail = await getDetail("anilist:1");
+    expect(detail.seasons).toHaveLength(3);
+    expect(detail.nextAiring).toBeUndefined();
     expect(resolveNextEpisode(detail, 1, 3)).toMatchObject({ s: 1, e: 4 });
   });
 });

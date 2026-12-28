@@ -562,28 +562,25 @@ export async function loadHotTmdb(kind: "movie" | "tv"): Promise<HotEntry[]> {
   });
 }
 
+/** Throws when TMDB can't be reached: a season it couldn't tell about isn't one without episodes. */
 export async function tmdbSeason(key: string, season: number): Promise<Episode[]> {
   const [, kind, id] = key.split(":");
   if (kind !== "tv" || !id || !Number.isInteger(season) || season < 0) return [];
-  try {
-    return await cached(`tmdb:season:v2:${id}:${season}`, 2 * HOUR, async () => {
-      const r = await get<{ episodes?: TmdbEpisodeRaw[] }>(`/tv/${id}/season/${season}`);
-      const rawList = Array.isArray(r?.episodes) ? r.episodes : [];
-      const mapped = rawList.map((e) => ({
-        season,
-        number: typeof e?.episode_number === "number" ? e.episode_number : 0,
-        title: e?.name,
-        overview: e?.overview,
-        still: img(e?.still_path, "w300"),
-        runtime: e?.runtime,
-        airDate: e?.air_date,
-        rating: e?.vote_average ? Math.round(e.vote_average * 10) / 10 : undefined,
-      }));
-      return normalizeEpisodes(mapped, season);
-    });
-  } catch {
-    return [];
-  }
+  return cached(`tmdb:season:v2:${id}:${season}`, 2 * HOUR, async () => {
+    const r = await get<{ episodes?: TmdbEpisodeRaw[] }>(`/tv/${id}/season/${season}`);
+    const rawList = Array.isArray(r?.episodes) ? r.episodes : [];
+    const mapped = rawList.map((e) => ({
+      season,
+      number: typeof e?.episode_number === "number" ? e.episode_number : 0,
+      title: e?.name,
+      overview: e?.overview,
+      still: img(e?.still_path, "w300"),
+      runtime: e?.runtime,
+      airDate: e?.air_date,
+      rating: e?.vote_average ? Math.round(e.vote_average * 10) / 10 : undefined,
+    }));
+    return normalizeEpisodes(mapped, season);
+  });
 }
 
 export interface TmdbCollection {

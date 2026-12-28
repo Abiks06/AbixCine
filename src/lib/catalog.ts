@@ -316,21 +316,24 @@ export function getDetail(key: string): Promise<MediaDetail> {
 
       const nowMs = Date.now();
       // Propagate live future airing node (even from a sequel season/cour when opened on canonical S1).
-      const airingNode = nodes
+      const airingNodes = nodes
         .filter((n) => n.nextAiringEpisode && typeof n.nextAiringEpisode.airingAt === "number" && n.nextAiringEpisode.airingAt * 1000 > nowMs)
-        .sort((a, b) => (a.nextAiringEpisode!.airingAt ?? 0) - (b.nextAiringEpisode!.airingAt ?? 0))[0];
+        .sort((a, b) => (a.nextAiringEpisode!.airingAt ?? 0) - (b.nextAiringEpisode!.airingAt ?? 0));
+      const places = new Map(airingNodes.map((n) => [n, placeInFranchise(nodes, n.id, cleanKey)]));
+      // A special that is airing has no place among the seasons: its "episode 2" isn't theirs.
+      const airingNode = airingNodes.find((n) => places.get(n)) ?? (reconciled.seasons.length ? undefined : airingNodes[0]);
       let propagatedNextAiring =
         base.nextAiring && isNextAiringInFuture(base.nextAiring, new Date(nowMs)) ? base.nextAiring : undefined;
       if (airingNode?.nextAiringEpisode && typeof airingNode.nextAiringEpisode.airingAt === "number") {
         // Also for a season that hasn't started: "E1" alone would pass for an episode long seen.
-        const place = placeInFranchise(nodes, airingNode.id, cleanKey);
+        const place = places.get(airingNode);
         propagatedNextAiring = {
           episode: airingNode.nextAiringEpisode.episode + (place?.before ?? 0),
           ...(place ? { season: place.season } : {}),
           at: airingNode.nextAiringEpisode.airingAt * 1000,
         };
       }
-      const releasingNode = nodes.find((n) => n.status === "RELEASING") ?? airingNode;
+      const releasingNode = nodes.find((n) => n.status === "RELEASING") ?? airingNodes[0];
 
       return {
         ...base,
@@ -418,7 +421,7 @@ export async function getSeasonEpisodes(
     }
     if (detail.key.startsWith("tmdb:")) {
       const eps = await tmdbSeason(detail.key, seasonObj.number).catch(() => null);
-      if (!eps) return fallbackEps;
+      if (!eps?.length) return fallbackEps;
       return normalizeEpisodes(eps, seasonObj.number, undefined, detail.runtime, {
         key: detail.key,
       });
