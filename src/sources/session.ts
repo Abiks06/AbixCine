@@ -1963,8 +1963,10 @@ export class SourceSession {
   private nextAfter(deadKey: string): StreamCandidate | undefined {
     const dead = this.cands.get(deadKey);
     const deadStream = dead && !isEmbed(dead) ? streamOf(dead) : undefined;
+    // Nor is the twin of one that died before it.
+    const gone = (c: StreamCandidate) => streamOf(c) === deadStream || this.deadStreams.has(streamOf(c));
     return [...this.cands.values()]
-      .filter((c) => candKey(c) !== deadKey && isUsable(c) && !isEmbed(c) && (!deadStream || streamOf(c) !== deadStream))
+      .filter((c) => candKey(c) !== deadKey && isUsable(c) && !isEmbed(c) && !gone(c))
       .sort((a, b) => this.tier(b) - this.tier(a) || (b.score ?? 0) - (a.score ?? 0))[0];
   }
 

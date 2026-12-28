@@ -1453,6 +1453,28 @@ describe("source session: local priority & server scheduler improvements", () =>
 });
 
 
+describe("source session: several streams dying", () => {
+  it("doesn't go back to the twin of one that died before", async () => {
+    // Two pages that turn out to play the same film from the same place, and one that doesn't.
+    const film = (pid: string) => `https://cdn.example/${pid === "e3" ? "distinct" : "identical"}.m3u8`;
+    const caught = async (c: StreamCandidate): Promise<StreamCandidate> => ({ ...c, url: film(c.providerId), kind: "hls", via: "sniffed", probe: { ok: true, latencyMs: 10 } });
+    const { session } = make(["e1", "e2", "e3"].map((id) => provider(id, "embed", [embed(id)])), {}, { probe: caught, capture: caught });
+    session.start(3);
+    await tick(8000);
+    const dies = async (c: StreamCandidate) => {
+      session.report(candKey(c), false, { error: "403" });
+      const next = session.failover(candKey(c));
+      await tick(8000);
+      return next;
+    };
+    const first = session.getSnapshot().pick!;
+    expect(first.url).toBe(film("e1"));
+    const second = await dies(first);
+    expect(second?.providerId).toBe("e3");
+    expect(await dies(second!)).toBeNull();
+  });
+});
+
 describe("source session: the viewer's connection", () => {
   afterEach(() => {
     vi.restoreAllMocks();
