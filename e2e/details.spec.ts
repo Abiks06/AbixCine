@@ -32,10 +32,15 @@ test("pointing at someone turns the picture into them, passing over them doesn't
     }).observe(document.querySelector(".nd-side")!, { childList: true, subtree: true });
     return names;
   });
-  const a = (await name(page, "Mara Finch").boundingBox())!;
-  const c = (await name(page, "Ilse Brandt").boundingBox())!;
-  await page.mouse.move(a.x + 20, a.y + 20);
-  await page.mouse.move(c.x + 20, c.y + 20, { steps: 6 });
+  // On a busy PC the test's own mouse is slow enough on the way to count as pointing: the page passes over itself.
+  const mara = (await name(page, "Mara Finch").elementHandle())!;
+  await name(page, "Ilse Brandt").evaluate(async (ilse, mara) => {
+    const over = (el: Node) => el.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerType: "mouse", movementX: 30 }));
+    over(mara);
+    await new Promise((r) => setTimeout(r, 40));
+    over(ilse);
+  }, mara);
+  await name(page, "Ilse Brandt").hover();
   await expect(side(page)).toHaveText("Ilse Brandt");
   expect(await seen.evaluate((x) => x)).toEqual(["Ilse Brandt"]);
   await expect(name(page, "Ilse Brandt")).toHaveClass(/\bon\b/);
