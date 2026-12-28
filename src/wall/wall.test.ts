@@ -195,6 +195,8 @@ describe("the wall", () => {
       await flush();
       wall.step(0.05, 0, [1440, 900], POSE);
     }
+    // A frame hangs only what it has the time for: on a busy PC some are left for the next ones.
+    for (let i = 0; i < wall.size; i++) wall.step(0.05, 0, [1440, 900], POSE);
   };
 
   it("needs enough titles, and always has the one Home is on", () => {
