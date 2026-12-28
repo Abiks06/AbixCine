@@ -54,16 +54,30 @@ describe("the launch", () => {
     await say("up");
     expect(launch()?.className).toBe("launch opening");
     expect(w.told[1]).toHaveProperty("openIn");
+    const canvasUp = launch()!.querySelector("canvas")!;
     await say("gone");
     expect(launch()).toBeNull();
-    await act(async () => root.render(null));
+    // At once: it is never taken out of the page's tree while the app is open.
     expect(w.ended).toBe(true);
+    expect(canvasUp.isConnected || canvasUp.parentNode).toBeFalsy();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("opens at once when the worker can't draw either", async () => {
+    vi.stubGlobal("requestAnimationFrame", () => 0);
+    const said = vi.fn();
+    vi.stubGlobal("postMessage", said);
+    await import("./curtain.worker");
+    self.onmessage!({ data: { canvas: { getContext: () => null }, width: 1, height: 1 } } as unknown as MessageEvent);
+    self.onmessage = null;
+    expect(said).toHaveBeenCalledWith("gone");
   });
 
   it("goes at the first key or click", async () => {
     await show();
     await act(async () => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" })));
     expect(launch()).toBeNull();
+    expect(FakeWorker.last.ended).toBe(true);
   });
 
   it("goes when the curtain fails", async () => {

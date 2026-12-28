@@ -60,6 +60,7 @@ self.onmessage = ({ data }: MessageEvent<ToCurtain>) => {
   if ("canvas" in data) {
     ({ width, height } = data);
     ctx = data.canvas.getContext("2d");
+    if (!ctx) return say("gone");
     draw(0);
     // Once this frame has been shown, it can take the place of the one the page drew.
     requestAnimationFrame(() => requestAnimationFrame(() => say("up")));

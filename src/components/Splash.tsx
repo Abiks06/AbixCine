@@ -20,10 +20,24 @@ export function Splash({ skip }: { skip: boolean }) {
   useEffect(() => {
     if (skip || !box.current) return;
     const began = performance.now();
-    const dismiss = () => setStep("gone");
     let worker: Worker | undefined;
     // Not in the page's markup: a canvas can be handed over only once.
     const canvas = document.createElement("canvas");
+    const stop = () => {
+      clearTimeout(late);
+      window.removeEventListener("pointerdown", dismiss);
+      window.removeEventListener("keydown", dismiss);
+      worker?.terminate();
+      canvas.remove();
+    };
+    // It stays in the page's tree for as long as the app is open: what it used goes now, not then.
+    const dismiss = () => {
+      stop();
+      setStep("gone");
+    };
+    const late = setTimeout(dismiss, LONGEST_MS);
+    window.addEventListener("pointerdown", dismiss);
+    window.addEventListener("keydown", dismiss);
     try {
       const sharp = Math.min(window.devicePixelRatio || 1, MAX_WIDTH / window.innerWidth);
       canvas.width = Math.max(1, Math.round(window.innerWidth * sharp));
@@ -43,16 +57,7 @@ export function Splash({ skip }: { skip: boolean }) {
     } catch {
       dismiss();
     }
-    const late = setTimeout(dismiss, LONGEST_MS);
-    window.addEventListener("pointerdown", dismiss, { once: true });
-    window.addEventListener("keydown", dismiss, { once: true });
-    return () => {
-      clearTimeout(late);
-      window.removeEventListener("pointerdown", dismiss);
-      window.removeEventListener("keydown", dismiss);
-      worker?.terminate();
-      canvas.remove();
-    };
+    return stop;
   }, [skip]);
   if (step === "gone") return null;
   return (
