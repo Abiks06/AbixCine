@@ -523,6 +523,9 @@ const SETTINGS_PATH = "/settings";
 /** Setting names changed here that the server hasn't got yet: its copy of them is out of date. */
 export const unsentSettings = (): string[] => Object.keys((readOutbox()[SETTINGS_PATH]?.body as object | undefined) ?? {});
 
+/** A removal made here that the server hasn't got yet: what it still lists under this path is gone. */
+export const removalWaiting = (path: string) => readOutbox()[path]?.method === "DELETE";
+
 let kickQueued = false;
 /** Writes are waiting that no send has picked up yet. */
 let dirty = false;

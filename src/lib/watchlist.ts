@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { fetchSync, push, registerSync } from "./account";
+import { fetchSync, push, registerSync, removalWaiting } from "./account";
 import { toast } from "./toast";
 import type { Media } from "./types";
 
@@ -84,7 +84,9 @@ registerSync({
   pull: () =>
     fetchSync()
       .then((s) => {
-        const remote: Entry[] = (Array.isArray(s.watchlist) ? s.watchlist : []).filter((e: Entry) => e?.media?.key);
+        const remote: Entry[] = (Array.isArray(s.watchlist) ? s.watchlist : []).filter(
+          (e: Entry) => e?.media?.key && !removalWaiting(`/watchlist/${encodeURIComponent(e.media.key)}`),
+        );
         const remoteKeys = new Set(remote.map((e) => e.media.key));
         const deletedAt = new Map<string, number>(
           (Array.isArray(s.watchlistDeleted) ? s.watchlistDeleted : [])

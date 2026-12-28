@@ -253,6 +253,43 @@ describe("settings changed while offline", () => {
   });
 });
 
+describe("a removal the server hasn't got yet", () => {
+  it("isn't undone by what the server still lists", async () => {
+    guest();
+    const { account, progress, watchlist } = await load();
+    await account.signIn("a@x.y", "password");
+    await settleAll();
+    const film = media("tmdb:movie:1");
+    progress.saveProgress({ media: film, position: 900, duration: 7000 });
+    watchlist.toggleList(film, true);
+    await settleAll();
+    sync = { progress: [progress.getProgress(film.key)], watchlist: [{ media: film, addedAt: Date.now() }] };
+    onRequest = (path) => (/^\/(sync\/batch|progress|watchlist)/.test(path) ? json({ error: "server_error" }, 500) : undefined);
+    progress.removeProgress(film.key);
+    watchlist.toggleList(film, true);
+    await account.bootAccount();
+    await settleAll();
+    expect(progress.getProgress(film.key)).toBeUndefined();
+    expect(watchlist.inList(film.key)).toBe(false);
+  });
+});
+
+describe("parts of a show that became one entry", () => {
+  it("are taken off the server too, after the whole is up", async () => {
+    guest();
+    const { account, progress } = await load();
+    await account.signIn("a@x.y", "password");
+    await settleAll();
+    const part = { ...media("anilist:2"), kind: "anime" as const };
+    progress.saveProgress({ media: part, episode: 3, position: 900, duration: 1440 });
+    await settleAll();
+    writes = [];
+    progress.saveProgress({ media: { ...part, key: "anilist:1" }, season: 1, episode: 14, position: 60, duration: 1440 }, undefined, { aliasKeys: ["anilist:2"] });
+    await settleAll();
+    expect(writes.map((w) => `${w.method} ${w.path}`)).toEqual(["PUT /progress/anilist:1", "DELETE /progress/anilist:2"]);
+  });
+});
+
 describe("signing out", () => {
   it("sends the last position first", async () => {
     signedInAs("a");

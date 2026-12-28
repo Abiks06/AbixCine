@@ -1,5 +1,5 @@
 import { useMemo, useSyncExternalStore } from "react";
-import { fetchSync, getAuth, push, pushAll, registerSync } from "./account";
+import { fetchSync, getAuth, push, pushAll, registerSync, removalWaiting } from "./account";
 import type { Audio } from "./settings";
 import type { Media } from "./types";
 import { isFilm } from "./types";
@@ -283,13 +283,14 @@ export function saveProgress(
           };
 
   const nextStore = { ...store };
-  for (const k of aliasSet) {
-    if (k !== canonicalKey && k in nextStore) delete nextStore[k];
-  }
+  const folded = [...aliasSet].filter((k) => k !== canonicalKey && k in nextStore);
+  for (const k of folded) delete nextStore[k];
   nextStore[canonicalKey] = entry;
   store = nextStore;
   save(done);
-  syncProgress(canonicalKey, entry, done);
+  // The whole first, then its parts go from the server too: it would hand them back at the next sync.
+  syncProgress(canonicalKey, entry, done || folded.length > 0);
+  if (folded.length) pushAll(folded.map((k) => ({ path: `/progress/${encodeURIComponent(k)}`, method: "DELETE" })));
 }
 
 /**
@@ -791,7 +792,7 @@ registerSync({
         const next = { ...store };
         const remote = (Array.isArray(s.progress) ? s.progress : []) as ProgressEntry[];
         for (const r of remote) {
-          if (!r?.media?.key) continue;
+          if (!r?.media?.key || removalWaiting(`/progress/${encodeURIComponent(r.media.key)}`)) continue;
           const mine = next[r.media.key];
           const merged = mergeProgressEntry(mine, r);
           next[r.media.key] = merged;
