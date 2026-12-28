@@ -338,11 +338,12 @@ export class Stage {
     if (!src) return;
     const sharp = await openPicture(src, Math.min(MAX_WIDTH, px)).catch(() => null);
     if (!sharp) return;
-    if (this.shown === p && this.painter && !this.closed) {
+    const wanted = () => this.shown === p && !this.visiting && !this.closed;
+    if (wanted() && this.painter) {
       // Let the light finish: this fade starts from what is on screen.
       await new Promise((r) => setTimeout(r, Math.max(0, this.change.began + this.change.ms - now())));
-      if (this.shown === p && this.painter) {
-        this.painter.hang(sharp.image);
+      if (wanted()) {
+        this.painter?.hang(sharp.image);
         this.change = { ...this.change, began: now(), ms: SOFT_MS, soft: true };
         this.wake();
       }
@@ -495,7 +496,8 @@ export class Stage {
       landed?.();
       if (this.leaving === l && p && (!l.hung || this.sharp.resting)) this.arrive(l, p);
     }
-    return moving || this.leaving !== null || come < 1;
+    // While its picture is still to come there is nothing to draw: leave() wakes it.
+    return moving || (this.leaving !== null && p !== null) || come < 1;
   }
 
   /** The guest filled the window with this picture: from here on it is simply the picture. */

@@ -274,6 +274,38 @@ describe("the stage", () => {
       expect(stage).toMatchObject({ showing: "a", hosting: true });
     });
 
+    it("keeps a sharper picture that comes late away from the guest", async () => {
+      const src = "https://image.tmdb.org/t/p/w1280/a.jpg";
+      const { stage, canvas } = setup();
+      await stage.show(shot("a", src));
+      canvas()!.width = 2000;
+      let late!: (p: Picture) => void;
+      openPicture.mockImplementation(() => new Promise((r) => (late = r)));
+      await vi.advanceTimersByTimeAsync(500);
+      expect(openPicture).toHaveBeenLastCalledWith("https://image.tmdb.org/t/p/original/a.jpg");
+      expect(stage.enter(guest())).toBe(true);
+      painter.hang.mockClear();
+      const sharp = picture("sharp.jpg");
+      late(sharp);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(painter.hang).not.toHaveBeenCalled();
+      expect(sharp.image.close).toHaveBeenCalled();
+    });
+
+    it("stops drawing while a slow picture is on its way, and arrives when it is there", async () => {
+      const { stage, g } = await enter();
+      let slow!: (p: Picture) => void;
+      openPicture.mockImplementation(() => new Promise((r) => (slow = r)));
+      const leaving = stage.leave(shot("b", "slow.jpg"));
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+      g.arrival = 1;
+      expect(play(1000)).toBeLessThan(1000);
+      slow(picture("slow.jpg"));
+      await leaving;
+      play(300);
+      expect(stage).toMatchObject({ showing: "b", hosting: false });
+    });
+
     it("arrives in the title they went on to, not the one it was flying into", async () => {
       const { stage, g } = await enter();
       let slow!: (p: Picture) => void;
