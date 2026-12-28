@@ -45,6 +45,8 @@ const SORTS = [
 type Sort = (typeof SORTS)[number]["id"];
 
 const SORT_KEY = "abx.mylist.sort.v1";
+/** Titles of a collection looked up at the same time. */
+const AT_ONCE = 12;
 
 const HISTORY_FILTERS: { id: HistoryFilter; label: string }[] = [
   { id: "all", label: "All" },
@@ -87,10 +89,15 @@ export function MyListPanel({ tab: mainTab }: { tab: ListTab }) {
   const [kind, setKind] = pick("kind", KINDS, "all");
   const [statusFilter, setStatusFilter] = pick("status", STATUSES, "all");
   // The order they like is kept for next time.
-  const [kept] = useState<Sort>(() => SORTS.find((x) => x.id === localStorage.getItem(SORT_KEY))?.id ?? "recent");
+  const [kept, keep] = useState<Sort>(() => SORTS.find((x) => x.id === localStorage.getItem(SORT_KEY))?.id ?? "recent");
   const [sort, setPlace] = pick<Sort>("sort", SORTS, kept);
   const setSort = (v: Sort) => {
-    localStorage.setItem(SORT_KEY, v);
+    try {
+      localStorage.setItem(SORT_KEY, v);
+    } catch {
+      /* it holds until the app closes */
+    }
+    keep(v);
     setPlace(v);
   };
   const activeCollectionId = params.get("collection") ?? "all";
@@ -104,35 +111,33 @@ export function MyListPanel({ tab: mainTab }: { tab: ListTab }) {
     [progressStore, list.length],
   );
 
-  // Also resolve media metadata for keys stored inside custom collections even if not in My List
+  const selectedCollection = collections.find((c) => c.id === activeCollectionId) ?? null;
+  const effectiveCollectionId = selectedCollection ? selectedCollection.id : "all";
+
+  // What the open collection holds that is neither in My List nor watched is looked up.
   const extraCollectionKeys = useMemo(() => {
     const wlKeys = new Set(list.map((e) => e.media.key));
-    const missing: string[] = [];
-    for (const c of collections) {
-      for (const k of c.keys) {
-        if (!wlKeys.has(k) && !progressStore[k] && !missing.includes(k)) missing.push(k);
-      }
-    }
-    return missing.slice(0, 24);
-  }, [collections, list, progressStore]);
+    return [...new Set(selectedCollection?.keys)].filter((k) => !wlKeys.has(k) && !progressStore[k]);
+  }, [selectedCollection, list, progressStore]);
 
   const extraSig = extraCollectionKeys.join("|");
   const extraMediaRes = useAsync(
     async () => {
-      if (!extraCollectionKeys.length) return {};
-      const settled = await Promise.allSettled(extraCollectionKeys.map((k) => getDetail(k)));
       const map: Record<string, ProgressEntry["media"]> = {};
-      for (const r of settled) {
-        if (r.status === "fulfilled" && r.value?.key) map[r.value.key] = r.value;
+      for (let i = 0; i < extraCollectionKeys.length; i += AT_ONCE) {
+        await Promise.all(
+          extraCollectionKeys.slice(i, i + AT_ONCE).map(async (k) => {
+            const d = await getDetail(k).catch(() => null);
+            // Under the key it was collected by: a season of an anime answers with the whole show's.
+            if (d) map[k] = { ...d, key: k };
+          }),
+        );
       }
       return map;
     },
     [extraSig],
     { keepPrevious: true },
   );
-
-  const selectedCollection = collections.find((c) => c.id === activeCollectionId) ?? null;
-  const effectiveCollectionId = selectedCollection ? selectedCollection.id : "all";
 
   const collectionMediaEntries = useMemo(() => {
     if (!selectedCollection) return list;
