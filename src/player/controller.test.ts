@@ -683,6 +683,46 @@ describe("PlayerController", () => {
     expect(pc.snap).toMatchObject({ vol: 0.6, muted: false });
   });
 
+  it("only turns a muted film down, too low to hear: really muted, it would stop for a second at unmuting", () => {
+    fx.on = true;
+    const { pc, video } = mounted([server("a")]);
+    const hushed = () => {
+      expect(video.muted).toBe(false);
+      expect(video.volume).toBeGreaterThan(0);
+      expect(video.volume).toBeLessThan(1e-5);
+    };
+    pc.setVolume(1.5);
+    pc.toggleMute();
+    hushed();
+    expect(pc.snap).toMatchObject({ vol: 1.5, muted: true });
+    expect(fx.set).toHaveBeenLastCalledWith(video, expect.objectContaining({ boost: 1 }));
+    pc.toggleMute();
+    expect(video).toMatchObject({ volume: 1, muted: false });
+    expect(fx.set).toHaveBeenLastCalledWith(video, expect.objectContaining({ boost: 1.5 }));
+    pc.setVolume(0);
+    hushed();
+    expect(pc.snap).toMatchObject({ vol: 0, muted: false });
+    pc.setVolume(0.3);
+    expect(video).toMatchObject({ volume: 0.3, muted: false });
+  });
+
+  it("really mutes in a browser that nobody has clicked in yet, which would refuse to start the film otherwise", () => {
+    const active = { hasBeenActive: false };
+    vi.stubGlobal("navigator", Object.assign(Object.create(navigator) as Navigator, { userActivation: active }));
+    try {
+      const { pc, video } = mounted([server("a")]);
+      pc.setVolume(0.8);
+      pc.toggleMute();
+      expect(video).toMatchObject({ volume: 0.8, muted: true });
+      active.hasBeenActive = true;
+      pc.setSpeed(1.25);
+      expect(video.muted).toBe(false);
+      expect(video.volume).toBeLessThan(1e-5);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("follows a web player through its messages", async () => {
     const { pc, onProgress, onFinished } = mounted([server("w", { kind: "embed", via: "embed", url: "https://w.test/e/1", startParam: "t" })], { startAt: 90 });
     expect(pc.snap.embedSrc).toBe("https://w.test/e/1?t=90");
@@ -805,6 +845,16 @@ describe("moving over to 4K that turned up later", () => {
     expect(t.second()).toMatchObject({ muted: true });
     expect(t.film()).toBe(t.video);
     expect(t.video).toMatchObject({ paused: false, muted: false });
+  });
+
+  it("stays silent for a viewer who muted the film", async () => {
+    const t = playing();
+    await t.begin();
+    t.pc.toggleMute();
+    await t.watch(8);
+    expect(t.film()).toBe(t.second());
+    expect(t.pc.snap).toMatchObject({ sourceKey: UHD, muted: true });
+    expect(t.film().volume).toBeLessThan(1e-5);
   });
 
   it("stays paused, on the same picture, when the film is paused", async () => {

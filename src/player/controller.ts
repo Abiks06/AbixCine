@@ -12,7 +12,7 @@ import type { Audio } from "../lib/settings";
 import { loadShowQuality, saveShowQuality } from "../lib/showQuality";
 import { loadShowSpeed, saveShowSpeed } from "../lib/showSpeed";
 import { logPlayback, logPlaybackStopped } from "../lib/startup";
-import { isUrlTokenExpired, reportGatewayFailure, streamGatewayActive, unwrapProxyUrl } from "../sources/native";
+import { isUrlTokenExpired, native, reportGatewayFailure, streamGatewayActive, unwrapProxyUrl } from "../sources/native";
 import type { SourceSession } from "../sources/session";
 import { candKey, type StreamCandidate } from "../sources/types";
 import { Attach } from "./attach";
@@ -31,6 +31,14 @@ const OFFLINE_HOLD_MAX_MS = 45_000;
 const PROGRESS_MS = 5000;
 const FREEZE_SAMPLE_MS = 500;
 const VOLUME_KEY = "abx.vol";
+/**
+ * How loud a muted film plays: nobody can hear it, not even through every sound effect. Really muted, the sound
+ * output goes to sleep after some fifteen seconds. A film keeps time by its sound, so at unmuting the picture
+ * would stand still until the output is awake again, about a second.
+ */
+const HUSHED = 1e-6;
+/** Until the first click or key a browser lets a film start by itself only when it is really muted. The app always does. */
+const soundMayStart = () => native || navigator.userActivation?.hasBeenActive !== false;
 
 export type SoundEffect = "night" | "dialogue";
 
@@ -927,8 +935,9 @@ export class PlayerController {
     const v = this.video.current;
     if (!v || this.isEmbed) return true;
     const { vol, muted, speed, audioFx } = this.snap;
-    v.volume = Math.max(0, Math.min(1, vol));
-    v.muted = muted;
+    const hush = (muted || vol <= 0.001) && soundMayStart();
+    v.volume = hush ? HUSHED : Math.max(0, Math.min(1, vol));
+    v.muted = muted && !hush;
     // The default rate too: every new source (hls.js / Shaka attaching, a retry, a refreshed link)
     // runs the media load algorithm, which resets playbackRate to defaultPlaybackRate.
     v.defaultPlaybackRate = speed;
