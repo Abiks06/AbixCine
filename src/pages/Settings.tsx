@@ -33,6 +33,7 @@ import { SubtitleSettings } from "./settings/SubtitleSettings";
 import { PROVIDERS } from "../sources/registry";
 import { ServerTable } from "../components/ServerTable";
 import { SettingsSearch } from "../components/SettingsSearch";
+import { WhatsNew } from "../components/WhatsNew";
 import { settingRow } from "../lib/settingsIndex";
 import { invalidateSessions } from "../sources/session";
 import {
@@ -912,6 +913,7 @@ export function Settings() {
                 : upd.status === "unsupported" ? "Updates install automatically in the desktop app."
                 : "Updates are checked automatically when the app starts."}
             </span>
+            {upd.status === "available" && <WhatsNew notes={upd.notes} />}
           </div>
           {upd.status === "available" ? (
             upd.portable

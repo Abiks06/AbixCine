@@ -422,7 +422,7 @@ function Shell() {
           <DownloadFolderModal />
           <DownloadQualityModal />
           <CommandPalette open={palette} onClose={() => setPalette(false)} />
-          {!watching && <UpdateToast />}
+          {!watching && <UpdateToast inSettings={loc.pathname === "/settings"} />}
           <Toasts />
         </>
       )}

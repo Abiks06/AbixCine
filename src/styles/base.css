@@ -1184,6 +1184,16 @@ button.chip:active:not(:disabled) { transform: scale(0.97); }
 .update-toast .ut-bar { height: 3px; border-radius: var(--r-xs); background: var(--ink-08); overflow: hidden; }
 .update-toast .ut-bar i { display: block; height: 100%; background: var(--tone); transition: width 300ms var(--ease); }
 .update-toast .ut-acts { display: flex; gap: 8px; flex-wrap: wrap; }
+/* What a new version brings. On the card a long text scrolls, so the buttons under it stay in the window. */
+.whats-new { color: var(--fg2); font-size: var(--fs-2, 12.5px); line-height: 1.5; overflow-wrap: anywhere; }
+.update-toast .wn-text { max-height: min(44vh, 340px); overflow-y: auto; }
+.whats-new .wn-text > p { color: var(--fg); font-size: var(--fs-3, 13px); }
+.whats-new ul { display: grid; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; }
+.whats-new li { position: relative; padding-left: 14px; }
+.whats-new li::before { content: ""; position: absolute; left: 1px; top: 0.62em; width: 4px; height: 4px; border-radius: 50%; background: var(--tone-ink); }
+.whats-new .link-btn { margin-top: 6px; }
+.setting-line .whats-new { max-width: 62ch; margin-top: 8px; }
+.setting-line:has(.whats-new) { align-items: flex-start; }
 @media (max-width: 1290px) { .app:has(.update-toast) .toasts { left: 22px; transform: none; align-items: flex-start; } }
 
 /* ---------- view transitions ---------- */

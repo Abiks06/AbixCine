@@ -31,7 +31,7 @@ const disk: Seed = {
     ...[1, 2].map((n) => ({ ...episode(n), id: `e${n}`, filePath: `C:\\Films\\lamp${n}.mp4`, fileSize: 5e8, subtitlePaths: [], downloadedAt: n })),
   ],
   files: [{ path: "D:\\Media\\Dune.1984.mkv", name: "Dune.1984.mkv", size: 4e9 }],
-  update: { rid: 1, currentVersion: "0.0.0", version: "9.9.9", body: "Quicker to start.", rawJson: {} },
+  update: { rid: 1, currentVersion: "0.0.0", version: "9.9.9", body: "Quicker to start.\n\n**Better**\n- One\n- Two\n- Three\n- Four", rawJson: {} },
 };
 
 const root = (page: Page) => page.locator("html");
@@ -84,7 +84,7 @@ for (const [name, colour, how] of [["a light page", ORANGE, "full"], ["a dark pa
     // Over a picture first, then over a page without one.
     for (const at of ["the title page", "Library"]) {
       if (at === "Library") await page.goto("/#/library?tab=list");
-      bad.push(...(await unread(page, `The new version, ${at}`, ".update-toast", 4)));
+      bad.push(...(await unread(page, `The new version, ${at}`, ".update-toast", 8)));
       await page.getByRole("button", { name: "Downloads queue" }).click();
       bad.push(...(await unread(page, `Downloads list, ${at}`, ".dl-queue-pop", 10)));
       await page.keyboard.press("Escape");

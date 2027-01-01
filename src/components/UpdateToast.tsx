@@ -1,17 +1,21 @@
 import { useEffect } from "react";
-import { RELEASES_URL, dismissUpdate, firstNote, installUpdate, isDismissed, startUpdateChecks, useUpdate } from "../lib/updater";
+import { RELEASES_URL, dismissUpdate, installUpdate, isDismissed, startUpdateChecks, useUpdate } from "../lib/updater";
 import { openExternal } from "./TrailerModal";
+import { WhatsNew } from "./WhatsNew";
 
-/** Bottom-right card when a new version is out: release notes, then a one-click update. */
-export function UpdateToast() {
+/**
+ * Bottom-right card when a new version is out: what it brings, then a one-click update.
+ * Settings makes the same offer under About, where the card would lie over it.
+ */
+export function UpdateToast({ inSettings = false }: { inSettings?: boolean }) {
   const u = useUpdate();
   useEffect(() => startUpdateChecks(), []);
 
-  if (u.status === "available" && !isDismissed(u.version)) {
+  if (u.status === "available" && !inSettings && !isDismissed(u.version)) {
     return (
       <div className="update-toast" role="status">
         <div className="ut-h"><i />AbixCine {u.version} is ready</div>
-        <p>{firstNote(u.notes) || "A new version with fixes and improvements."}</p>
+        <WhatsNew notes={u.notes} />
         <div className="ut-acts">
           {u.portable
             ? <button className="btn play sm" onClick={() => openExternal(RELEASES_URL)}>Download the new zip</button>

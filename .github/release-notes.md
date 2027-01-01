@@ -1,3 +1,5 @@
+# 4.0.1
+
 Downloads now save in the resolution and format you pick, and 4K is found far more often.
 
 **Better**
@@ -12,5 +14,3 @@ Downloads now save in the resolution and format you pick, and 4K is found far mo
 - Large 4K files no longer fail on a slower connection just for taking long.
 - A server that doesn't answer is left sooner when another one has the same resolution.
 - A file named MP4 that is really something else is converted to the format you picked.
-
----

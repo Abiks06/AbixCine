@@ -2,16 +2,6 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useSyncExternalStore } from "react";
 import { plainReason } from "./errorText";
 
-/** The first line of the release notes that says something, as plain words: they are written in Markdown. */
-export function firstNote(notes = ""): string {
-  const line = notes.split(/\r?\n/).map((l) => l.trim()).find((l) => l && !/^(#|---|!\[|<)/.test(l)) ?? "";
-  return line
-    .replace(/^([-*+>]|\d+\.)\s+/, "")
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/(\*\*|__|`|~~)/g, "")
-    .trim();
-}
-
 export const RELEASES_URL = "https://github.com/Abiks06/AbixCine/releases/latest";
 
 /**
