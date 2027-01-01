@@ -11,6 +11,8 @@ export interface Media {
   overview: string;
   year?: number;
   rating?: number; // 0-10
+  /** TMDB: how many people rated it. AniList: how many have it on their list, which is another scale altogether. */
+  voteCount?: number;
   poster?: string;
   backdrop?: string;
   genres: string[];
@@ -144,7 +146,6 @@ export interface MediaDetail extends Media {
   countries?: string[];
   imdbId?: string;
   homepage?: string;
-  voteCount?: number;
   collection?: string;
   collectionId?: number;
   /** Plot keywords (TMDB) or non-spoiler tags (AniList), strongest first. Drives "theme" recommendations. */

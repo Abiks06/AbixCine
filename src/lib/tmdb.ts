@@ -33,6 +33,7 @@ interface TmdbRawMedia {
   release_date?: string;
   first_air_date?: string;
   vote_average?: number;
+  vote_count?: number;
   poster_path?: string | null;
   backdrop_path?: string | null;
   genre_ids?: number[];
@@ -100,7 +101,6 @@ interface TmdbDetailPayload extends TmdbRawMedia {
   imdb_id?: string;
   external_ids?: { imdb_id?: string };
   homepage?: string;
-  vote_count?: number;
   belongs_to_collection?: { id?: number; name?: string; poster_path?: string | null; backdrop_path?: string | null };
   number_of_episodes?: number;
 }
@@ -160,6 +160,7 @@ function toMedia(r: TmdbRawMedia, fallbackKind?: "movie" | "tv"): Media | null {
     year: date && /^\d{4}/.test(date) ? Number(date.slice(0, 4)) : undefined,
     releaseDate: date || undefined,
     rating: r.vote_average ? Math.round(r.vote_average * 10) / 10 : undefined,
+    voteCount: r.vote_count,
     poster: img(r.poster_path, "w500"),
     backdrop: img(r.backdrop_path, "w1280"),
     // Detail records carry { id, name } objects; lists and search only carry ids.
@@ -292,7 +293,7 @@ export async function tmdbDiscover(kind: "movie" | "tv", params: Record<string, 
 export async function searchTmdb(q: string): Promise<Media[]> {
   const cleanQ = q.trim().toLowerCase();
   if (!cleanQ || !hasTmdb()) return [];
-  return cached(`tmdb:search:v2:${cleanQ}`, 30 * 60_000, async () => {
+  return cached(`tmdb:search:v3:${cleanQ}`, 30 * 60_000, async () => {
     const r = await get<TmdbListResponse>("/search/multi", { query: q.trim(), include_adult: "false" });
     return list(r.results);
   });
@@ -503,7 +504,6 @@ export async function tmdbDetail(key: string): Promise<MediaDetail> {
         countries: (r.production_countries ?? []).map((c) => c.name).filter((n): n is string => Boolean(n)),
         imdbId: r.imdb_id ?? r.external_ids?.imdb_id ?? undefined,
         homepage: r.homepage || undefined,
-        voteCount: r.vote_count,
         collection: r.belongs_to_collection?.name,
         collectionId: r.belongs_to_collection?.id,
         lastEpisode,
