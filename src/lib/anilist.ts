@@ -53,6 +53,7 @@ interface AnilistMediaItem extends RawAnilistNode {
   isAdult?: boolean | null;
   description?: string | null;
   averageScore?: number | null;
+  popularity?: number | null;
   genres?: string[] | null;
   coverImage?: { extraLarge?: string | null; color?: string | null } | null;
   bannerImage?: string | null;
@@ -65,7 +66,6 @@ interface AnilistDetailItem extends AnilistMediaItem {
   source?: string | null;
   season?: string | null;
   endDate?: { year?: number | null; month?: number | null; day?: number | null } | null;
-  popularity?: number | null;
   streamingEpisodes?: { title?: string; thumbnail?: string }[] | null;
   studios?: { nodes?: { id?: number | null; name?: string | null }[] | null } | null;
   tags?: { id?: number | null; name?: string | null; rank?: number | null; isMediaSpoiler?: boolean | null; isGeneralSpoiler?: boolean | null }[] | null;
@@ -173,6 +173,7 @@ function toMedia(m: AnilistMediaItem): Media {
     releaseDate: isoDate(m.startDate),
     status: m.status ?? undefined,
     rating: m.averageScore ? m.averageScore / 10 : undefined,
+    voteCount: m.popularity ?? undefined,
     poster: m.coverImage?.extraLarge ?? undefined,
     backdrop: m.bannerImage ?? undefined,
     genres: m.genres ?? [],
@@ -257,9 +258,9 @@ const isSeasonLink = (rel: string, format?: string | null) =>
 export async function searchAnime(q: string): Promise<Media[]> {
   const cleanQ = q.trim().toLowerCase();
   if (!cleanQ) return [];
-  return cached(`anilist:search:v2:${cleanQ}`, 30 * 60_000, async () => {
+  return cached(`anilist:search:v3:${cleanQ}`, 30 * 60_000, async () => {
     const d = await gql<{ Page?: { media?: AnilistMediaItem[] } }>(
-      `query($q:String){ Page(perPage:25){ media(type:ANIME,search:$q,isAdult:false,sort:SEARCH_MATCH){ ${FIELDS} nextAiringEpisode { episode } relations { edges { relationType node { id format } } } } } }`,
+      `query($q:String){ Page(perPage:25){ media(type:ANIME,search:$q,isAdult:false,sort:SEARCH_MATCH){ ${FIELDS} popularity nextAiringEpisode { episode } relations { edges { relationType node { id format } } } } } }`,
       { q: q.trim() },
     );
     const list: AnilistMediaItem[] = d.Page?.media ?? [];
@@ -582,7 +583,6 @@ export async function anilistDetail(key: string): Promise<MediaDetail> {
         seasonLabel: m.season && m.seasonYear ? `${titleCase(m.season)} ${m.seasonYear}` : undefined,
         format: m.format ? (m.format.length <= 3 ? m.format : titleCase(m.format)) : undefined,
         originalLanguage: "ja",
-        voteCount: m.popularity ?? undefined,
         fetchedAt: Date.now(),
         related: (m.recommendations?.nodes ?? [])
           // Recommendations the community voted down are worse than none.
