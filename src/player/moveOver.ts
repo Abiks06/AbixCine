@@ -154,7 +154,7 @@ export class MoveOver {
   /** The rehearsal ended without a change. `fault`: whose: the stream's, nobody's, or it only can't be done unnoticed. */
   private ended(key: string, c: StreamCandidate, why: string, fault: "stream" | "none" | "unfit") {
     this.now = null;
-    logPlayback(playbackLogLine("failed", c, { why: `4K beside the film: ${why}` }));
+    logPlayback(playbackLogLine("tried", c, { why: `4K beside the film: ${why}` }));
     // The viewer is offered it at once.
     if (fault === "unfit") return void this.unfit.add(key);
     this.notBefore = performance.now() + TRY_GAP_MS;

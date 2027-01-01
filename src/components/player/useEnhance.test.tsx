@@ -29,9 +29,12 @@ let root: Root;
 const video = document.createElement("video");
 const flash = vi.fn();
 const last = () => runs[runs.length - 1];
+/** What each render of the page was told, in order. */
+const renders: { videoGen: number; showing: boolean; started: number }[] = [];
 
 function Probe({ url, fit, videoGen = 0 }: { url: string; fit: PictureFit; videoGen?: number }) {
   enh = useEnhance({ video: { current: video }, canvas: { current: document.createElement("canvas") }, sourceUrl: url, videoGen, isEmbed: false, preparingLocal: false, fit, flash });
+  renders.push({ videoGen, showing: enh.showing, started: runs.length });
   return null;
 }
 const show = (url = "a", fit: PictureFit = "contain") => act(async () => root.render(createElement(Probe, { url, fit })));
@@ -155,6 +158,16 @@ describe("upscaling the viewer chose", () => {
     expect(enh.comparing).toBe(true);
     await show("b");
     expect(enh).toMatchObject({ showing: true, comparing: false });
+  });
+
+  it("doesn't hide a film that takes the place of another for a moment: nothing is drawn for that one yet", async () => {
+    expect(enh.showing).toBe(true);
+    renders.length = 0;
+    await act(async () => root.render(createElement(Probe, { url: "a", fit: "contain", videoGen: 1 })));
+    const before = renders.filter((x) => x.videoGen === 1 && x.started === 1);
+    expect(before.length).toBeGreaterThan(0);
+    expect(before.every((x) => !x.showing)).toBe(true);
+    expect(enh.showing).toBe(true);
   });
 
   it("isn't on when it gave up while it started", async () => {

@@ -16,6 +16,9 @@ vi.mock("../lib/connectivity", async (original) => ({
       signal.addEventListener("abort", () => r(false));
     }),
 }));
+/** What went into startup.log. */
+const told = vi.hoisted(() => [] as string[]);
+vi.mock("../lib/startup", async (original) => ({ ...(await original<typeof import("../lib/startup")>()), logPlayback: (line: string) => void told.push(line) }));
 const fx = vi.hoisted(() => ({ set: vi.fn(() => true), on: false }));
 vi.mock("../lib/audioFx", () => ({
   loadAudioFx: () => ({ night: fx.on, dialogue: false }),
@@ -889,8 +892,11 @@ describe("moving over to 4K that turned up later", () => {
   it("offers another cut of the film instead of going over to it", async () => {
     const t = playing();
     t.line.length = 6300;
+    told.length = 0;
     await t.begin();
     await t.watch(5);
+    // The film plays on, and alive.rs takes a line that begins with "playback failed" for its end.
+    expect(told.filter((l) => l.includes("4K beside the film"))).toEqual([expect.stringMatching(/^playback tried /)]);
     expect(t.pc.snap).toMatchObject({ sourceKey: SD, standby: false, offer4k: { key: UHD } });
   });
 

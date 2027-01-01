@@ -139,6 +139,36 @@ test("a 4K server that answers late takes the film over at the same spot", async
   expect(world.errors).toEqual([]);
 });
 
+test("with upscaling on, the film stays in sight while it changes to 4K", async ({ page, world }) => {
+  test.setTimeout(60_000);
+  await page.addInitScript(() => localStorage.setItem("abx.enhance.v1", "film"));
+  const late = gate();
+  await offer(page, BOTH);
+  await servers(page, { answers: late.opened });
+  await play(page);
+  await expect(page.locator(".enhance-canvas")).toHaveClass(/\bon\b/, { timeout: 15_000 });
+  // At every frame the page draws: the film's size, and whether the film itself is hidden.
+  await page.evaluate(() => {
+    const drawn: [height: number, hidden: boolean][] = [];
+    Object.assign(window, { drawn });
+    const frame = () => {
+      const v = document.querySelector<HTMLVideoElement>("video:not(.standby)");
+      if (v) drawn.push([v.videoHeight, getComputedStyle(v).opacity === "0"]);
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  });
+  late.open();
+  await expect.poll(async () => (await look(page)).height, { timeout: 40_000 }).toBe(2160);
+  await page.waitForTimeout(1500);
+  // 4K in this window needs no enlarging, so from the first frame on it is the film itself that shows.
+  const after = await page.evaluate(() => (window as unknown as { drawn: [number, boolean][] }).drawn.filter(([h]) => h === 2160).map(([, hidden]) => hidden));
+  expect(after.length).toBeGreaterThan(10);
+  expect(after.filter(Boolean)).toEqual([]);
+  expect((await look(page)).paused).toBe(false);
+  expect(world.errors).toEqual([]);
+});
+
 test("a paused film changes to 4K on the same frame, and stays paused", async ({ page }) => {
   test.setTimeout(60_000);
   const late = gate();

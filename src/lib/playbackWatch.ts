@@ -228,7 +228,8 @@ const redactAddresses = (text: string) =>
  * report, so it names the server and the format, never the title, the address or its tokens.
  */
 export function playbackLogLine(
-  event: "playing" | "failed" | "froze",
+  /** "tried": another stream beside the film, which plays on. alive.rs takes "failed" for the film's end. */
+  event: "playing" | "failed" | "froze" | "tried",
   c: Pick<StreamCandidate, "providerId" | "kind" | "via" | "quality" | "probe" | "notWebReady"> | undefined,
   info: { why?: string; detail?: string; afterMs?: number; started?: boolean; width?: number; height?: number; readyState?: number; codec?: string },
 ): string {

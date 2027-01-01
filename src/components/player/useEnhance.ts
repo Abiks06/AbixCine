@@ -59,9 +59,17 @@ export function useEnhance(opts: {
   /** What was tried for this mode and stream so far; `light`: begin at the light level and climb. */
   const run = useRef({ of: "", rests: 0, passing: 0, light: false });
   const [enhancing, setEnhancing] = useState<EnhanceState>("idle");
-  /** The canvas has the picture. Not so while it is on with nothing to enlarge: the video itself shows then. */
-  const [drawing, setDrawing] = useState(false);
-  const showing = drawing && enhancing === "on";
+  /** What is upscaled, and how. */
+  const of = `${enhance}|${profile}|${sourceUrl}|${videoGen}`;
+  /** A canvas that had WebGPU can never be given WebGL2, so each start gets a new one. */
+  const canvasKey = `${of}|${attempt}`;
+  /**
+   * The canvas that has the picture. None while there is nothing to enlarge: the video itself shows
+   * then. By its key, because a stream that takes over without a stop (player/moveOver.ts) is on the
+   * page before its enhancer has started, and would be hidden under an empty canvas.
+   */
+  const [drawing, setDrawing] = useState<string | null>(null);
+  const showing = drawing === canvasKey && enhancing === "on";
   /**
    * Before/after: the upscaled canvas sits exactly over the video, so clipping it shows the original
    * on the left of the line and the upscaled one on the right, live, at no GPU cost. null = off.
@@ -108,8 +116,6 @@ export function useEnhance(opts: {
   // The comparison was for the stream it was opened on: the next episode doesn't begin with a line across it.
   useEffect(() => setCompareAt(null), [sourceUrl]);
 
-  /** What is upscaled, and how. */
-  const of = `${enhance}|${profile}|${sourceUrl}|${videoGen}`;
   useEffect(() => {
     const v = video.current, c = canvas.current;
     setStrain(false);
@@ -128,7 +134,7 @@ export function useEnhance(opts: {
     let eng: Enhancer | null = null;
     let timer: number | undefined;
     setEnhancing("starting");
-    setDrawing(false);
+    setDrawing(null);
     setEnhError(null);
 
     const end = (state: EnhanceState, why: string) => {
@@ -167,7 +173,7 @@ export function useEnhance(opts: {
       fit: fitRef.current,
       onShow: (now) => {
         if (stopped) return;
-        setDrawing(now);
+        setDrawing(now ? canvasKey : null);
         if (eng) refresh();
       },
       // Locked: the mode stays; say once why playback may stutter.
@@ -244,8 +250,7 @@ export function useEnhance(opts: {
     setProfile,
     strain,
     retryEnhance,
-    /** A canvas that had WebGPU can never be given WebGL2, so each start gets a new one. */
-    canvasKey: `${of}|${attempt}`,
+    canvasKey,
     enhancing,
     showing,
     enhError,
