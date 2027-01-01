@@ -3,8 +3,10 @@
 //! A release build is a GUI-subsystem exe with `panic = "abort"`: if WebView2 is missing, the GPU
 //! process crashes, or Tauri fails to build the window, the app just vanishes. This module:
 //!
-//! * appends a plain-text `startup.log` under `%LOCALAPPDATA%\app.abixcine.desktop\` (version,
-//!   OS, WebView2 version, every startup failure and any panic with a backtrace),
+//! * appends a plain-text `startup.log` under `%LOCALAPPDATA%\<identifier>\` (version, OS,
+//!   WebView2 version, every startup failure and any panic with a backtrace), each line with the
+//!   pid that wrote it: a second launch writes here too, while the first copy is still open,
+//! * says at the next start how a copy ended that couldn't say so itself (alive.rs),
 //! * shows a native message box for fatal startup errors instead of exiting silently,
 //! * keeps a "launch pending" marker that the frontend clears once it has rendered
 //!   ([`app_ready`]). If a launch never got that far, the next one starts in *safe graphics
@@ -15,8 +17,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
-/// Must match `identifier` in tauri.conf.json (Tauri's own app-data folder).
-const APP_ID: &str = "app.abixcine.desktop";
+/// This build's `identifier`, which names Tauri's own app-data folder as well. A test copy is built
+/// with another one, and must not write into the log or the markers of the installed app.
+static APP_ID: OnceLock<String> = OnceLock::new();
 const LOG_NAME: &str = "startup.log";
 const PENDING_NAME: &str = "startup.pending";
 const SAFE_NAME: &str = "safe-graphics";
@@ -51,7 +54,11 @@ fn dir() -> Option<PathBuf> {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("XDG_DATA_HOME").map(PathBuf::from))
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share")))?;
-    let d = base.join(APP_ID);
+    let mut d = base.join(APP_ID.get()?);
+    // Debug builds are started and killed by the dozen, often with the installed app's identifier.
+    if cfg!(debug_assertions) {
+        d.push("debug");
+    }
     std::fs::create_dir_all(&d).ok()?;
     Some(d)
 }
@@ -60,12 +67,13 @@ pub fn log_path() -> Option<PathBuf> {
     dir().map(|d| d.join(LOG_NAME))
 }
 
-/// `2026-11-19 13:44:52Z` from the system clock, without a date crate.
-fn stamp() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+/// Seconds since 1970 by the system clock.
+pub(crate) fn unix_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// `2026-11-19 13:44:52Z`, without a date crate.
+pub(crate) fn stamp_at(secs: i64) -> String {
     let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
     // Civil-from-days (Howard Hinnant).
     let z = days + 719_468;
@@ -92,7 +100,8 @@ pub fn log(msg: impl AsRef<str>) {
         let _ = std::fs::rename(&path, path.with_extension("log.old"));
     }
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-        let _ = writeln!(f, "[{}] {}", stamp(), msg.as_ref());
+        // In one write: another copy may be adding a line of its own.
+        let _ = f.write_all(format!("[{} {}] {}\n", stamp_at(unix_now()), std::process::id(), msg.as_ref()).as_bytes());
     }
 }
 
@@ -128,47 +137,36 @@ fn decide_safe_mode(dir: &Path, forced: bool) -> (bool, bool) {
     decide_safe_mode_with(dir, forced, !cfg!(debug_assertions))
 }
 
-/// Did the last session in this log finish starting and then end without any shutdown line?
-/// Nothing inside the process runs when something else terminates it (an antivirus remediation,
-/// Task Manager, a power cut), so the next launch is the first chance to say so.
-fn previous_run_ended_abruptly(log: &str) -> bool {
-    let Some(start) = log.rfind("] start v") else { return false };
-    let after = &log[start..];
-    let ended = after.lines().any(|l| {
-        l.ends_with("] exit")
-            || l.contains("] exit requested")
-            || l.contains("] exiting for update")
-            || l.contains("] FATAL ")
-            || l.contains("] PANIC ")
-    });
-    after.lines().any(|l| l.contains("] ready ")) && !ended
-}
-
-/// Call first thing in `run()`: panic hook, header line, safe-mode decision.
-pub fn init() -> &'static StartupInfo {
+/// Call first thing in `run()`: panic hook, how earlier copies ended, header line, safe-mode decision.
+pub fn init(identifier: &str) -> &'static StartupInfo {
     INFO.get_or_init(|| {
-        if let Some(text) = log_path().and_then(|p| std::fs::read_to_string(p).ok()) {
-            if previous_run_ended_abruptly(&text) {
-                log("previous session ended without shutting down: terminated from outside (antivirus, Task Manager) or power loss");
-            }
-        }
+        let _ = APP_ID.set(identifier.to_string());
         install_panic_hook();
+        let open = dir().map(|d| crate::alive::report_earlier(&d)).unwrap_or_default();
         let forced = std::env::args().any(|a| a == "--safe-mode") || std::env::var_os("ABIXCINE_SAFE_MODE").is_some();
         let (safe_mode, safe_mode_new) = match dir() {
             Some(d) => decide_safe_mode(&d, forced),
             None => (forced, forced),
         };
         log(format!(
-            "start v{} {}-{} pid={} safe_mode={}{}",
+            "start v{} {}-{} pid={} safe_mode={}{}{}",
             env!("CARGO_PKG_VERSION"),
             std::env::consts::OS,
             std::env::consts::ARCH,
             std::process::id(),
             safe_mode,
             if safe_mode_new { " (enabled after 2 unfinished launches)" } else { "" },
+            if open.is_empty() { String::new() } else { format!(" (already open: pid {})", open.join(", ")) },
         ));
         StartupInfo { safe_mode, safe_mode_new, log_path: log_path().map(|p| p.display().to_string()) }
     })
+}
+
+/// The copy that stays open has begun: a second launch never gets this far.
+pub fn running() {
+    if let Some(d) = dir() {
+        crate::alive::start(&d);
+    }
 }
 
 /// WebView2 arguments for every webview this process creates.
@@ -187,6 +185,7 @@ fn install_panic_hook() {
     std::panic::set_hook(Box::new(move |info| {
         let bt = std::backtrace::Backtrace::force_capture();
         log(format!("PANIC {info}\n{bt}"));
+        crate::alive::leaving("panic");
         prev(info);
     }));
 }
@@ -249,6 +248,8 @@ fn open_url(url: &str) {
 #[tauri::command]
 pub fn app_ready() -> StartupInfo {
     READY.store(true, Ordering::Relaxed);
+    // The page is new, so whatever played in the one before it is gone.
+    crate::alive::playback_stopped();
     if let Some(d) = dir() {
         let _ = std::fs::remove_file(d.join(PENDING_NAME));
     }
@@ -261,6 +262,7 @@ pub fn app_ready() -> StartupInfo {
 /// unfinished, and it ends here by design: left standing, opening the app from the Start menu twice
 /// while it was open turned the GPU off at the next real launch.
 pub fn second_launch() {
+    log("opened again while running");
     if READY.load(Ordering::Relaxed) {
         if let Some(d) = dir() {
             let _ = std::fs::remove_file(d.join(PENDING_NAME));
@@ -308,7 +310,9 @@ pub fn reveal_log() -> Result<(), String> {
 #[tauri::command]
 pub fn log_frontend_error(message: String) {
     let clipped: String = message.chars().take(4000).collect();
-    log(format!("frontend {}", redact_secrets(&clipped)));
+    let text = redact_secrets(&clipped);
+    log(format!("frontend {text}"));
+    crate::alive::note_playback(&text);
 }
 
 /// Query parameters whose values are credentials or signed grants (case-insensitive).
@@ -355,22 +359,6 @@ pub fn redact_secrets(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn abrupt_end_is_told_apart_from_a_clean_exit() {
-        let started = "[t] start v2.0.1 windows-x86_64 pid=1 safe_mode=false\n[t] webview 158\n[t] setup\n[t] ready safe_mode=false\n";
-        // Killed from outside: ready, then nothing.
-        assert!(previous_run_ended_abruptly(started));
-        // Every logged way out counts as an end.
-        for end in ["[t] exit", "[t] exit requested (code None)", "[t] exiting for update", "[t] FATAL WebView2: missing", "[t] PANIC at src/x.rs"] {
-            assert!(!previous_run_ended_abruptly(&format!("{started}{end}\n")), "{end}");
-        }
-        // A launch that never finished starting is the safe-mode counter's business, not this.
-        assert!(!previous_run_ended_abruptly("[t] start v2.0.1 pid=2\n[t] webview 158\n"));
-        // Only the last session matters.
-        assert!(!previous_run_ended_abruptly(&format!("{started}[t] start v2.0.1 pid=3\n[t] ready safe_mode=false\n[t] exit\n")));
-        assert!(!previous_run_ended_abruptly(""));
-    }
 
     #[test]
     fn log_redaction_masks_credentials_and_keeps_the_rest() {
@@ -431,9 +419,9 @@ mod tests {
 
     #[test]
     fn stamp_is_iso_like() {
-        let s = stamp();
-        assert_eq!(s.len(), 20, "{s}");
-        assert!(s.ends_with('Z'));
+        assert_eq!(stamp_at(1_798_804_800), "2027-01-01 12:00:00Z");
+        assert_eq!(stamp_at(951_782_399), "2000-02-28 23:59:59Z");
+        assert_eq!(stamp_at(unix_now()).len(), 20);
     }
 
     #[test]

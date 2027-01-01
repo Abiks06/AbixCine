@@ -1,4 +1,5 @@
 use serde::Serialize;
+mod alive;
 mod diagnostics;
 mod downloads;
 mod gateway;
@@ -288,6 +289,7 @@ fn cleanup_before_exit(app: &tauri::AppHandle) {
 fn prepare_for_update_exit(app: tauri::AppHandle) {
     // The updater ends the process itself once the installer starts, past Tauri's exit events.
     diagnostics::log("exiting for update");
+    alive::leaving("update");
     cleanup_before_exit(&app);
 }
 
@@ -300,11 +302,11 @@ fn is_portable() -> bool {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let mut context = tauri::generate_context!();
     // Before anything else: panic hook, startup.log, safe-graphics decision (see diagnostics.rs).
-    let startup = diagnostics::init();
+    let startup = diagnostics::init(&context.config().identifier);
     #[cfg(windows)]
     diagnostics::require_webview();
-    let mut context = tauri::generate_context!();
     // One argument string for every webview (WebView2 shares a browser per data folder); in safe
     // graphics mode it also turns GPU compositing off.
     for w in context.config_mut().app.windows.iter_mut() {
@@ -346,6 +348,7 @@ pub fn run() {
                 let app = window.app_handle().clone();
                 cleanup_before_exit(&app);
                 if matches!(event, tauri::WindowEvent::Destroyed) {
+                    alive::leaving("closing");
                     app.exit(0);
                 }
             }
@@ -370,6 +373,7 @@ pub fn run() {
         })
         .setup(|app| {
             diagnostics::log("setup");
+            diagnostics::running();
             // Zero-copy loopback transport for proxied streams (gateway.rs); abxs: stays as fallback.
             gateway::start();
             torrent::clear_leftovers(app.handle());
@@ -389,6 +393,7 @@ pub fn run() {
                 let _ = w.with_webview(move |pw| {
                     shield::install(&pw, true, None);
                     shield::install_fullscreen_sync(&pw, w_fs);
+                    alive::watch_webview(&pw);
                 });
             }
             // Debug harness: ABX_JS_TEST="<js expression returning a promise of a string>" runs in the
@@ -550,6 +555,7 @@ pub fn run() {
             fullscreen::get_window_fullscreen,
             fullscreen::set_window_fullscreen,
             diagnostics::app_ready,
+            alive::playback_stopped,
             gateway::stream_gateway,
             diagnostics::reset_safe_mode,
             diagnostics::enable_safe_mode,
@@ -560,7 +566,11 @@ pub fn run() {
         .map(|app| {
             app.run(|_app, event| match event {
                 tauri::RunEvent::ExitRequested { code, .. } => diagnostics::log(format!("exit requested (code {code:?})")),
-                tauri::RunEvent::Exit => diagnostics::log("exit"),
+                // Also when Windows ends the session (sign-out, restart): then it comes alone.
+                tauri::RunEvent::Exit => {
+                    diagnostics::log("exit");
+                    alive::finish();
+                }
                 _ => {}
             })
         });
