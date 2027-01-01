@@ -11,7 +11,7 @@ import { loadSessionMute, nextSpeed, pickNextServer, saveSessionMute, shouldHand
 import type { Audio } from "../lib/settings";
 import { loadShowQuality, saveShowQuality } from "../lib/showQuality";
 import { loadShowSpeed, saveShowSpeed } from "../lib/showSpeed";
-import { logPlayback } from "../lib/startup";
+import { logPlayback, logPlaybackStopped } from "../lib/startup";
 import { isUrlTokenExpired, reportGatewayFailure, streamGatewayActive, unwrapProxyUrl } from "../sources/native";
 import type { SourceSession } from "../sources/session";
 import { candKey, type StreamCandidate } from "../sources/types";
@@ -802,6 +802,7 @@ export class PlayerController {
     this.decision?.abort();
     this.decision = null;
     if (this.video.current) this.release(this.video.current);
+    logPlaybackStopped();
   }
 
   /**

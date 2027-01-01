@@ -109,6 +109,12 @@ export function logPlayback(line: string) {
   void invoke("log_frontend_error", { message: line }).catch(() => {});
 }
 
+/** The player closed. startup.log's next start can then tell whether something played when the app ended. */
+export function logPlaybackStopped() {
+  if (!isTauri()) return;
+  void invoke("playback_stopped").catch(() => {});
+}
+
 /** A lazy screen's code is gone (the app updated underneath an open window, or went offline). */
 export function isChunkLoadError(error: unknown): boolean {
   const m = error instanceof Error ? error.message : typeof error === "string" ? error : "";
