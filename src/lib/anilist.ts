@@ -14,6 +14,7 @@ import {
   type ReconciledSeasons,
 } from "./normalizer";
 import { createIdBatch } from "./idBatch";
+import { countRequest } from "./requests";
 import { createLanes } from "./lanes";
 import { baseTitle } from "./titleBase";
 import type { Episode, Media, MediaDetail, PersonCredit, PersonDetail } from "./types";
@@ -111,6 +112,7 @@ async function gql<T = unknown>(query: string, variables: Record<string, unknown
   const req = inGqlLane(async () => {
     for (let attempt = 0; ; attempt++) {
       await waitOutPause();
+      countRequest("anilist");
       const res = await fetchTimed(
         API,
         {
@@ -776,6 +778,50 @@ export async function discoverAnime(opts: { genres?: string[]; tags?: string[]; 
     );
     return (d.Page?.media ?? []).map(toMedia).filter((m) => !isUnreleasedMedia(m));
   });
+}
+
+/** A list of released anime: in all of these genres, about `tag`, scored at least `score`, from these years. */
+export interface AnimeList {
+  genres?: string[];
+  tag?: string;
+  sort: "SCORE_DESC" | "POPULARITY_DESC";
+  score?: number;
+  from?: number;
+  to?: number;
+  page?: number;
+}
+
+const listKey = (l: AnimeList) => `anilist:list:v1:${JSON.stringify(l)}`;
+/** Whether this list is at hand, so that showing it costs no request. */
+export const hasAnimeList = (l: AnimeList) => Boolean(peekCache(listKey(l), 6 * HOUR));
+
+/** Up to four lists in one request: AniList counts requests, not lists. Each is kept for six hours. */
+export async function animeLists(lists: readonly AnimeList[]): Promise<Media[][]> {
+  await cacheReady();
+  const wanted = lists.slice(0, 4);
+  const missing = wanted.filter((l) => !hasAnimeList(l));
+  let answer: Promise<Media[][]> | undefined;
+  const ask = () => {
+    const one = (l: AnimeList, i: number) => {
+      const genre = l.genres?.at(-1);
+      const only = [
+        genre && `genre:${JSON.stringify(genre)}`,
+        // Only titles that are really about it: the weakest mention counts otherwise.
+        l.tag && `tag:${JSON.stringify(l.tag)},minimumTagRank:60`,
+        l.from && `startDate_greater:${l.from}0000`,
+        l.to && `startDate_lesser:${l.to + 1}0000`,
+        `averageScore_greater:${(l.score ?? 62) - 1}`,
+        // For the best, scored by enough people to mean something.
+        `popularity_greater:${l.sort === "SCORE_DESC" ? 20000 : 5000}`,
+      ];
+      return `l${i}:Page(page:${l.page ?? 1},perPage:${l.genres?.[1] ? 50 : 30}){ media(type:ANIME,${only.filter(Boolean).join(",")},status_not_in:[NOT_YET_RELEASED,CANCELLED],isAdult:false,sort:[${l.sort}]){ ${FIELDS} } }`;
+    };
+    return gql<Record<string, { media?: AnilistMediaItem[] } | undefined>>(`query{ ${missing.map(one).join(" ")} }`).then((d) =>
+      // AniList takes one genre or any of several. All of several is for us to see to.
+      missing.map((l, i) => (d[`l${i}`]?.media ?? []).map(toMedia).filter((m) => !isUnreleasedMedia(m) && (l.genres ?? []).every((g) => m.genres.includes(g)))),
+    );
+  };
+  return Promise.all(wanted.map((l) => cached(listKey(l), 6 * HOUR, async () => (await (answer ??= ask()))[missing.indexOf(l)] ?? [])));
 }
 
 /** One page of a whole genre, or of every genre, for browsing past the few titles the shelves happen to hold. */
