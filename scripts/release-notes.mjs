@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 // The description of a release. It is written in .github/release-notes.md and nowhere else: release.yml puts it on
 // the release page and in latest.json, and installed copies show it above their Update button.
 //   node scripts/release-notes.mjs   print it as it is published, or say what is missing and fail
