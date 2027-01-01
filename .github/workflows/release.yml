@@ -1,7 +1,8 @@
 # Builds the Windows installers and publishes them as a GitHub release.
 # The release carries latest.json, which installed copies of AbixCine read to update themselves.
 #
-# Release a new version:  npm run version:bump -- 1.0.1  →  commit  →  git tag v1.0.1  →  git push --tags
+# Release a new version:  describe it in .github/release-notes.md  →  npm run version:bump -- 1.0.1  →  commit
+#                         →  git tag v1.0.1  →  git push --tags
 #
 # Required repository secrets (Settings → Secrets and variables → Actions):
 #   TAURI_SIGNING_PRIVATE_KEY           contents of ~/.tauri/abixcine.key   (updater signature, not Authenticode)
@@ -35,8 +36,33 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Seconds, before the long checks: a wrong version or a description nobody wrote stops the release here.
+  ready:
+    name: Version and description
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+
+      - name: Check versions match the tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: node scripts/bump-version.mjs --check "${GITHUB_REF_NAME#v}"
+
+      - name: Check the description is written
+        run: node scripts/release-notes.mjs
+
   # The same checks as every push to main. The build below only starts once they all pass.
   checks:
+    needs: ready
     uses: ./.github/workflows/checks.yml
     permissions:
       contents: read
@@ -66,26 +92,21 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Check versions match the tag
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: bash
-        run: node scripts/bump-version.mjs --check "${GITHUB_REF_NAME#v}"
-
       - name: Read version
         id: version
         shell: bash
         run: echo "value=$(node -p "require('./src-tauri/tauri.conf.json').version")" >> "$GITHUB_OUTPUT"
 
-      # What is new, in front of how to install it. The first line is what installed copies show with
-      # the update, so it has to be one plain sentence. Rewrite the file for every release.
+      # What is new, in front of how to install it. latest.json gets the same text, and installed copies
+      # show its first line and its list above their Update button.
       - name: Read release notes
         id: notes
         shell: bash
         run: |
+          notes="$(node scripts/release-notes.mjs)"
           {
             echo "value<<END_OF_NOTES"
-            cat .github/release-notes.md
-            echo
+            echo "$notes"
             echo "END_OF_NOTES"
           } >> "$GITHUB_OUTPUT"
 
