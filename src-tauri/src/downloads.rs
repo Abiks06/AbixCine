@@ -235,6 +235,8 @@ pub struct DownloadStartReq {
     #[serde(default)]
     pub backdrop_url: Option<String>,
     #[serde(default)]
+    pub logo_url: Option<String>,
+    #[serde(default)]
     pub media_snapshot: serde_json::Value,
 }
 
@@ -309,6 +311,8 @@ pub struct DownloadJob {
     pub poster_url: Option<String>,
     #[serde(default)]
     pub backdrop_url: Option<String>,
+    #[serde(default)]
+    pub logo_url: Option<String>,
     pub status: DownloadStatus,
     #[serde(default)]
     pub stage: Option<String>,
@@ -484,6 +488,9 @@ pub struct DownloadedEntry {
     pub poster_path: Option<String>,
     #[serde(default)]
     pub backdrop_path: Option<String>,
+    /// The title's own lettering. Older downloads get it from `download_fill_art`.
+    #[serde(default)]
+    pub logo_path: Option<String>,
     pub downloaded_at: u64,
     #[serde(default)]
     pub media_snapshot: serde_json::Value,
@@ -491,6 +498,17 @@ pub struct DownloadedEntry {
     /// viewer can find it, save it again or forget it; it never counts as something to play.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub missing: bool,
+}
+
+impl DownloadedEntry {
+    /// The title's pictures saved beside the download.
+    fn pictures(&self) -> impl Iterator<Item = &String> {
+        [&self.poster_path, &self.backdrop_path, &self.logo_path].into_iter().flatten()
+    }
+
+    fn pictures_mut(&mut self) -> impl Iterator<Item = &mut String> {
+        [&mut self.poster_path, &mut self.backdrop_path, &mut self.logo_path].into_iter().flatten()
+    }
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -1190,15 +1208,8 @@ impl DownloadManager {
             for sp in &it.subtitle_paths {
                 let _ = scope.allow_file(Path::new(sp));
             }
-            if let Some(ref p) = it.poster_path {
-                if Path::new(p).is_file() {
-                    let _ = scope.allow_file(Path::new(p));
-                }
-            }
-            if let Some(ref b) = it.backdrop_path {
-                if Path::new(b).is_file() {
-                    let _ = scope.allow_file(Path::new(b));
-                }
+            for p in it.pictures().map(Path::new).filter(|p| p.is_file()) {
+                let _ = scope.allow_file(p);
             }
         }
         let _ = idx_changed;
@@ -1492,6 +1503,7 @@ impl DownloadManager {
             total_sources,
             poster_url: req.poster_url,
             backdrop_url: req.backdrop_url,
+            logo_url: req.logo_url,
             status: DownloadStatus::Queued,
             stage: Some("Queued".into()),
             bytes_downloaded: 0,
@@ -1930,8 +1942,7 @@ impl DownloadManager {
         for it in &mut g.items {
             follow(&mut it.file_path);
             it.subtitle_paths.iter_mut().for_each(follow);
-            it.poster_path.iter_mut().for_each(follow);
-            it.backdrop_path.iter_mut().for_each(follow);
+            it.pictures_mut().for_each(follow);
         }
         g.save_on_unlock();
     }
@@ -2042,11 +2053,8 @@ impl DownloadManager {
             for sp in &mut it.subtitle_paths {
                 *sp = rewrite_root_prefix(sp, &old_root, &new_canon);
             }
-            if let Some(ref mut p) = it.poster_path {
+            for p in it.pictures_mut() {
                 *p = rewrite_root_prefix(p, &old_root, &new_canon);
-            }
-            if let Some(ref mut b) = it.backdrop_path {
-                *b = rewrite_root_prefix(b, &old_root, &new_canon);
             }
         }
         let new_canon_str = new_canon.to_string_lossy().into_owned();
@@ -2069,15 +2077,8 @@ impl DownloadManager {
                     let _ = scope.allow_file(Path::new(sp));
                 }
             }
-            if let Some(ref p) = it.poster_path {
-                if Path::new(p).is_file() {
-                    let _ = scope.allow_file(Path::new(p));
-                }
-            }
-            if let Some(ref b) = it.backdrop_path {
-                if Path::new(b).is_file() {
-                    let _ = scope.allow_file(Path::new(b));
-                }
+            for p in it.pictures().map(Path::new).filter(|p| p.is_file()) {
+                let _ = scope.allow_file(p);
             }
         }
 
@@ -2376,6 +2377,7 @@ fn start_req_from_job(job: &DownloadJob) -> DownloadStartReq {
         replace_existing: false,
         poster_url: job.poster_url.clone(),
         backdrop_url: job.backdrop_url.clone(),
+        logo_url: job.logo_url.clone(),
         media_snapshot: job.media_snapshot.clone(),
     }
 }
@@ -2388,11 +2390,16 @@ fn infer_image_ext(url: &str, content_type: Option<&str>) -> &'static str {
     if ct.contains("png") {
         return "png";
     }
+    if ct.contains("svg") {
+        return "svg";
+    }
     let clean = url.split(['?', '#']).next().unwrap_or("").to_ascii_lowercase();
     if clean.ends_with(".webp") {
         "webp"
     } else if clean.ends_with(".png") {
         "png"
+    } else if clean.ends_with(".svg") {
+        "svg"
     } else {
         "jpg"
     }
@@ -2400,7 +2407,7 @@ fn infer_image_ext(url: &str, content_type: Option<&str>) -> &'static str {
 
 async fn cache_single_artwork(dir: &Path, stem: &str, url_opt: Option<&str>) -> Option<String> {
     let url = url_opt.map(str::trim).filter(|u| !u.is_empty())?;
-    for ext in ["jpg", "webp", "png"] {
+    for ext in ["jpg", "webp", "png", "svg"] {
         let existing = dir.join(format!("{stem}.{ext}"));
         if tokio::fs::metadata(&existing).await.map(|m| m.len() > 0).unwrap_or(false) {
             return Some(existing.to_string_lossy().into_owned());
@@ -2439,20 +2446,50 @@ async fn cache_single_artwork(dir: &Path, stem: &str, url_opt: Option<&str>) -> 
     Some(final_path.to_string_lossy().into_owned())
 }
 
+/// Where a title's pictures were saved. What couldn't be had is left out.
+#[derive(Clone, Debug, Default)]
+struct SavedArt {
+    poster: Option<String>,
+    backdrop: Option<String>,
+    logo: Option<String>,
+}
+
+impl SavedArt {
+    /// Gives these files the pictures they don't have. Returns how many files changed.
+    fn fill(&self, items: &mut [DownloadedEntry], ids: &[String]) -> usize {
+        let mut changed = 0;
+        for it in items.iter_mut().filter(|it| ids.contains(&it.id)) {
+            let mut new = false;
+            for (has, got) in [(&mut it.poster_path, &self.poster), (&mut it.backdrop_path, &self.backdrop), (&mut it.logo_path, &self.logo)] {
+                if has.is_none() && got.is_some() {
+                    *has = got.clone();
+                    new = true;
+                }
+            }
+            changed += usize::from(new);
+        }
+        changed
+    }
+}
+
 async fn cache_title_artwork(
     root: &Path,
     canonical_key: &str,
     poster_url: Option<&str>,
     backdrop_url: Option<&str>,
-) -> (Option<String>, Option<String>) {
+    logo_url: Option<&str>,
+) -> SavedArt {
     let dir = art_dir(root);
     let hash = format!("{:016x}", stable_id_hash(&[canonical_key.as_bytes()]));
     let poster_stem = format!("{hash}_poster");
     let backdrop_stem = format!("{hash}_backdrop");
-    tokio::join!(
+    let logo_stem = format!("{hash}_logo");
+    let (poster, backdrop, logo) = tokio::join!(
         cache_single_artwork(&dir, &poster_stem, poster_url),
         cache_single_artwork(&dir, &backdrop_stem, backdrop_url),
-    )
+        cache_single_artwork(&dir, &logo_stem, logo_url),
+    );
+    SavedArt { poster, backdrop, logo }
 }
 
 pub(crate) fn remove_orphaned_artwork(
@@ -2460,12 +2497,8 @@ pub(crate) fn remove_orphaned_artwork(
     remaining_items: &[DownloadedEntry],
     removed: &DownloadedEntry,
 ) {
-    for path_opt in [&removed.poster_path, &removed.backdrop_path] {
-        let Some(ref path_str) = path_opt else { continue };
-        let still_used = remaining_items.iter().any(|it| {
-            it.poster_path.as_deref() == Some(path_str.as_str())
-                || it.backdrop_path.as_deref() == Some(path_str.as_str())
-        });
+    for path_str in removed.pictures() {
+        let still_used = remaining_items.iter().any(|it| it.pictures().any(|p| p == path_str));
         if !still_used {
             if let Ok(canon) = ensure_path_inside_root(Path::new(path_str), root) {
                 let _ = std::fs::remove_file(canon);
@@ -3106,15 +3139,43 @@ pub async fn download_set_identity(ids: Vec<String>, identity: Option<TitleIdent
     let art = match &identity {
         Some(known) => {
             known.check()?;
-            cache_title_artwork(&root, &known.canonical_key, known.poster_url.as_deref(), known.backdrop_url.as_deref()).await
+            cache_title_artwork(&root, &known.canonical_key, known.poster_url.as_deref(), known.backdrop_url.as_deref(), known.logo_url.as_deref()).await
         }
-        None => (None, None),
+        None => SavedArt::default(),
     };
     let mut g = mgr.state.lock();
     if g.root.as_ref() != Some(&root) {
         return Err("The downloads folder changed meanwhile. Try again.".into());
     }
     if set_identity(&root, &mut g.items, &ids, identity.as_ref(), art) > 0 {
+        g.save_on_unlock();
+    }
+    drop(g);
+    Ok(mgr.snapshot())
+}
+
+/// Saves the pictures these files of one title don't have yet: older downloads came without the
+/// title's lettering, and one made while the picture server was away may have none at all.
+#[tauri::command]
+pub async fn download_fill_art(
+    ids: Vec<String>,
+    poster_url: Option<String>,
+    backdrop_url: Option<String>,
+    logo_url: Option<String>,
+) -> Result<DownloadSnapshot, String> {
+    let mgr = manager();
+    let (root, key) = {
+        let g = mgr.state.lock();
+        let root = g.root.clone().ok_or("Choose a Downloads folder in Settings first.")?;
+        let first = g.items.iter().find(|it| ids.contains(&it.id)).ok_or("Those downloads are gone.")?;
+        (root, first.canonical_key.clone())
+    };
+    let art = cache_title_artwork(&root, &key, poster_url.as_deref(), backdrop_url.as_deref(), logo_url.as_deref()).await;
+    let mut g = mgr.state.lock();
+    if g.root.as_ref() != Some(&root) {
+        return Err("The downloads folder changed meanwhile. Try again.".into());
+    }
+    if art.fill(&mut g.items, &ids) > 0 {
         g.save_on_unlock();
     }
     drop(g);

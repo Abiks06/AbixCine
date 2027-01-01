@@ -21,6 +21,8 @@ pub struct TitleIdentity {
     #[serde(default)]
     pub backdrop_url: Option<String>,
     #[serde(default)]
+    pub logo_url: Option<String>,
+    #[serde(default)]
     pub media_snapshot: serde_json::Value,
 }
 
@@ -42,7 +44,7 @@ pub(super) fn set_identity(
     items: &mut [DownloadedEntry],
     ids: &[String],
     known: Option<&TitleIdentity>,
-    (poster, backdrop): (Option<String>, Option<String>),
+    art: SavedArt,
 ) -> usize {
     let mut changed = 0usize;
     for it in items.iter_mut().filter(|it| it.provider_id == "local-vault" && ids.contains(&it.id)) {
@@ -75,8 +77,9 @@ pub(super) fn set_identity(
             it.episode_title = p.episode_title;
             it.media_snapshot = serde_json::json!({});
         }
-        it.poster_path = poster.clone();
-        it.backdrop_path = backdrop.clone();
+        it.poster_path = art.poster.clone();
+        it.backdrop_path = art.backdrop.clone();
+        it.logo_path = art.logo.clone();
         changed += 1;
     }
     changed

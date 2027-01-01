@@ -4,6 +4,7 @@ import { Icon } from "../Icon";
 import { WindowButtons } from "../TitleBar";
 import type { PlayerMedia, Sheet, SleepTimer } from "./shared";
 import { SleepMinutes } from "./sleep";
+import { TitleName } from "./TitleName";
 
 /** The server on screen, as the pill in the corner shows it. */
 export interface ServerPill {
@@ -57,7 +58,7 @@ export function TopBar({
 }) {
   const name = (
     <>
-      {media?.logo ? <img className="plogo" src={media.logo} alt={title} /> : <div className="pt">{title}</div>}
+      <TitleName title={title} media={media} />
       <div className="ps">{[subtitle, media?.year].filter(Boolean).join(" · ")}</div>
     </>
   );

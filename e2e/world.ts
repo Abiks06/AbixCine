@@ -39,7 +39,7 @@ const raw = (f: Film) => ({
   backdrop_path: null,
 });
 
-const detail = (f: Film) => ({
+export const detail = (f: Film) => ({
   ...raw(f),
   imdb_id: `tt00${f.id}00`,
   external_ids: { imdb_id: `tt00${f.id}00` },
@@ -103,7 +103,7 @@ const media = (name: string) => fileURLToPath(new URL(`./media/${name}`, import.
 const TYPES: Record<string, string> = { m3u8: "application/vnd.apple.mpegurl", mpd: "application/dash+xml", vtt: "text/vtt" };
 
 /** The whole clip as one plain file, put together from its pieces. */
-function wholeFile(route: Route) {
+export function wholeFile(route: Route) {
   const file = Buffer.concat(["init.mp4", ...Array.from({ length: 8 }, (_, i) => `${i}.m4s`)].map((n) => readFileSync(media(`large-${n}`))));
   // Its header says 1080p, like the playlists: the app passes over anything below HD.
   const entry = file.lastIndexOf("avc1", file.indexOf("moof"));

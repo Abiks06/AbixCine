@@ -545,6 +545,7 @@ pub fn run() {
             downloads::download_open_folder,
             downloads::download_organize_vault,
             downloads::download_set_identity,
+            downloads::download_fill_art,
             prepare_for_update_exit,
             is_portable,
             fullscreen::get_window_fullscreen,

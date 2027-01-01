@@ -128,6 +128,8 @@ export interface DownloadedEntry {
   subtitlePaths: string[];
   posterPath?: string;
   backdropPath?: string;
+  /** The title's own lettering (missing on older downloads until `fillSavedArt`). */
+  logoPath?: string;
   downloadedAt: number;
   mediaSnapshot?: Partial<MediaDetail>;
   /** Deleted or moved outside the app. Kept apart in the store: it is nothing to play. */
@@ -247,7 +249,7 @@ let reconcileCleanup: (() => void) | null = null;
 
 function itemSignature(items: DownloadedEntry[]): string {
   return items
-    .map((it) => `${it.id}|${it.canonicalKey}|${it.filePath}|${it.fileSize}|${it.webReady ? 1 : 0}|${it.quality ?? ""}|${it.subtitlePaths?.length ?? 0}`)
+    .map((it) => `${it.id}|${it.canonicalKey}|${it.filePath}|${it.fileSize}|${it.webReady ? 1 : 0}|${it.quality ?? ""}|${it.subtitlePaths?.length ?? 0}|${[it.posterPath, it.backdropPath, it.logoPath].filter(Boolean).length}`)
     .join("\n");
 }
 
@@ -969,6 +971,7 @@ export function compactSnapshot(media: Media, detail?: MediaDetail): Partial<Med
     overview: media.overview,
     poster: media.poster,
     backdrop: media.backdrop,
+    logo: src.logo ?? media.logo,
     year: media.year,
     rating: media.rating,
     genres: media.genres ?? [],
@@ -1435,6 +1438,7 @@ export async function startDownload(
   const mediaDetail = detail ?? (req.media as Partial<MediaDetail>);
   const posterUrl = sizeTmdbArt(req.media.poster ?? detail?.poster, "w500");
   const backdropUrl = sizeTmdbArt(req.media.backdrop ?? detail?.backdrop, "w1280");
+  const logoUrl = sizeTmdbArt(detail?.logo ?? req.media.logo, "w500");
   const payload = {
     root,
     mediaKey: req.media.key,
@@ -1462,6 +1466,7 @@ export async function startDownload(
     replaceExisting: opts?.replaceExisting ?? true,
     posterUrl,
     backdropUrl,
+    logoUrl,
     mediaSnapshot: compactSnapshot(req.media, detail),
   };
 
@@ -1954,14 +1959,52 @@ function detailMatchesKey(entry: DownloadedEntry, key: string): boolean {
   return false;
 }
 
+/** A title's pictures on this PC, saved with its downloads: these show without a connection. */
+export interface SavedPictures {
+  poster?: string;
+  backdrop?: string;
+  logo?: string;
+}
+
+export function savedPictures(key: string, items: DownloadedEntry[] = state.items): SavedPictures | undefined {
+  const mine = items.filter((e) => detailMatchesKey(e, key));
+  const first = (path: (e: DownloadedEntry) => string | undefined) => mine.map((e) => localArtUrl(path(e))).find(Boolean);
+  const found = { poster: first((e) => e.posterPath), backdrop: first((e) => e.backdropPath), logo: first((e) => e.logoPath) };
+  return found.poster || found.backdrop || found.logo ? found : undefined;
+}
+
+const ASK_AGAIN_MS = 60_000;
+const asked = new Map<string, number>();
+/**
+ * The title's details just came in, so its picture addresses are known: downloads that lack one get
+ * it now. Those from before the lettering was saved have none, and a picture can have failed.
+ */
+export function fillSavedArt(detail: MediaDetail): void {
+  if (!isTauri()) return;
+  const key = detail.canonicalKey ?? detail.key;
+  if (Date.now() - (asked.get(key) ?? -Infinity) < ASK_AGAIN_MS) return;
+  const lacking = state.items.filter(
+    (e) =>
+      ((detail.logo && !e.logoPath) || (detail.poster && !e.posterPath) || (detail.backdrop && !e.backdropPath)) &&
+      (detailMatchesKey(e, key) || detailMatchesKey(e, detail.key)),
+  );
+  if (!lacking.length) return;
+  asked.set(key, Date.now());
+  void invoke<DownloadSnapshot>("download_fill_art", {
+    ids: lacking.map((e) => e.id),
+    posterUrl: sizeTmdbArt(detail.poster, "w500"),
+    backdropUrl: sizeTmdbArt(detail.backdrop, "w1280"),
+    logoUrl: sizeTmdbArt(detail.logo, "w500"),
+  }).then(applySnapshot, () => {});
+}
+
 /** Reconstruct cached `MediaDetail` from downloaded items so Title/Watch pages work fully offline. */
 export function findOfflineDetail(key: string, items: DownloadedEntry[] = state.items): MediaDetail | undefined {
   const mine = items.filter((e) => detailMatchesKey(e, key));
   if (!mine.length) return undefined;
   const primary = mine[0];
   const snap = primary.mediaSnapshot ?? {};
-  const localPoster = mine.map((m) => localArtUrl(m.posterPath)).find(Boolean);
-  const localBackdrop = mine.map((m) => localArtUrl(m.backdropPath)).find(Boolean);
+  const saved = savedPictures(key, mine);
 
   const seasons = snap.seasons && snap.seasons.length > 0
     ? snap.seasons
@@ -1983,8 +2026,9 @@ export function findOfflineDetail(key: string, items: DownloadedEntry[] = state.
     title: snap.title ?? primary.title,
     originalTitle: snap.originalTitle,
     overview: snap.overview ?? "Saved in your Downloads vault for offline playback.",
-    poster: localPoster ?? snap.poster,
-    backdrop: localBackdrop ?? snap.backdrop,
+    poster: saved?.poster ?? snap.poster,
+    backdrop: saved?.backdrop ?? snap.backdrop,
+    logo: saved?.logo ?? snap.logo,
     year: snap.year ?? primary.year,
     rating: snap.rating,
     genres: snap.genres ?? [],
@@ -2146,6 +2190,7 @@ export interface TitleIdentity {
   season?: number;
   posterUrl?: string;
   backdropUrl?: string;
+  logoUrl?: string;
   mediaSnapshot: Partial<MediaDetail>;
 }
 

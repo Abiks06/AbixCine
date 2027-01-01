@@ -273,7 +273,7 @@ impl DownloadManager {
                         break;
                     }
 
-                    let (mut subtitle_paths, (poster_path, backdrop_path)) = tokio::join!(
+                    let (mut subtitle_paths, art) = tokio::join!(
                         download_sidecar_subtitles(
                             &final_path,
                             &job.subtitles,
@@ -286,6 +286,7 @@ impl DownloadManager {
                             &job.canonical_key,
                             job.poster_url.as_deref(),
                             job.backdrop_url.as_deref(),
+                            job.logo_url.as_deref(),
                         )
                     );
                     merge_sidecar_paths(&mut subtitle_paths, discover_sidecars_for_video(&final_path));
@@ -396,11 +397,8 @@ impl DownloadManager {
                         for s in &subtitle_paths {
                             let _ = scope.allow_file(Path::new(s));
                         }
-                        if let Some(ref p) = poster_path {
+                        for p in [&art.poster, &art.backdrop, &art.logo].into_iter().flatten() {
                             let _ = scope.allow_file(Path::new(p));
-                        }
-                        if let Some(ref b) = backdrop_path {
-                            let _ = scope.allow_file(Path::new(b));
                         }
                     }
                     let final_str = final_path.to_string_lossy().into_owned();
@@ -429,8 +427,9 @@ impl DownloadManager {
                         file_path: final_str.clone(),
                         file_size: final_size,
                         subtitle_paths,
-                        poster_path,
-                        backdrop_path,
+                        poster_path: art.poster,
+                        backdrop_path: art.backdrop,
+                        logo_path: art.logo,
                         downloaded_at: now_ms(),
                         media_snapshot: job.media_snapshot.clone(),
                         missing: false,
