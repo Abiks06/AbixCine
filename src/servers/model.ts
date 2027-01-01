@@ -274,6 +274,12 @@ export function reasonFor(c: StreamCandidate, { wanted, subtitles = "en", busy =
   return line ? line.charAt(0).toUpperCase() + line.slice(1) : "The first one that works";
 }
 
+/** Said plainly to someone who asked for 4K and gets less: it was looked for, and this is all there is. */
+function notIn4k(snap: SessionSnapshot): string {
+  if (snap.uhd !== "none") return "";
+  return ` Looked for 4K and found none${snap.candidates.some((c) => (c.probe?.quality ?? c.quality ?? 0) >= 2160) ? " that plays well here" : ""}.`;
+}
+
 function summaryOf(
   snap: SessionSnapshot,
   view: Pick<ServerView, "others" | "asking" | "pending" | "unavailable">,
@@ -287,7 +293,7 @@ function summaryOf(
   const awaited = snap.awaitingChoice && snap.lanes.find((l) => l.providerId === snap.awaitingChoice)?.name;
   if (awaited) return `Waiting for ${awaited}, your choice for this show.`;
   const ready = view.others.filter((e) => !e.suspect).length + (top && !top.suspect ? 1 : 0);
-  if (ready > 0) return `${plural(ready, "server")} ready${snap.busy && still ? `, ${still}` : ""}.`;
+  if (ready > 0) return `${plural(ready, "server")} ready${snap.uhd === "looking" ? ", still looking for 4K" : snap.busy && still ? `, ${still}` : ""}.${notIn4k(snap)}`;
   if (snap.offline || (offline && !snap.busy)) return "You're offline. Files on this PC still play.";
   if (view.asking.length) return `Asking ${plural(view.asking.length, "server")}…`;
   if (snap.busy) return checking ? `Checking what ${checking === 1 ? "a server" : `${checking} servers`} found…` : "Looking…";

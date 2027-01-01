@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getSettings } from "../lib/settings";
+import { getSettings, updateSettings } from "../lib/settings";
 import { candKey } from "../sources/registry";
 import { invalidateSessions, SourceSession } from "../sources/session";
 import type { SourceProvider, StreamCandidate } from "../sources/types";
@@ -59,6 +59,11 @@ class FakeVideo extends EventTarget {
   error: { code: number } | null = null;
   textTracks = Object.assign(new EventTarget(), { length: 0 });
   buffered = { length: 0, start: () => 0, end: () => 0 };
+  /** For a second element: pictures decoded, seconds loaded, and from where. */
+  frames = 0;
+  loaded = 0;
+  from = 0;
+  getVideoPlaybackQuality = () => ({ totalVideoFrames: Math.round(this.frames), droppedVideoFrames: 0 });
   #src: string | null = null;
   get src() {
     return this.#src ?? "";
@@ -687,5 +692,247 @@ describe("PlayerController", () => {
     post({ event: "ended" });
     expect(onProgress).toHaveBeenLastCalledWith(1400, 1400);
     expect(onFinished).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("moving over to 4K that turned up later", () => {
+  const SD = "https://a.test/film.mp4";
+  const UHD = "https://b.test/film.mp4";
+  const uhd = (more: Partial<StreamCandidate> = {}) => server("b", { quality: 2160, probe: { ok: true, latencyMs: 50, quality: 2160 }, ...more });
+  beforeEach(() => updateSettings({ preferredQuality: 2160 }));
+  afterEach(() => updateSettings({ preferredQuality: 1080 }));
+
+  /** A player with a 1080p film on, and the page's part: it makes the second element and changes the two over. */
+  function playing(better: StreamCandidate | undefined = uhd(), init: Parameters<typeof setup>[1] = {}) {
+    const t = mounted([server("a"), better ?? uhd()], init);
+    const found = { now: better as StreamCandidate | undefined };
+    Object.assign(t.session, {
+      better4k: vi.fn(() => found.now),
+      reject4k: vi.fn(() => (found.now = undefined)),
+      byHand: vi.fn(() => false),
+      easeOff: vi.fn(),
+      carrySubtitles: vi.fn(),
+    });
+    const session = t.session as typeof t.session & Record<"better4k" | "reject4k" | "byHand" | "easeOff" | "carrySubtitles", ReturnType<typeof vi.fn>>;
+    /** The elements on the page, by React's key. */
+    const page = new Map<number, FakeVideo>([[0, t.video]]);
+    const film = () => page.get(t.pc.snap.videoGen)!;
+    /** How the new stream behaves: seconds loaded per second, pictures decoded per second, its size and length. */
+    const line = { loads: 6, fps: 24, width: 3840, height: 2160, length: 6000, opens: true };
+    const spare = { film: 40 };
+    let second: FakeVideo | undefined;
+    const render = () => {
+      const { videoGen, standby } = t.pc.snap;
+      for (const [key, el] of [...page]) {
+        if (key === videoGen || (standby && key === videoGen + 1)) continue;
+        page.delete(key);
+        if (t.pc.video.current === (el as unknown)) t.put(null);
+        else t.pc.setStandby(null);
+      }
+      if (standby && !page.has(videoGen + 1)) {
+        second = new FakeVideo();
+        second.videoWidth = second.videoHeight = 0;
+        page.set(videoGen + 1, second);
+        t.pc.setStandby(second as unknown as HTMLVideoElement);
+      }
+      if (t.pc.video.current !== (film() as unknown)) t.put(film());
+    };
+    /** Let `sec` seconds go by: what plays moves on, and the new stream loads. */
+    const watch = async (sec: number) => {
+      for (let i = 0; i < sec * 20; i++) {
+        render();
+        for (const el of page.values()) {
+          if (!el.paused && el.readyState >= 3) {
+            el.currentTime += 0.05 * el.playbackRate;
+            el.frames += line.fps / 20;
+          }
+        }
+        const f = film();
+        f.buffered = { length: 1, start: () => 0, end: () => f.currentTime + spare.film };
+        if (second && page.get(t.pc.snap.videoGen + 1) === second && second.src && line.opens) {
+          if (second.readyState === 0) {
+            Object.assign(second, { duration: line.length, readyState: 4, videoWidth: line.width, videoHeight: line.height });
+            second.say("loadedmetadata");
+            second.from = second.currentTime;
+          }
+          second.loaded += line.loads / 20;
+          const { from, loaded } = second;
+          second.buffered = { length: 1, start: () => from, end: () => from + loaded };
+        }
+        await vi.advanceTimersByTimeAsync(50);
+      }
+      render();
+    };
+    const begin = async () => {
+      await settle();
+      t.video.start();
+      t.video.currentTime = 1000;
+      t.video.say("timeupdate");
+    };
+    return { ...t, session, watch, begin, film, line, spare, second: () => second };
+  }
+
+  it("goes over by itself at the same spot, with the viewer's speed and sound", async () => {
+    const t = playing();
+    await t.begin();
+    t.pc.setVolume(0.5);
+    t.pc.setSpeed(1.25);
+    const waited = vi.fn();
+    t.pc.store.subscribe(() => t.pc.snap.phase !== "playing" && waited());
+    await t.watch(8);
+    expect(t.pc.snap).toMatchObject({ sourceKey: UHD, phase: "playing", paused: false, videoHeight: 2160, standby: false });
+    expect(t.film()).toBe(t.second());
+    expect(t.film()).toMatchObject({ paused: false, muted: false, volume: 0.5, playbackRate: 1.25 });
+    // Eight seconds at 1.25 further on, to within the two frames nobody notices.
+    expect(Math.abs(t.film().currentTime - (1000 + 8 * 1.25))).toBeLessThan(0.1);
+    expect(t.video.src).toBe("");
+    expect(waited).not.toHaveBeenCalled();
+    expect(t.session.report).toHaveBeenLastCalledWith(UHD, true, expect.objectContaining({ quality: 2160 }));
+    // Nobody chose this server by hand, and the subtitles that came with the old one go along.
+    expect(t.session.choose).not.toHaveBeenCalled();
+    expect(t.session.carrySubtitles).toHaveBeenCalledWith(SD, UHD);
+    expect(t.notify).not.toHaveBeenCalledWith(expect.stringContaining("pick it under Servers"));
+  });
+
+  it("is silent and unseen until then, and the film never waits for it", async () => {
+    const t = playing();
+    await t.begin();
+    await t.watch(2);
+    expect(t.pc.snap).toMatchObject({ sourceKey: SD, standby: true });
+    expect(t.second()).toMatchObject({ muted: true });
+    expect(t.film()).toBe(t.video);
+    expect(t.video).toMatchObject({ paused: false, muted: false });
+  });
+
+  it("stays paused, on the same picture, when the film is paused", async () => {
+    const t = playing();
+    await t.begin();
+    t.pc.pause();
+    await t.watch(8);
+    expect(t.pc.snap).toMatchObject({ sourceKey: UHD, paused: true });
+    expect(t.film()).toMatchObject({ paused: true, currentTime: 1000 });
+  });
+
+  it("does it once per film", async () => {
+    const t = playing();
+    await t.begin();
+    await t.watch(8);
+    expect(t.pc.snap.sourceKey).toBe(UHD);
+    t.session.better4k.mockReturnValue(server("c", { quality: 2160 }));
+    await t.watch(30);
+    expect(t.pc.snap).toMatchObject({ sourceKey: UHD, standby: false, offer4k: null });
+  });
+
+  it("does nothing near the end, or for someone who picked a smaller size", async () => {
+    const t = playing();
+    await t.begin();
+    t.video.currentTime = 5800;
+    await t.watch(8);
+    expect(t.pc.snap).toMatchObject({ sourceKey: SD, standby: false, offer4k: null });
+    t.video.currentTime = 1000;
+    t.pc.pinnedHeight = 1080;
+    await t.watch(8);
+    expect(t.pc.snap).toMatchObject({ sourceKey: SD, standby: false, offer4k: null });
+  });
+
+  it("does nothing for a viewer who doesn't ask for 4K", async () => {
+    updateSettings({ preferredQuality: 1080 });
+    const t = playing();
+    await t.begin();
+    await t.watch(8);
+    expect(t.pc.snap).toMatchObject({ sourceKey: SD, standby: false, offer4k: null });
+    expect(t.session.better4k).not.toHaveBeenCalled();
+    expect(t.session.easeOff).not.toHaveBeenCalled();
+  });
+
+  it("offers one button, and only that, when the viewer chose the server", async () => {
+    const t = playing();
+    t.session.byHand.mockReturnValue(true);
+    await t.begin();
+    await t.watch(5);
+    expect(t.pc.snap).toMatchObject({ sourceKey: SD, standby: false, offer4k: { key: UHD, name: "B" } });
+    await t.watch(20);
+    expect(t.pc.snap.offer4k).toBeNull();
+    await t.watch(20);
+    expect(t.pc.snap.offer4k).toBeNull();
+  });
+
+  it("changes when the button is pressed, without taking it for a choice of server", async () => {
+    const t = playing(uhd({ url: "https://b.test/film.mpd", kind: "dash" }));
+    await t.begin();
+    await t.watch(2);
+    expect(t.pc.snap).toMatchObject({ standby: false, offer4k: { name: "B" } });
+    t.pc.take4k();
+    await settle();
+    expect(t.pc.snap).toMatchObject({ sourceKey: "https://b.test/film.mpd", offer4k: null });
+    expect(t.session.choose).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["too slow for its size", { loads: 1.2 }],
+    ["more than this PC can decode", { fps: 4 }],
+    ["not 4K after all", { width: 1920, height: 1080 }],
+    ["silent", { opens: false }],
+  ])("leaves the film alone when the 4K stream is %s", async (_why, how) => {
+    const t = playing();
+    Object.assign(t.line, how);
+    await t.begin();
+    const before = { run: t.pc.run, src: t.video.src };
+    await t.watch(40);
+    expect(t.session.reject4k).toHaveBeenCalledWith(UHD);
+    expect(t.pc.snap).toMatchObject({ sourceKey: SD, phase: "playing", paused: false, standby: false, videoGen: 0 });
+    expect({ run: t.pc.run, src: t.video.src }).toEqual(before);
+    expect(t.session.report).toHaveBeenCalledTimes(1);
+    expect(t.second()!.src).toBe("");
+  });
+
+  it("offers another cut of the film instead of going over to it", async () => {
+    const t = playing();
+    t.line.length = 6300;
+    await t.begin();
+    await t.watch(5);
+    expect(t.pc.snap).toMatchObject({ sourceKey: SD, standby: false, offer4k: { key: UHD } });
+  });
+
+  it("waits until the film has enough in hand, and gives way when it runs short", async () => {
+    const t = playing();
+    t.spare.film = 2;
+    await t.begin();
+    await t.watch(5);
+    expect(t.pc.snap.standby).toBe(false);
+    expect(t.session.easeOff).toHaveBeenLastCalledWith(true);
+    t.spare.film = 40;
+    await t.watch(1);
+    expect(t.pc.snap.standby).toBe(true);
+    expect(t.session.easeOff).toHaveBeenLastCalledWith(false);
+    t.spare.film = 2;
+    await t.watch(1);
+    expect(t.pc.snap).toMatchObject({ sourceKey: SD, standby: false });
+    // Not the stream's fault.
+    expect(t.session.reject4k).not.toHaveBeenCalled();
+  });
+
+  it("goes back to the stream that played when the 4K one can't keep up after all", async () => {
+    const t = playing();
+    await t.begin();
+    await t.watch(8);
+    expect(t.pc.snap.sourceKey).toBe(UHD);
+    t.film().readyState = 2;
+    t.film().say("waiting");
+    await t.watch(3.5);
+    expect(t.session.failover).toHaveBeenCalledWith(UHD, expect.anything(), SD);
+    expect(t.pc.snap.sourceKey).toBe(SD);
+    t.film().start();
+    expect(t.film().currentTime).toBeGreaterThan(1000);
+    await t.watch(40);
+    expect(t.pc.snap).toMatchObject({ sourceKey: SD, standby: false });
+  });
+
+  it("keeps subtitles that only the old stream has: no change by itself then", async () => {
+    const t = playing();
+    await t.begin();
+    t.pc.text.choose({ id: "hls-0", label: "English", lang: "en", origin: "hls", hlsIndex: 0 }, undefined);
+    await t.watch(8);
+    expect(t.pc.snap).toMatchObject({ sourceKey: SD, standby: false, offer4k: { key: UHD } });
   });
 });

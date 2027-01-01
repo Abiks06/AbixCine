@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { __setConnectivityFetcher, checkReachable } from "../lib/connectivity";
+import { SEARCH_LIMIT_MS } from "../lib/serverSearch";
 import { getSettings, updateSettings } from "../lib/settings";
 import type { PlaybackRequest } from "../lib/types";
-import { CIRCUIT_STREAK_THRESHOLD, getHealth, isCircuitOpen, lastPick, recordLookupFailure, recordPlayback, resetHealth } from "./health";
+import { chance4k, CIRCUIT_STREAK_THRESHOLD, getHealth, isCircuitOpen, lastPick, record4k, recordLookup, recordLookupFailure, recordPlayback, resetHealth } from "./health";
 import { isBelowHd } from "./hd";
 import { candKey, score } from "./registry";
 import { acquireSession, invalidateSessions, SourceSession, type SessionDeps } from "./session";
-import type { LookupContext, SourceProvider, StreamCandidate } from "./types";
+import type { LookupContext, SourceProvider, StreamCandidate, StreamIdentity } from "./types";
 
 vi.mock("./native", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./native")>()),
@@ -1571,5 +1572,337 @@ describe("source session: the viewer's connection", () => {
     await tick(50);
     expect(session.getSnapshot().offline).toBeUndefined();
     expect(getHealth("vidlink-direct").fail).toBeGreaterThan(0);
+  });
+});
+
+describe("source session: getting 4K for a viewer who asks for it", () => {
+  const wants4k = { settings: { ...getSettings(), preferredQuality: 2160 } };
+  const hd = (id: string) => provider(id, "external", [direct(id)]);
+  const picked = (s: SourceSession) => s.getSnapshot().pick?.providerId;
+  /** The player has shown the picked stream's first frame. */
+  const plays = (s: SourceSession, quality = 1080) => s.report(candKey(s.getSnapshot().pick!), true, { quality });
+  const late = (id: string, ms: number, category: SourceProvider["category"] = "external") =>
+    provider(id, category, () => sleep(ms).then(() => [direct(id)]));
+
+  /* 1: 1080p counted as all there is to wish for */
+
+  it("goes on checking streams that may be 4K once a 1080p one is picked", async () => {
+    const plan: Plan = { a: { ms: 20 }, b: { ms: 20 }, c: { ms: 20 }, d: { ms: 20, quality: 2160 } };
+    const sd = ["a", "b", "c"].map((id) => provider(id, "external", [1, 2, 3].map((n) => ({ ...direct(id, n), quality: 1080 })), 30));
+    const { session, calls } = make([...sd, late("d", 3000)], plan, wants4k);
+    session.start(3);
+    await tick(1500);
+    expect(picked(session)).toBeDefined();
+    const before = calls.length;
+    await tick(2500);
+    expect(calls).toContain("d");
+    // Those that say they are 1080p can't be the 4K one: nobody needs them checked.
+    expect(calls.length).toBe(before + 1);
+  });
+
+  it("lets a 4K stream replace a title page's 1080p pick, but not one that plays", async () => {
+    const two = () => make([hd("a"), late("b", 7000)], { a: { ms: 50 }, b: { ms: 200, quality: 2160 } }, wants4k).session;
+    const preview = two();
+    preview.start(1);
+    await tick(6000);
+    expect(picked(preview)).toBe("a");
+    await tick(2500);
+    expect(picked(preview)).toBe("b");
+
+    const playing = two();
+    playing.start(3);
+    await tick(6000);
+    plays(playing);
+    await tick(2500);
+    expect(picked(playing)).toBe("a");
+    expect(playing.better4k()?.providerId).toBe("b");
+  });
+
+  /* 2: a fixed list of servers that have 4K */
+
+  it("waits for a server that has really given 4K before, whatever its name", async () => {
+    for (let i = 0; i < 3; i++) record4k("other", "movie", true);
+    const { session } = make([hd("a"), late("other", 1500)], { a: { ms: 50 }, other: { ms: 100, quality: 2160 } }, wants4k);
+    session.start(3);
+    await tick(1400);
+    expect(picked(session)).toBeUndefined();
+    await tick(800);
+    expect(picked(session)).toBe("other");
+  });
+
+  it("waits for VidRock, which gives 4K in a third of its plays", async () => {
+    const { session } = make([hd("a"), late("vidrock", 1500)], { a: { ms: 50 }, vidrock: { ms: 100, quality: 2160 } }, wants4k);
+    session.start(3);
+    await tick(2400);
+    expect(picked(session)).toBe("vidrock");
+  });
+
+  it("stops waiting for a server that never gives it", async () => {
+    for (let i = 0; i < 12; i++) record4k("flixnest", "movie", false);
+    const { session } = make([hd("a"), late("flixnest", 2000)], { a: { ms: 50 }, flixnest: { ms: 100 } }, wants4k);
+    session.start(3);
+    await tick(700);
+    expect(picked(session)).toBe("a");
+  });
+
+  it("learns from the player which servers give 4K", async () => {
+    const { session } = make([provider("b", "external", [{ ...direct("b"), quality: 2160 }])], { b: { ms: 50, quality: 2160 } }, wants4k);
+    session.start(3);
+    await tick(500);
+    const before = chance4k("b", "movie");
+    plays(session, 2160);
+    expect(chance4k("b", "movie")).toBeGreaterThan(before);
+  });
+
+  it("learns that a server mostly doesn't have what is asked for", async () => {
+    const empty: SourceProvider = { ...hd("flixnest"), find: async () => [] };
+    for (let i = 0; i < 12; i++) {
+      const { session } = make([hd("a"), empty], {}, wants4k);
+      session.start(3);
+      await tick(200);
+    }
+    expect(chance4k("flixnest", "movie")).toBeLessThan(0.25);
+    expect(chance4k("flixnest", "tv")).toBe(0.5);
+  });
+
+  it("learns that a server called something 4K that wasn't", async () => {
+    const { session } = make([provider("b", "external", [{ ...direct("b"), quality: 2160 }])], { b: { ms: 50, quality: 2160 } }, wants4k);
+    session.start(3);
+    await tick(500);
+    const before = chance4k("b", "movie");
+    session.report(candKey(session.getSnapshot().pick!), true, { quality: 1080, onlySize: true });
+    expect(chance4k("b", "movie")).toBeLessThan(before);
+  });
+
+  /* 3: fixed waits */
+
+  it("waits for a 4K server as long as that server usually takes", async () => {
+    recordLookup("flixnest", 3600);
+    const { session } = make([hd("a"), late("flixnest", 4000)], { a: { ms: 50 }, flixnest: { ms: 100, quality: 2160 } }, wants4k);
+    session.start(3);
+    await tick(4600);
+    expect(picked(session)).toBe("flixnest");
+  });
+
+  it("starts at once when the 4K server usually takes longer than anyone would wait", async () => {
+    recordLookup("cinejoy", 7000);
+    const { session } = make([hd("a"), late("cinejoy", 7000)], { a: { ms: 50 }, cinejoy: { ms: 100, quality: 2160 } }, wants4k);
+    session.start(3);
+    await tick(700);
+    expect(picked(session)).toBe("a");
+    plays(session);
+    await tick(9000);
+    expect(session.better4k()?.providerId).toBe("cinejoy");
+  });
+
+  /* 4: pages with 4K opened only for a download */
+
+  it("opens the pages known for 4K while a 1080p film plays, one at a time", async () => {
+    const pages = ["vidlink", "vidmario", "vidfast"].map((id) => provider(id, "embed", [embed(id)], id === "vidfast" ? 5 : 20));
+    const plan: Plan = { a: { ms: 20 }, b: { ms: 20 }, c: { ms: 20 }, vidfast: { ms: 3000, quality: 2160 } };
+    const { session, calls } = make([hd("a"), hd("b"), hd("c"), ...pages], plan, wants4k);
+    session.start(3);
+    await tick(600);
+    plays(session);
+    expect(calls).toEqual(["a", "b", "c"]);
+    await tick(5000);
+    expect(calls.slice(3)).toEqual(["vidfast"]);
+    await tick(3000);
+    expect(session.better4k()?.providerId).toBe("vidfast");
+    expect(session.getSnapshot().uhd).toBe("found");
+    // Found: the other pages stay closed.
+    await tick(20_000);
+    expect(calls.slice(3)).toEqual(["vidfast"]);
+  });
+
+  it("opens no page while the film that plays is short of buffer", async () => {
+    const { session, calls } = make([hd("a"), hd("b"), hd("c"), provider("vidfast", "embed", [embed("vidfast")])], { vidfast: { ms: 2000, quality: 2160 } }, wants4k);
+    session.start(3);
+    await tick(600);
+    plays(session);
+    session.easeOff(true);
+    await tick(10_000);
+    expect(calls).not.toContain("vidfast");
+    session.easeOff(false);
+    await tick(100);
+    expect(calls).toContain("vidfast");
+  });
+
+  it("keeps the next episode's search off the line too while the film is short of buffer", async () => {
+    const watching = acquireSession(request("tmdb:movie:9"));
+    watching.retain();
+    const film = watching.addManual("https://mine.example/a.m3u8");
+    watching.report(candKey(film), true, { quality: 1080 });
+    watching.easeOff(true);
+    const { session, calls } = make([hd("a"), provider("vidfast", "embed", [embed("vidfast")])], { vidfast: { ms: 2000, quality: 2160 } }, wants4k);
+    session.start(1);
+    await tick(5000);
+    expect(picked(session)).toBe("a");
+    expect(calls).not.toContain("vidfast");
+    watching.release();
+  });
+
+  it("gives up after 45 seconds, and says that it found none", async () => {
+    const ids = Array.from({ length: 12 }, (_, i) => `p${i}`);
+    const { session, calls } = make([hd("a"), ...ids.map((id) => provider(id, "embed", [embed(id)]))], Object.fromEntries(ids.map((id) => [id, { ms: 9000 }])), wants4k);
+    session.start(1);
+    await tick(600);
+    expect(session.getSnapshot().uhd).toBe("looking");
+    await tick(SEARCH_LIMIT_MS + 1000);
+    const asked = calls.length;
+    expect(session.getSnapshot().uhd).toBe("none");
+    await tick(30_000);
+    expect(calls.length).toBe(asked);
+    expect(session.getSnapshot().busy).toBe(false);
+  });
+
+  it("is done as soon as every server has answered", async () => {
+    const { session } = make([hd("a"), provider("vidfast", "embed", [embed("vidfast")])], { a: { ms: 20 }, vidfast: { ms: 1000, quality: 1080 } }, wants4k);
+    session.start(1);
+    await tick(600);
+    expect(session.getSnapshot().uhd).toBe("looking");
+    await tick(8000);
+    expect(session.getSnapshot().uhd).toBe("none");
+  });
+
+  /* 5: a slow first piece put 4K behind every 1080p stream */
+
+  it("gives a 4K stream's first piece longer, without holding the start up", async () => {
+    const confirm = vi.fn((c: StreamCandidate, signal: AbortSignal) =>
+      c.providerId === "b" ? sleep(5000, signal).then(() => ({ ok: true }), () => ({ ok: false, error: "timeout" })) : Promise.resolve({ ok: true }));
+    const two = () =>
+      make([hd("a"), provider("b", "external", [{ ...direct("b"), quality: 2160 }])], { a: { ms: 50 }, b: { ms: 100, quality: 2160 } }, { ...wants4k, confirm }).session;
+    const playing = two();
+    playing.start(3);
+    await tick(4200);
+    expect(picked(playing)).toBe("a");
+    plays(playing);
+    await tick(6000);
+    expect(playing.better4k()?.providerId).toBe("b");
+
+    const preview = two();
+    preview.start(1);
+    await tick(10_000);
+    expect(picked(preview)).toBe("b");
+  });
+
+  it("asks a 4K server that didn't answer in time once more while the film plays", async () => {
+    let asked = 0;
+    const answers: SessionDeps["probe"] = async (c) => {
+      if (c.providerId !== "b") return { ...c, probe: { ok: true, latencyMs: 50, quality: 1080 } };
+      return ++asked < times ? { ...c, probe: { ok: false, latencyMs: 5000, error: "timeout" } } : { ...c, probe: { ok: true, latencyMs: 100, quality: 2160 } };
+    };
+    let times = 2;
+    const two = () => make([hd("a"), provider("b", "external", [{ ...direct("b"), quality: 2160 }])], {}, { ...wants4k, probe: answers }).session;
+    const late = two();
+    late.start(3);
+    await tick(3000);
+    expect(picked(late)).toBe("a");
+    expect(asked).toBe(1);
+    plays(late);
+    await tick(1000);
+    expect(late.better4k()?.providerId).toBe("b");
+
+    // Once, and that's it.
+    [asked, times] = [0, 99];
+    const never = two();
+    never.start(3);
+    await tick(3000);
+    plays(never);
+    await tick(10_000);
+    expect(asked).toBe(2);
+    expect(never.getSnapshot().uhd).toBe("none");
+  });
+
+  /* 6: a 1080p server chosen by hand once beat 4K ever after */
+
+  const chose = (req: PlaybackRequest, quality: number) => recordPlayback(req, { ...direct("a"), quality, probe: { ok: true, latencyMs: 50, quality } }, true, { manual: true });
+  const episode = (n: number): PlaybackRequest => ({ media: { key: "tmdb:tv:7", kind: "tv", title: "Show", overview: "", genres: [] }, season: 1, episode: n });
+  /** Server `a` played the episodes before this one without trouble; `b`, with the 4K, is new and a second slower. */
+  const nextEpisode = (quality = 1080) => {
+    const check = checker({ a: { ms: 50, quality }, b: { ms: 1200, quality: 2160 } });
+    return new SourceSession(episode(2), { providers: [hd("a"), provider("b", "external", [{ ...direct("b"), quality: 2160 }])], ...wants4k, probe: check.run, capture: check.run, confirm: async () => ({ ok: true }) });
+  };
+
+  it("prefers 4K to a 1080p server chosen by hand for another episode", async () => {
+    for (let i = 0; i < 6; i++) chose(episode(1), 1080);
+    const session = nextEpisode();
+    session.start(3);
+    await tick(2500);
+    expect(picked(session)).toBe("b");
+  });
+
+  it("keeps to the server chosen by hand for this very film, and to one that has this episode in 4K as well", async () => {
+    for (let i = 0; i < 6; i++) chose(request(), 1080);
+    const film = make([hd("a"), provider("b", "external", [{ ...direct("b"), quality: 2160 }])], { a: { ms: 50 }, b: { ms: 200, quality: 2160 } }, wants4k).session;
+    film.start(3);
+    await tick(1500);
+    expect(picked(film)).toBe("a");
+    plays(film);
+    // Another one in 4K is worth telling about, but theirs isn't taken away.
+    expect(film.byHand(candKey(film.getSnapshot().pick!))).toBe(true);
+
+    for (let i = 0; i < 6; i++) chose(episode(1), 2160);
+    const show = nextEpisode(2160);
+    show.start(3);
+    await tick(2500);
+    expect(picked(show)).toBe("a");
+  });
+
+  /* 7 is the player's: src/player/moveOver.test.ts */
+
+  it("offers only a 4K stream that is this title and has proved itself", async () => {
+    const confirm = vi.fn(async (c: StreamCandidate) => (c.providerId === "dead" ? { ok: false, error: "segment HTTP 403" } : { ok: true }));
+    const identity = async (c: StreamCandidate) => ({ status: c.providerId === "wrong" ? "mismatch" : "match" }) as StreamIdentity;
+    const uhd = (id: string, ms: number) => provider(id, "external", () => sleep(ms).then(() => [{ ...direct(id), quality: 2160 }]));
+    const four = { quality: 2160, ms: 50 };
+    const { session } = make([hd("a"), uhd("wrong", 6500), uhd("dead", 6700), uhd("good", 7800)], { wrong: four, dead: four, good: four }, { ...wants4k, confirm, identity });
+    session.start(3);
+    await tick(6300);
+    plays(session);
+    await tick(1000);
+    expect(session.find("dead")?.probe?.ok).toBe(false);
+    expect(session.better4k()).toBeUndefined();
+    await tick(1500);
+    expect(session.better4k()?.providerId).toBe("good");
+    // The player tried it, and it was too slow here.
+    session.reject4k(candKey(session.better4k()!));
+    expect(session.better4k()).toBeUndefined();
+  });
+
+  it("looks for nothing more when 1080p or 720p is what the viewer asked for", async () => {
+    for (const preferredQuality of [1080, 720]) {
+      const { session, calls } = make([hd("a"), hd("b"), hd("c"), provider("vidfast", "embed", [embed("vidfast")])], {}, { settings: { ...getSettings(), preferredQuality } });
+      session.start(3);
+      await tick(600);
+      plays(session);
+      await tick(60_000);
+      expect(calls).toEqual(["a", "b", "c"]);
+      expect(session.getSnapshot().uhd).toBeUndefined();
+      expect(session.better4k()).toBeUndefined();
+    }
+  });
+
+  it("doesn't touch the viewer's accounts from a title page", async () => {
+    const unlock = vi.fn(async (c: StreamCandidate) => c);
+    const finds: boolean[] = [];
+    const debrid: SourceProvider = {
+      ...provider("stremio", "external", []),
+      sideEffectsOnLookup: () => true,
+      unlock,
+      find: async (_r, _s, _signal, ctx) => {
+        finds.push(!!ctx?.warm);
+        return ctx?.warm ? [] : [{ ...direct("stremio"), quality: 2160, locked: true, lockKey: "k" } as StreamCandidate];
+      },
+    };
+    const { session } = make([hd("a"), debrid], { a: { ms: 20 }, stremio: { ms: 50, quality: 2160 } }, wants4k);
+    session.start(1);
+    await tick(20_000);
+    expect(finds).toEqual([true]);
+    expect(unlock).not.toHaveBeenCalled();
+    session.want(3);
+    await tick(1000);
+    expect(finds).toEqual([true, false]);
+    expect(unlock).toHaveBeenCalledTimes(1);
   });
 });

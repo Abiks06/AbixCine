@@ -9,6 +9,7 @@ import { initStreamGateway, isUrlTokenExpired, native, playbackUrl, proxyUrl, un
 import { candKey, type StreamCandidate } from "../sources/types";
 import type { PlayerController } from "./controller";
 import { openDash } from "./openDash";
+import type { Warm } from "./moveOver";
 import { openHls, type HlsOptions } from "./openHls";
 import { openLocalFile } from "./openLocalFile";
 import { openTorrent } from "./openTorrent";
@@ -83,6 +84,16 @@ export class Attach {
     // A link that has run out is renewed first.
     if (c.pageUrl && isUrlTokenExpired(c.url) && !this.refreshedLately(c)) this.renew(c, "expired stream");
     else this.open(c);
+  }
+
+  /** The element already plays this stream, rehearsed beside the last one: take charge of it as it is. */
+  takeOver(w: Warm) {
+    if (!w.hls) {
+      this.plain = true;
+      this.onClose(followFileTracks(this));
+    }
+    this.watchPicture();
+    if (w.hls) openHls(this, w.hls.lib, w.url, this.source, { warm: { hls: w.hls.player, level: w.hls.level, initPts: w.hls.initPts } });
   }
 
   private open(target: StreamCandidate) {

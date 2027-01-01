@@ -101,6 +101,7 @@
 .screen.fit-cover video, .screen.fit-cover .enhance-canvas { object-fit: cover; }
 .screen.fit-fill video, .screen.fit-fill .enhance-canvas { object-fit: fill; }
 /* Hidden only once the upscaled picture has faded in over it, or the film dips to black. */
+.screen video.standby { opacity: 0; pointer-events: none; }
 .screen video.under { opacity: 0; transition: opacity 0s linear 400ms; }
 /* The title's picture, under the same shade as on the screen before, until the first frame. */
 .popen { position: absolute; inset: 0; z-index: 1; pointer-events: none; transition: opacity 480ms var(--ease), visibility 0s; }

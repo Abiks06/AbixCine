@@ -19,6 +19,7 @@ import { Attach } from "./attach";
 import { AudioTracks, type AudioTrackOption } from "./audioTracks";
 import { Conversion } from "./conversion";
 import type { Notify } from "./feedback";
+import { MoveOver, type Warm } from "./moveOver";
 import { bestVariant } from "./openDash";
 import { hasStarted, nextPhase, type Phase, type PhaseEvent } from "./phase";
 import { createStore } from "./store";
@@ -55,6 +56,10 @@ export interface PlayerSnapshot {
   attempt: number;
   /** Which <video> element this is: raised to replace one that froze. */
   videoGen: number;
+  /** A second element is wanted, unseen: another stream is tried out on it beside the film (moveOver.ts). */
+  standby: boolean;
+  /** A 4K stream that is ready, where changing to it is up to the viewer. */
+  offer4k: { key: string; name: string } | null;
   /** Paused before it played: the frame it waits on is there to look at. */
   still: boolean;
   /** Address of a web player, with the viewer's spot in it. */
@@ -174,6 +179,8 @@ export class PlayerController {
       sourceKey,
       attempt: 0,
       videoGen: 0,
+      standby: false,
+      offer4k: null,
       embedSrc: this.embedAddress(start),
       failure: null,
       checking: null,
@@ -199,6 +206,7 @@ export class PlayerController {
     window.addEventListener("message", this.onMessage);
     const progress = setInterval(this.reportProgress, PROGRESS_MS);
     const freeze = setInterval(this.watchFreeze, FREEZE_SAMPLE_MS);
+    const look = setInterval(this.mover.look, FREEZE_SAMPLE_MS);
     this.source = this.find(this.snap.sourceKey);
     this.open();
     return () => {
@@ -206,6 +214,7 @@ export class PlayerController {
       window.removeEventListener("message", this.onMessage);
       clearInterval(progress);
       clearInterval(freeze);
+      clearInterval(look);
       this.dispose();
     };
   }
@@ -226,8 +235,13 @@ export class PlayerController {
     if (!el) return;
     for (const [type, fn] of this.elementEvents) el.addEventListener(type, fn);
     this.awaitingElement = false;
-    if (this.live && !this.attach) this.openOnElement();
+    const warm = this.warm;
+    this.warm = null;
+    if (warm?.video === el && this.live) this.carryOn(warm);
+    else if (this.live && !this.attach) this.openOnElement();
   };
+  /** The same for the element another stream is tried out on. */
+  readonly setStandby = (el: HTMLVideoElement | null) => this.mover.setElement(el);
 
   /** Where the viewer is, in the film's own time, and how long it is. */
   position(): { time: number; duration: number } {
@@ -341,6 +355,13 @@ export class PlayerController {
     this.notify(`Now playing from ${c.providerName}${this.resumeAt > 5 ? ` at ${fmtTime(this.resumeAt)}` : ""}`);
     return true;
   }
+
+  /** The viewer wants the 4K that is ready. It isn't this server they chose, so it isn't remembered as such. */
+  readonly take4k = () => {
+    const key = this.snap.offer4k?.key;
+    this.mover.withdraw();
+    if (key) void this.switchServer(key, { auto: true });
+  };
 
   /** "Not playing right?": move to the next viable server (never ping-ponging back to failed ones). */
   readonly nextServer = async () => {
@@ -467,6 +488,7 @@ export class PlayerController {
   attach: Attach | null = null;
   readonly notify: Notify;
   readonly conversion = new Conversion(this);
+  readonly mover = new MoveOver(this);
   /** Where the next stream starts. */
   resumeAt = 0;
   /** Where the viewer asked to go, until the stream is there: a converted file takes a moment. */
@@ -556,6 +578,17 @@ export class PlayerController {
     return this.session.hasBackup(this.snap.sourceKey);
   }
 
+  /**
+   * The film goes on in `w`, which plays at the same spot on the element beside it. Raising
+   * `videoGen` makes that element the one on the page, and `setVideo` carries on from there.
+   */
+  takeOver(w: Warm) {
+    this.supersede();
+    this.warm = w;
+    this.session.carrySubtitles(this.snap.sourceKey, w.key);
+    this.store.set({ videoGen: this.snap.videoGen + 1, standby: false, sourceKey: w.key, source: this.session.get(w.key) ?? w.source });
+  }
+
   /** Open the same stream again, from `at` when given, paused if it was. */
   reopen(at?: number, opts: { paused?: boolean } = {}) {
     if (at != null) this.pendingSeek = at;
@@ -607,13 +640,14 @@ export class PlayerController {
       return;
     }
 
+    const back = this.mover.wayBack(deadKey);
     const blameAndSwitch = () => {
       this.proven.delete(deadKey);
       this.session.report(deadKey, false, { error: why || "won't play" });
       if (!this.backupReady()) this.notify(`Checking backup servers (${why})…`);
       // A rejected search counts as "nothing found": it must not leave the spinner up for good.
       void this.session
-        .failover(deadKey, ctl.signal)
+        .failover(deadKey, ctl.signal, ...(back ? [back] : []))
         .catch(() => null)
         .then((next) => {
           if (ctl.signal.aborted) return;
@@ -705,9 +739,59 @@ export class PlayerController {
     this.open();
   }
 
+  /** A stream that is playing already, until the page has put its element in place. */
+  private warm: Warm | null = null;
+
+  /** `open()` for a stream that plays already: the same clean start, without a stop. */
+  private carryOn(w: Warm) {
+    const { source } = this.snap;
+    const v = w.video;
+    if (!source) return;
+    const wasPaused = v.paused;
+    this.run += 1;
+    this.watchdog.clear();
+    this.identity = `${w.key}::`;
+    this.sameStream = false;
+    this.openedUrl = source.url;
+    this.localPath = undefined;
+    this.pendingSeek = null;
+    this.durationBefore = this.knownDuration;
+    this.knownDuration = 0;
+    this.keepPaused = this.carryPaused = this.held = false;
+    this.gatewayFailedFor = null;
+    this.freeze = createFreezeWatch();
+    this.audio.carryOver();
+    this.text.reset();
+    this.store.set({
+      ...UNKNOWN,
+      phase: "playing",
+      paused: wasPaused,
+      failure: null,
+      duration: v.duration,
+      videoWidth: v.videoWidth || undefined,
+      videoHeight: v.videoHeight || undefined,
+      audioTrack: -1,
+      manifestReady: false,
+      streamSubs: [],
+      nativeSubs: [],
+    });
+    // Its picture was there this long after it was asked for.
+    this.openedAt = performance.now() - w.startMs;
+    this.applySound();
+    this.attach = new Attach(this, v, source, this.run, false);
+    this.attach.takeOver(w);
+    // Sound coming on may make the browser stop it.
+    if (!wasPaused && v.paused) this.play();
+    this.playhead.set(v.currentTime);
+    this.showBuffered(v);
+    this.onFrame();
+    this.notify(`Now in 4K · ${source.providerName}`);
+  }
+
   /** Opens the current source, ending whatever was open. */
   private open() {
     const { source, sourceKey } = this.snap;
+    this.mover.stop();
     this.closeAttach();
     this.run += 1;
     this.watchdog.clear();
@@ -796,6 +880,7 @@ export class PlayerController {
 
   private dispose() {
     if (this.isEmbed) this.saveNow();
+    this.mover.close();
     this.live = false;
     this.watchdog.clear();
     this.closeAttach();
@@ -907,6 +992,7 @@ export class PlayerController {
     this.notify(quieter ? "Playback froze again · restarting it without sound effects" : "Playback froze · restarting it here");
     dropAudioContext();
     this.awaitingElement = true;
+    this.mover.stop();
     this.store.set({ videoGen: this.snap.videoGen + 1 });
     this.reopen();
   };
@@ -923,6 +1009,8 @@ export class PlayerController {
     if (this.isEmbed) logPlayback(playbackLogLine("playing", c, { afterMs }));
     const v = this.isEmbed ? null : this.video.current;
     const a = this.attach;
+    // The film has only just begun: it comes before any search.
+    this.mover.ease();
     this.session.report(key, true, {
       latencyMs: Math.max(1, Math.round(afterMs)),
       // By width too: a widescreen 1920×800 film is 1080p, not "800p".
