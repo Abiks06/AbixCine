@@ -67,6 +67,42 @@ test("the panels open one after the other while the film plays on", async ({ pag
   expect(world.errors).toEqual([]);
 });
 
+test("upscaling starts, shows the original beside it, and goes on when its setting changes", async ({ page, world }) => {
+  await play(page);
+  await wake(page);
+  await page.getByRole("button", { name: /Test Addon/ }).click();
+  const panel = page.locator(".psheet.open");
+  await panel.getByRole("tab", { name: "Picture" }).click();
+  await panel.getByRole("button", { name: /^Films and series/ }).click();
+  const upscaled = page.locator(".enhance-canvas");
+  await expect(upscaled).toHaveClass(/\bon\b/, { timeout: 15_000 });
+  await expect(video(page)).toHaveCSS("opacity", "0");
+
+  // Left of the line is the film itself: it has to be there to be compared with.
+  await panel.getByRole("button", { name: /^Before and after/ }).click();
+  await expect(video(page)).toHaveCSS("opacity", "1");
+  await panel.getByRole("button", { name: /^Before and after/ }).click();
+  await expect(video(page)).toHaveCSS("opacity", "0");
+
+  // Every view is drawn at the window's own pixels, so the browser never stretches it.
+  const sizes = () =>
+    upscaled.evaluate((c: HTMLCanvasElement) => {
+      const box = c.parentElement!.getBoundingClientRect();
+      return { drawn: [c.width, c.height], window: [Math.round(box.width * devicePixelRatio), Math.round(box.height * devicePixelRatio)] };
+    });
+  await panel.getByRole("button", { name: "Fill", exact: true }).click();
+  await expect.poll(async () => { const s = await sizes(); return s.drawn.join() === s.window.join(); }).toBe(true);
+  await expect(upscaled).toHaveClass(/\bon\b/);
+  await panel.getByRole("button", { name: "Fit", exact: true }).click();
+
+  // Started again here, which the graphics chip once refused.
+  await panel.getByRole("button", { name: /^Ease off/ }).click();
+  await page.waitForTimeout(1500);
+  await expect(upscaled).toHaveClass(/\bon\b/);
+  await expect(panel).not.toContainText("Not possible here");
+  expect(world.errors).toEqual([]);
+});
+
 test("Space pauses after the Fullscreen button was used, and leaves fullscreen alone", async ({ page, world }) => {
   await play(page);
   await wake(page);

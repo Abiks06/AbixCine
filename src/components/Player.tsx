@@ -203,6 +203,7 @@ export function Player(props: Props) {
     videoGen: s.videoGen,
     isEmbed,
     preparingLocal: preparing === "local",
+    fit: videoFit,
     statsActive: sheet === "picture" || quick === "picture",
     flash: pc.notify,
   });
@@ -387,11 +388,11 @@ export function Player(props: Props) {
         ) : (
           <>
             {settings.cinemaGlow && <Ambilight video={pc.video} playing={playing} />}
-            <video key={s.videoGen} ref={pc.setVideo} playsInline crossOrigin="anonymous" className={enh.enhancing === "on" ? "under" : ""} />
+            <video key={s.videoGen} ref={pc.setVideo} playsInline crossOrigin="anonymous" className={enh.showing && !enh.comparing ? "under" : ""} />
             <canvas
-              key={`${enh.enhance}:${enh.attempt}:${cur?.url ?? ""}`}
+              key={enh.canvasKey}
               ref={canvas}
-              className={`enhance-canvas ${enh.enhancing === "on" ? "on" : ""}`}
+              className={`enhance-canvas ${enh.showing ? "on" : ""}`}
               style={enh.comparing ? { clipPath: `inset(0 0 0 ${enh.compareAt}%)` } : undefined}
               aria-hidden
             />

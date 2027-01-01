@@ -923,7 +923,7 @@ export function Settings() {
             </button>
           )}
         </div>
-        <p className="muted">Picture enhancement uses <a href="https://github.com/bloc97/Anime4K" target="_blank" rel="noreferrer">Anime4K</a> by bloc97 (MIT), through its WebGPU port.</p>
+        <p className="muted">Upscaling builds on <a href="https://github.com/GPUOpen-Effects/FidelityFX-FSR" target="_blank" rel="noreferrer">FidelityFX Super Resolution 1</a> by AMD (MIT) and the 2× network of <a href="https://github.com/bloc97/Anime4K" target="_blank" rel="noreferrer">Anime4K</a> by bloc97 (MIT).</p>
       </section>
       </div>
     </div>

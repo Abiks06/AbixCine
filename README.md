@@ -89,7 +89,7 @@ Tests: `cd server && npm test` (uses the embedded database unless `DATABASE_URL`
 
 ## Picture enhancement
 
-The player's Picture panel runs [Anime4K](https://github.com/bloc97/Anime4K) through its WebGPU port on streams AbixCine decodes itself (local files, Jellyfin, direct links): Clarity for films and series, Modes A/B/C and A+A for anime. Online servers play in their own cross-origin player, so they get a colour/contrast "Vivid" look instead.
+The player's Picture panel upscales streams AbixCine decodes itself (local files, Jellyfin, direct links) with its own WebGPU pipeline (`src/lib/upscale`). There are two modes, "Films and series" and "Anime", which differ in how strongly they sharpen. Each runs at a light level (edge-adaptive enlarging and contrast-adaptive sharpening after [AMD FSR 1](https://github.com/GPUOpen-Effects/FidelityFX-FSR)) or a full one (with the 2× network of [Anime4K](https://github.com/bloc97/Anime4K), without the steps that redraw a picture as line art), depending on what the graphics chip has room for. A video that already fills the window is left as it is. Online servers play in their own cross-origin player, so they get a colour/contrast "Vivid" look instead.
 
 ## Adding a source
 

@@ -225,7 +225,7 @@ export function QuickMenu({
           <div className="ps-label">Upscaling</div>
           <EnhanceStatusNote enhance={enh.enhance} enhancing={enh.enhancing} enhError={enh.enhError} enhStats={enh.enhStats} strain={enh.strain} onRetry={enh.retryEnhance} />
           <div className="opt-list">
-            {ENHANCE_MODES.filter((m) => !m.heavy || m.id === enh.enhance).map((m) => (
+            {ENHANCE_MODES.map((m) => (
               <button key={m.id} className={`opt ${enh.enhance === m.id ? "on" : ""}`} aria-pressed={enh.enhance === m.id} title={m.hint} onClick={() => enh.pickEnhance(m.id)}>
                 <span>{m.name}</span>
               </button>
