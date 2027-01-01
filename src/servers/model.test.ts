@@ -212,6 +212,15 @@ describe("servers: in words", () => {
     expect(summary(snapOf([], { offline: true, lanes: [lane("a", "empty", { error: "offline" })] }))).toBe("You're offline. Files on this PC still play.");
     expect(summary(snapOf([a], { awaitingChoice: "b", busy: true, lanes: [lane("a", "found"), lane("b", "searching", { name: "Mine" })] }))).toBe("Waiting for Mine, your choice for this show.");
   });
+
+  it("says that 4K is being looked for, and that it wasn't found", () => {
+    const a = cand("a");
+    const summary = (over: Partial<SessionSnapshot>, list = [a]) => look(snapOf(list, { pick: a, ...over })).summary;
+    expect(summary({ uhd: "looking", busy: true })).toBe("1 server ready, still looking for 4K.");
+    expect(summary({ uhd: "none" })).toBe("1 server ready. Looked for 4K and found none.");
+    expect(summary({ uhd: "none" }, [a, failed("b", "timeout", { quality: 2160 })])).toBe("1 server ready. Looked for 4K and found none that plays well here.");
+    expect(summary({ uhd: "found" })).toBe("1 server ready.");
+  });
 });
 
 describe("servers: staying put", () => {

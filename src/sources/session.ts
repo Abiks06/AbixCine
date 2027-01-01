@@ -1,20 +1,26 @@
 import { getDownloadQuality, getSettings, type Settings } from "../lib/settings";
 import { findDownloadedEntries, onDownloadsChanged } from "../lib/downloads";
 import { checkReachable, isKnownOffline, onReachabilityChange } from "../lib/connectivity";
+import { SEARCH_LIMIT_MS } from "../lib/serverSearch";
 import { reqKey, type PlaybackRequest } from "../lib/types";
 import {
+  chance4k,
   chosenServer,
+  getHealth,
   isCircuitOpen,
   isStaleStreamUrl,
   lastPick,
   lookupTimeout,
+  pickedForThis,
   recentlyFailed,
+  record4k,
   recordLookup,
   recordLookupFailure,
   recordPlayback,
   recordProbe,
   rememberedSize,
   rememberSize,
+  usualAnswerMs,
 } from "./health";
 import { checkStreamIdentity, expectedRuntime, identityApplies, judgeRuntime, type RuntimeExpectation } from "./identity";
 import { isBelowHd, isBelowWanted, isOwnSource, STARVED } from "./hd";
@@ -55,6 +61,8 @@ import { shareKey, type SourceProvider, type StreamCandidate, type StreamIdentit
  *     A stream known to be below 720p only counts once nothing else is left to try. One below the
  *     quality the viewer asked for (720p instead of 1080p) waits a few seconds for a fuller one.
  *  5. Backups keep being checked quietly until `want` ready streams exist, so failover is instant.
+ *  6. For a viewer who asks for 4K, a pick that isn't 4K doesn't end the search: see `seeking4k`. What
+ *     it finds replaces the pick until something plays, and after that the player moves over to it.
  */
 
 export type LaneStatus = "searching" | "found" | "empty" | "error" | "timeout";
@@ -106,6 +114,8 @@ export interface SessionSnapshot {
   offline?: boolean;
   /** Servers not asked, because what is here already is enough (a saved file, or the anime servers): id and name. */
   notAsked?: ReadonlyMap<string, string>;
+  /** For a viewer who asks for 4K: it is still being looked for, it is there, or no server had it. */
+  uhd?: "looking" | "found" | "none";
 }
 
 export interface SessionDeps {
@@ -159,8 +169,23 @@ const FULLER_GRACE_MS = 6000;
 const PREVIEW_WANT = 2;
 /** The viewer prefers 4K and a 4K stream is still being checked: worth more than a blink. */
 const UHD_GRACE_MS = 2500;
-/** The same for a 4K server that needs several requests in a row to answer: 4 to 7 seconds, measured. */
-const UHD_SLOW_GRACE_MS = 6000;
+/** A server whose usual pace is known gets that long and a bit, but nobody waits longer than this. */
+const UHD_MOST_MS = 6000;
+/** One that hardly ever has 4K is waited for only if it is quick: this long at most if it always had it. */
+const UHD_WORTH_MS = 12_000;
+/** What is known of a server's pace before it was ever measured: several requests in a row, 4 to 7 s. */
+const UHD_FIRST_PACE: Record<string, number> = { cinejoy: 5600 };
+/** A 4K stream's first piece is several times the size: beside a stream that is there, it gets this long. */
+const CONFIRM_4K_MS = 8000;
+/** Pages opened at once to look for 4K: while a film plays, and while nobody is watching. */
+const UHD_PAGES_PLAYING = 1;
+const UHD_PAGES_IDLE = 2;
+/** The same for streams that only need a request or two. */
+const UHD_CHECKS_PLAYING = 2;
+/** A page that gives 4K less often than this isn't opened to look for it. */
+const UHD_MIN_CHANCE = 0.015;
+/** One this likely is left to finish when the stream to play has been picked meanwhile. */
+const UHD_LIKELY = 0.25;
 /** Extra head start given to the user's local library before committing to an online stream. */
 const LOCAL_GRACE_MS = 2500;
 /** ...unless it is the server the viewer chose by hand for this show, which gets a real chance. */
@@ -198,6 +223,9 @@ const isLocalProvider = (id?: string) => id === "local" || id === "downloads";
 const isOffline = () => typeof navigator !== "undefined" && navigator.onLine === false;
 const isEmbed = (c: StreamCandidate) => c.kind === "embed";
 const isMagnet = (c: StreamCandidate) => /^magnet:/i.test(c.url);
+const sizeOf = (c: StreamCandidate) => c.probe?.quality ?? c.quality;
+/** 4K, more than in name, and in a format this PC can show. */
+const is4k = (c: StreamCandidate) => (sizeOf(c) ?? 0) >= 2160 && (c.probe?.thin ?? 0) < STARVED && (c.formatPenalty ?? 0) < 60;
 /** Probably a different title: plays, but nowhere near the catalog runtime. */
 const isSuspect = (c: StreamCandidate) => c.identity?.status === "mismatch";
 /** Ready, not another title, and not already token-expired. */
@@ -227,11 +255,6 @@ const foundByExactId = (c: StreamCandidate) => EXACT_ID_PROVIDERS.has(c.provider
 const ANIME_FIRST_IDS = new Set([...ANIME_ONLY_DIRECT_IDS, "vidnest", "vidlink"]);
 /** The viewer's own files, server, addons and plugins are never held back. */
 const OWN_IDS = new Set(["jellyfin", "stremio", "plugins"]);
-/** Providers that routinely serve 4K and are worth waiting for when 4K was requested. */
-const UHD_CAPABLE_PROVIDERS = new Set(["jellyfin", "stremio", "flixnest", "cinejoy"]);
-const UHD_SLOW_PROVIDERS = new Set(["cinejoy"]);
-/** Pages that have been seen to give 4K: opened first when all servers are looked through for it. */
-const UHD_PAGES = new Set(["vidfast", "vidcore", "vidnest"]);
 /** How long the anime servers get before the rest are asked as well. */
 const WAVE_MS = 4000;
 /** This many ready streams from the anime servers is enough: one to play, one to fall back on. */
@@ -245,6 +268,7 @@ const TIER_READY = 2;
 
 type Inflight = {
   ctl: AbortController;
+  at: number;
   promise: Promise<StreamCandidate>;
   user: boolean;
   capture: boolean;
@@ -254,10 +278,14 @@ type Inflight = {
   waiters?: number;
   /** A `verify()` caller without a signal is waiting: never cancel on another caller's abort. */
   pinned?: boolean;
+  /** A page opened only to look for 4K: having enough other streams is no reason to stop it. */
+  for4k?: boolean;
 };
 
 /** Errors from a shared dependency (e.g. enc-dec.app) that say nothing about the provider itself. */
 const isDependencyOutage = (e: unknown) => (e as { dependencyOutage?: unknown } | null)?.dependencyOutage === true;
+
+type Confirmed = Awaited<ReturnType<SessionDeps["confirm"]>>;
 
 /** Which session a snapshot came from, so a list drawn from one can ask a server again. */
 const owners = new WeakMap<SessionSnapshot, SourceSession>();
@@ -283,6 +311,8 @@ export class SourceSession {
   private warmLookups = new Set<string>();
   private autoByProvider = new Map<string, number>();
   private lookupsPending = 0;
+  /** When each server was asked. */
+  private askedAt = new Map<string, number>();
 
   private target = 1;
   private pickKey?: string;
@@ -355,6 +385,21 @@ export class SourceSession {
 
   /** Some servers were skipped or failed while the viewer was offline (see SessionSnapshot.offline). */
   private offlineHit = false;
+
+  /** The search for 4K beside a pick that isn't: not begun, going on, or finished without. */
+  private hunt: "idle" | "on" | "over" = "idle";
+  private huntTimer?: ReturnType<typeof setTimeout>;
+  /** The stream that was picked has had its time to start: pages may be opened beside it. */
+  private huntPages = false;
+  private huntPagesTimer?: ReturnType<typeof setTimeout>;
+  /** The film that plays needs the connection for itself. */
+  private easedOff = false;
+  /** The 4K stream whose first piece is being fetched beside the pick. */
+  private proving?: string;
+  /** 4K streams that were too slow, or that the player couldn't move to. */
+  private rejected4k = new Set<string>();
+  /** What was noted this session about each server: did it have this title in 4K? */
+  private votes4k = new Map<string, boolean>();
 
   constructor(req: PlaybackRequest, deps: Partial<SessionDeps> = {}) {
     this.req = req;
@@ -440,6 +485,7 @@ export class SourceSession {
       awaitingChoice: this.awaitingChoice,
       ...(this.offlineHit ? { offline: true } : {}),
       ...(this.deferredRemote.length ? { notAsked: new Map(this.deferredRemote.map((p) => [p.id, p.name])) } : {}),
+      ...this.outlook4k(),
     };
     owners.set(this.snap, this);
   }
@@ -450,6 +496,7 @@ export class SourceSession {
     if (this.lookupsPending > 0 || this.inflight.size > 0 || this.confirming || this.identityInflight.size > 0) return true;
     if (this.backgroundStopped) return false;
     if (this.waveTimer && this.waveShort()) return true;
+    if (this.hunt === "on" && this.seeking4k()) return true;
     if (this.directQueue.length > 0 && this.autoDirect < AUTO_DIRECT_CHECKS && (this.readyCount() < Math.max(this.target, 1) || !this.hasFull())) return true;
     return this.captureQueue.length > 0 && this.readyCount() < this.target && !this.backupsHeld;
   }
@@ -521,7 +568,7 @@ export class SourceSession {
     this.disposed = true;
     this.cancelPendingCommit();
     this.root.abort();
-    for (const t of [this.holdTimer, this.graceTimer, this.hedgeTimer, this.backupTimer, this.idleTimer, this.waveTimer, ...this.secondLooks]) clearTimeout(t);
+    for (const t of [this.holdTimer, this.graceTimer, this.hedgeTimer, this.backupTimer, this.idleTimer, this.waveTimer, this.huntTimer, this.huntPagesTimer, ...this.secondLooks]) clearTimeout(t);
     this.inflight.clear();
     this.identityInflight.clear();
     this.listeners.clear();
@@ -765,7 +812,10 @@ export class SourceSession {
     if (n >= 6 && this.started && this.deferredRemote.length) this.launchDeferredRemote(false);
     if (n > 1 && this.started && this.warmLookups.size) this.activateWarmLookups();
     if (n > this.target) {
+      const played = this.target <= PREVIEW_WANT && n > PREVIEW_WANT;
       this.target = n;
+      // From looking at a title to watching it: the time to look starts again, for what is left.
+      if (played && this.pickKey) this.look4k(true);
       if (this.started) {
         const pickedIsLocal = !!(this.pickKey && isLocalProvider(this.cands.get(this.pickKey)?.providerId));
         if (pickedIsLocal && n < Number.MAX_SAFE_INTEGER) {
@@ -942,6 +992,7 @@ export class SourceSession {
     if (warm) this.warmLookups.add(p.id);
     const { ctl, cleanup } = linkSignal(this.root.signal);
     const t0 = performance.now();
+    this.askedAt.set(p.id, t0);
     // Asked while it rests (nobody else had it, or the viewer wanted to): failing again is no news.
     const resting = isCircuitOpen(p.id);
     const mine = this.foundBy.get(p.id) ?? new Set<string>();
@@ -996,6 +1047,8 @@ export class SourceSession {
     if (count) failure = undefined;
     const lane = this.lanes.get(p.id)!;
     this.lanes.set(p.id, failure ? { ...lane, ...failure } : { ...lane, status: count ? "found" : "empty", count, error: undefined });
+    // Without the title it has no 4K either: a server that seldom has anything isn't worth a wait.
+    if (!failure && !count && !warm) this.vote4k(p.id, false);
 
     this.lookupsPending--;
     this.pump();
@@ -1038,6 +1091,222 @@ export class SourceSession {
     return !!pinned?.manual && pinned.providerId === c.providerId;
   }
 
+  /** Did the viewer choose this server themselves, now or earlier for this show? */
+  byHand(key: string) {
+    const c = this.cands.get(key);
+    return !!c && (this.manual.has(key) || this.chosenForShow(c));
+  }
+
+  /* ------------------------------------------------------ looking for 4K */
+
+  private get wants4k() {
+    return this.s.preferredQuality >= 2160;
+  }
+
+  private chance(c: Pick<StreamCandidate, "providerId">) {
+    return chance4k(c.providerId, this.req.media.kind);
+  }
+
+  /** Not checked yet, and it may be 4K. */
+  private could4k(c: StreamCandidate | undefined) {
+    return !!c && !c.probe && (c.quality == null ? !isEmbed(c) || this.chance(c) >= UHD_MIN_CHANCE : c.quality >= 2160);
+  }
+
+  /** The best 4K stream whose first piece has been fetched: as sure as it gets without playing it. */
+  private proven4k(): StreamCandidate | undefined {
+    let best: StreamCandidate | undefined;
+    for (const [k, c] of this.cands) {
+      if (!is4k(c) || !isUsable(c) || isEmbed(c) || c.otherAudio || this.tier(c) !== TIER_READY) continue;
+      if (this.needsConfirm(c) || this.identityInflight.has(k) || this.rejected4k.has(k)) continue;
+      if (!best || (c.score ?? 0) > (best.score ?? 0)) best = c;
+    }
+    return best;
+  }
+
+  /** A pick is there, it isn't the 4K that was asked for, and none has turned up since. */
+  private seeking4k() {
+    const pick = this.wants4k && this.hunt !== "over" && this.pickKey ? this.cands.get(this.pickKey) : undefined;
+    return !!pick && !isOwnSource(pick.providerId) && !is4k(pick) && !this.proven4k();
+  }
+
+  /**
+   * The pick isn't 4K: go on looking beside it, for a limited time. Checks go on at once. Pages are
+   * opened only once the stream that was picked has had its time to start, and never for anime, which
+   * hardly exists in 4K.
+   */
+  private look4k(again = false) {
+    if (again && this.hunt !== "idle") {
+      this.hunt = "idle";
+      this.huntPages = false;
+    }
+    if (this.hunt !== "idle" || this.isAnime() || this.backgroundStopped || !this.seeking4k()) return;
+    this.hunt = "on";
+    clearTimeout(this.huntTimer);
+    this.huntTimer = setTimeout(() => this.endHunt(), SEARCH_LIMIT_MS);
+    clearTimeout(this.huntPagesTimer);
+    if (this.target <= PREVIEW_WANT) this.huntPages = true;
+    else
+      this.huntPagesTimer = setTimeout(() => {
+        this.huntPages = true;
+        this.pump();
+      }, BACKUP_DELAY_MS);
+  }
+
+  private endHunt() {
+    if (this.hunt !== "on") return;
+    this.hunt = "over";
+    clearTimeout(this.huntTimer);
+    clearTimeout(this.huntPagesTimer);
+    for (const f of this.inflight.values()) if (f.capture && f.for4k && !f.user) f.ctl.abort();
+    this.changed();
+  }
+
+  /** May a page be opened only to see whether it has 4K? */
+  private mayOpenFor4k() {
+    if (this.hunt !== "on" || !this.huntPages || this.lineBusy() || this.proving) return false;
+    // In the player, not before the film is on screen.
+    return (!!this.playedKey || this.target <= PREVIEW_WANT) && this.seeking4k() && !this.unproven4k();
+  }
+
+  /** A 4K stream that passed its check, but whose first piece hasn't been fetched (or didn't come in time). */
+  private unproven4k(): StreamCandidate | undefined {
+    let best: StreamCandidate | undefined;
+    for (const [k, c] of this.cands) {
+      if (!is4k(c) || !isUsable(c) || isEmbed(c) || c.otherAudio || isBelowHd(c) || this.rejected4k.has(k) || this.deadStreams.has(streamOf(c))) continue;
+      if (!this.needsConfirm(c) && !this.slow.has(k)) continue;
+      if (!best || (c.score ?? 0) > (best.score ?? 0)) best = c;
+    }
+    return best;
+  }
+
+  /** A 4K stream that didn't answer its first check in time, which says nothing about it: worth asking once more. */
+  private unanswered4k(): StreamCandidate | undefined {
+    for (const [k, c] of this.cands) {
+      if ((c.quality ?? 0) < 2160 || c.probe?.ok !== false || !SOFT_CONFIRM_ERRORS.test(c.probe.error ?? "")) continue;
+      if (!isEmbed(c) && !c.locked && !this.lookedAgain.has(k) && !this.rejected4k.has(k) && !this.deadStreams.has(streamOf(c))) return c;
+    }
+    return undefined;
+  }
+
+  /** Fetch the first piece of a 4K stream beside the pick, with the time that takes. Then see whether anything is left to do. */
+  private tend4k() {
+    if (this.disposed || this.backgroundStopped || !this.seeking4k()) return;
+    // In the player, not before the film is on screen, and not while it is short of buffer.
+    const may = !this.proving && !this.lineBusy() && (this.target <= PREVIEW_WANT || !!this.playedKey);
+    const next = may ? this.unproven4k() : undefined;
+    if (next) return this.prove4k(candKey(next));
+    const late = may && this.hunt === "on" ? this.unanswered4k() : undefined;
+    if (late) {
+      this.lookedAgain.add(candKey(late));
+      this.directQueue.push(candKey(this.put({ ...late, probe: undefined })));
+      return this.pump();
+    }
+    if (this.hunt === "on" && !this.left4k()) this.endHunt();
+  }
+
+  /** Is there still a server that could turn out to have it? */
+  private left4k() {
+    if (this.lookupsPending > 0 || this.proving || this.identityInflight.size > 0 || this.unproven4k() || this.unanswered4k()) return true;
+    for (const k of this.inflight.keys()) if (this.could4k(this.cands.get(k))) return true;
+    if (this.autoDirect < AUTO_DIRECT_CHECKS && this.directQueue.some((k) => this.could4k(this.cands.get(k)))) return true;
+    return this.captureQueue.some((k) => this.could4k(this.cands.get(k)));
+  }
+
+  private prove4k(key: string) {
+    const c = this.cands.get(key)!;
+    this.proving = key;
+    const { ctl, cleanup } = linkSignal(this.root.signal);
+    const timer = setTimeout(() => ctl.abort(), CONFIRM_4K_MS);
+    void this.firstPiece(c, ctl.signal).then((res) => {
+      clearTimeout(timer);
+      cleanup();
+      if (this.disposed) return;
+      this.proving = undefined;
+      const cur = this.cands.get(key);
+      if (cur?.probe?.ok && cur.url === c.url) {
+        this.confirmed.add(key);
+        if (res.ok) {
+          this.slow.delete(key);
+          this.proved(cur, res);
+        } else if (this.isUnsure(res, ctl.signal)) {
+          this.slow.add(key);
+          this.slowAt ??= performance.now();
+          this.rejected4k.add(key);
+        } else this.fell(cur, res.error);
+      }
+      this.evaluate();
+      this.pump();
+      this.changed();
+    });
+  }
+
+  /**
+   * A 4K stream to go on with instead of the smaller one that is playing: this title as far as anyone
+   * can tell, and its first piece has arrived. Whether the line and this PC can carry it, the player finds out.
+   */
+  better4k(): StreamCandidate | undefined {
+    const now = this.wants4k && this.playedKey ? this.cands.get(this.playedKey) : undefined;
+    return now && !isOwnSource(now.providerId) && !is4k(now) ? this.proven4k() : undefined;
+  }
+
+  /** The player couldn't move to this one: look for another, while there is time. */
+  reject4k(key: string) {
+    this.rejected4k.add(key);
+    this.pump();
+    this.changed();
+  }
+
+  /** The film that plays is short of buffer, whichever search it came from: the next episode's waits for it too. */
+  private lineBusy() {
+    return this.easedOff || [...sessions.values()].some((s) => s.easedOff && !!s.playedKey && s.refs > 0);
+  }
+
+  /** The film that plays is short of buffer (or has enough again): nothing new is opened beside it meanwhile. */
+  easeOff(on: boolean) {
+    if (this.easedOff === on) return;
+    this.easedOff = on;
+    if (on) return;
+    this.pump();
+    for (const s of sessions.values()) if (s !== this && s.hunt === "on") s.pump();
+  }
+
+  /** For the same film on another server: the subtitle files that came with the old stream go along. */
+  carrySubtitles(from: string, to: string) {
+    const extra = this.cands.get(from)?.subtitles ?? [];
+    const c = this.cands.get(to);
+    if (!c || !extra.length) return;
+    const own = c.subtitles ?? [];
+    const more = extra.filter((t) => t.streamIndex == null && !t.url.startsWith("embedded://") && !own.some((o) => o.url === t.url));
+    if (!more.length) return;
+    this.put({ ...c, subtitles: [...own, ...more] });
+    this.changed();
+  }
+
+  /**
+   * Remember whether this server had the title in 4K, once per search. `seen` is what a stream turned
+   * out to be; without it, a server that has nothing left to check and only smaller streams said no.
+   */
+  private vote4k(providerId: string, seen?: boolean) {
+    if (!this.wants4k || isOwnSource(providerId)) return;
+    let gave = seen;
+    if (gave == null && !this.hasPendingFor(providerId, "")) {
+      const works = [...this.cands.values()].filter((c) => c.providerId === providerId && isUsable(c));
+      if (works.some((c) => sizeOf(c)) && !works.some(is4k)) gave = false;
+    }
+    const before = this.votes4k.get(providerId);
+    if (gave == null || gave === before) return;
+    this.votes4k.set(providerId, gave);
+    record4k(providerId, this.req.media.kind, gave, before != null);
+  }
+
+  private outlook4k(): Pick<SessionSnapshot, "uhd"> {
+    const pick = this.wants4k && this.pickKey ? this.cands.get(this.pickKey) : undefined;
+    if (!pick || isOwnSource(pick.providerId)) return {};
+    if (is4k(pick) || this.proven4k()) return { uhd: "found" };
+    if (this.hunt === "over") return { uhd: "none" };
+    return this.hunt === "on" && !this.backgroundStopped ? { uhd: "looking" } : {};
+  }
+
   /** Every server has answered and every check has run: what is ready now is all there is. */
   private nothingLeft() {
     return !this.waveHeld && this.settled();
@@ -1067,12 +1336,12 @@ export class SourceSession {
     return this.directQueue.some((k) => isLocalProvider(this.cands.get(k)?.providerId));
   }
 
-  private takeBest(queue: string[], eligible?: (c: StreamCandidate) => boolean) {
+  private takeBest(queue: string[], eligible?: (c: StreamCandidate) => boolean, rank = (c: StreamCandidate) => this.rankOf(c)) {
     let bi = -1;
     let best = -Infinity;
     for (let i = 0; i < queue.length; i++) {
       const c = this.cands.get(queue[i]);
-      const r = c && (!eligible || eligible(c)) ? this.rankOf(c) : -Infinity;
+      const r = c && (!eligible || eligible(c)) ? rank(c) : -Infinity;
       if (r > best) {
         best = r;
         bi = i;
@@ -1089,7 +1358,6 @@ export class SourceSession {
     if (!this.heldQueue.length || this.disposed || this.backgroundStopped) return false;
     const wants = new Set([this.s.preferredQuality]);
     if (this.target >= Number.MAX_SAFE_INTEGER) wants.add(getDownloadQuality(this.s));
-    const sizeOf = (c: StreamCandidate) => c.probe?.quality ?? c.quality;
     let queued = false;
     for (const want of wants) {
       const held = this.heldQueue.flatMap((k) => this.cands.get(k) ?? []);
@@ -1127,27 +1395,32 @@ export class SourceSession {
     const wantMore = () => this.readyCount() < this.target;
     const needLocal = () => !this.playedKey && this.hasQueuedLocal();
     const directWanted = () => this.autoDirect < AUTO_DIRECT_CHECKS && (!this.pickKey || wantMore() || !this.hasFull());
+    // Enough to play, but none of it the 4K that was asked for: only what may be 4K is checked then.
+    const maybe4k = () =>
+      this.autoDirect < AUTO_DIRECT_CHECKS &&
+      (!this.playedKey || this.running(false) < UHD_CHECKS_PLAYING) &&
+      this.seeking4k() &&
+      this.directQueue.some((k) => this.could4k(this.cands.get(k)));
 
     // Direct streams: cheap, so check them as they arrive, best first (and always check late local files).
     while (
       this.directQueue.length &&
       this.running(false) < DIRECT_POOL &&
-      (directWanted() || needLocal())
+      (directWanted() || needLocal() || maybe4k())
     ) {
-      const onlyLocal = !directWanted();
+      const wanted = directWanted();
+      const onlyLocal = !wanted && needLocal();
+      const may = (c: StreamCandidate) => (onlyLocal ? isLocalProvider(c.providerId) : wanted || this.could4k(c));
       this.autoDirect++;
       // Round-robin-ish: prefer providers still under their share; past that, the best candidate wins.
-      const underShare = (c: StreamCandidate) => (this.autoByProvider.get(shareKey(c)) ?? 0) < AUTO_DIRECT_PER_PROVIDER;
+      const underShare = (c: StreamCandidate) => may(c) && (this.autoByProvider.get(shareKey(c)) ?? 0) < AUTO_DIRECT_PER_PROVIDER;
       const fair =
         !onlyLocal &&
         this.directQueue.some((k) => {
           const c = this.cands.get(k);
           return !!c && underShare(c);
         });
-      const key = this.takeBest(
-        this.directQueue,
-        onlyLocal ? (c) => isLocalProvider(c.providerId) : fair ? underShare : undefined,
-      );
+      const key = this.takeBest(this.directQueue, fair ? underShare : may);
       if (!key) break;
       const taken = this.cands.get(key);
       if (taken) this.autoByProvider.set(shareKey(taken), (this.autoByProvider.get(shareKey(taken)) ?? 0) + 1);
@@ -1171,16 +1444,24 @@ export class SourceSession {
     if (this.captureOpen && !this.backupsHeld) {
       // Racing for a first stream: several pages at once. Filling backups: no more than are still needed.
       const limit = all ? CAPTURE_POOL_HEDGED : this.pickKey ? Math.min(CAPTURE_POOL_BACKUP, this.target - ready) : this.hedged ? CAPTURE_POOL_HEDGED : CAPTURE_POOL;
-      // Six or more are only ever wanted for a download.
-      const uhd = this.target >= 6 && Math.max(this.s.preferredQuality, getDownloadQuality(this.s)) >= 2160;
+      // Six or more are only ever wanted for a download. And a backup may as well be the 4K that is missing.
+      const uhd = this.target >= 6 ? Math.max(this.s.preferredQuality, getDownloadQuality(this.s)) >= 2160 : this.seeking4k();
+      const likeliest = (c: StreamCandidate) => this.chance(c) * 1000 + this.rankOf(c) / 1000;
       while (this.captureQueue.length && this.running(true) < limit && wantMore()) {
-        const first = uhd && this.captureQueue.some((k) => UHD_PAGES.has(this.cands.get(k)?.providerId ?? ""));
-        const key = this.takeBest(this.captureQueue, first ? (c) => UHD_PAGES.has(c.providerId) : undefined);
+        const key = this.takeBest(this.captureQueue, undefined, uhd ? likeliest : undefined);
         if (!key) break;
         this.launch(key, false);
       }
       this.armHedge();
+      // Enough streams to fall back on, but none in 4K: a page at a time, the likeliest first.
+      while (this.mayOpenFor4k() && this.running(true) < (this.filmPlaying() ? UHD_PAGES_PLAYING : UHD_PAGES_IDLE)) {
+        const key = this.takeBest(this.captureQueue, (c) => this.could4k(c), likeliest);
+        if (!key) break;
+        this.launch(key, false);
+        this.inflight.get(key)!.for4k = true;
+      }
     }
+    this.tend4k();
   }
 
   /** The server this show last played from skips the hold (unless Local library is still scanning). */
@@ -1268,6 +1549,7 @@ export class SourceSession {
         } else {
           this.learn(r);
           this.put({ ...r, lookupMs: r.lookupMs ?? c.lookupMs });
+          this.vote4k(r.providerId);
           if (r.probe?.ok) this.startIdentity(key);
           if (r.probe?.ok && isLocalProvider(r.providerId)) {
             this.cancelSurplus(this.target < 6);
@@ -1288,21 +1570,37 @@ export class SourceSession {
         this.changed();
         return this.cands.get(key) ?? r;
       });
-    this.inflight.set(key, { ctl, promise, user, capture, ownedByVerify: user });
+    this.inflight.set(key, { ctl, at: performance.now(), promise, user, capture, ownedByVerify: user });
     this.changed();
     return promise;
   }
 
   /** Enough streams are ready: stop background checks nobody asked for by hand. */
   private cancelSurplus(includeDirect = false) {
+    const nearly4k = includeDirect ? undefined : this.likeliest4k();
     for (const [k, f] of this.inflight.entries()) {
       if (f.user) continue;
       if (f.capture) {
+        if (!includeDirect && (f.for4k || k === nearly4k)) continue;
         f.ctl.abort();
       } else if (includeDirect && !isLocalProvider(this.cands.get(k)?.providerId)) {
         f.ctl.abort();
       }
     }
+  }
+
+  /** The page on its way that is most likely to have the 4K the pick lacks: seconds in, it may as well finish. */
+  private likeliest4k(): string | undefined {
+    if (!this.seeking4k() || this.isAnime()) return undefined;
+    let best: string | undefined;
+    let chance = UHD_LIKELY;
+    for (const [k, f] of this.inflight) {
+      const c = this.cands.get(k);
+      if (!f.capture || !c || !this.could4k(c) || this.chance(c) < chance) continue;
+      best = k;
+      chance = this.chance(c);
+    }
+    return best;
   }
 
   private learn(r: StreamCandidate) {
@@ -1479,30 +1777,50 @@ export class SourceSession {
     return !!best && this.tier(best) === TIER_READY && !this.isShort(best);
   }
 
-  /** 4K was asked for, `best` isn't, and a stream that says it is 4K (or a 4K-capable lane) is still coming. */
-  private uhdPending(best: StreamCandidate, only?: ReadonlySet<string>) {
-    if (this.s.preferredQuality < 2160 || isLocalProvider(best.providerId) || (best.probe?.quality ?? best.quality ?? 0) >= 2160) return false;
-    const promising = (key: string) => {
-      const c = this.cands.get(key);
-      const quality = c?.quality ?? (c && UHD_CAPABLE_PROVIDERS.has(c.providerId) ? 2160 : 0);
-      return !!c && (!only || only.has(c.providerId)) && quality >= 2160 && this.hopeOf(c) > (best.score ?? 0);
+  /** The same for 4K: the stream to put in the pick's place. Never for a server the viewer chose themselves. */
+  private pickOutgrown4k(): StreamCandidate | undefined {
+    const pick = this.wants4k && this.pickKey && !this.playedKey && this.target <= PREVIEW_WANT ? this.cands.get(this.pickKey) : undefined;
+    if (!pick || is4k(pick) || isOwnSource(pick.providerId)) return undefined;
+    const mine = lastPick(this.req);
+    if (this.manual.has(candKey(pick)) || (this.chosenForShow(pick) && mine && pickedForThis(this.req, mine))) return undefined;
+    return this.proven4k();
+  }
+
+  /**
+   * 4K was asked for and `best` isn't: until when (performance.now) a stream that may be is waited for.
+   * Each server gets the time it usually takes, if it has 4K often enough to be worth that, and if it
+   * would be there before `UHD_MOST_MS` is up. One that usually takes longer isn't waited for at all: what
+   * it has is found while the smaller stream plays. 0 when there is nothing to wait for.
+   */
+  private uhdDue(best: StreamCandidate): number {
+    if (!this.wants4k || isLocalProvider(best.providerId) || (sizeOf(best) ?? 0) >= 2160) return 0;
+    const since = this.firstReadyAt ?? performance.now();
+    const latest = since + UHD_MOST_MS;
+    let due = 0;
+    /** `pace`: from `askedAt` to a checked stream, as far as that is known. */
+    const hope = (c: StreamCandidate, askedAt: number, pace: number | undefined) => {
+      const chance = c.quality == null ? this.chance(c) : c.quality >= 2160 ? 1 : 0;
+      if ((pace ?? UHD_GRACE_MS) > chance * UHD_WORTH_MS || (pace != null && askedAt + pace > latest)) return;
+      if (this.hopeOf({ ...c, quality: 2160 }) <= (best.score ?? 0)) return;
+      due = Math.max(due, Math.min(latest, Math.max(since + UHD_GRACE_MS, pace == null ? 0 : askedAt + pace * 1.25 + 500)));
     };
-    for (const key of this.inflight.keys()) if (promising(key)) return true;
-    if (this.autoDirect < AUTO_DIRECT_CHECKS && this.directQueue.some(promising)) return true;
-    for (const lane of this.lanes.values()) {
-      if (lane.status !== "searching" || !(only ?? UHD_CAPABLE_PROVIDERS).has(lane.providerId)) continue;
-      const ghost: StreamCandidate = {
-        providerId: lane.providerId,
-        providerName: lane.name,
-        label: lane.name,
-        url: "pending:",
-        kind: "hls",
-        via: "direct",
-        quality: 2160,
-      };
-      if (this.hopeOf(ghost) > (best.score ?? 0)) return true;
+    for (const [key, f] of this.inflight) {
+      const c = this.cands.get(key);
+      // A page takes seconds to give its stream away: that one is left to finish beside what plays.
+      if (c && !f.capture) hope(c, f.at, getHealth(c.providerId).latencyMs ?? 600);
     }
-    return false;
+    if (this.autoDirect < AUTO_DIRECT_CHECKS) {
+      for (const key of this.directQueue) {
+        const c = this.cands.get(key);
+        if (c) hope(c, since, undefined);
+      }
+    }
+    for (const lane of this.lanes.values()) {
+      if (lane.status !== "searching" || lane.category === "embed") continue;
+      const pace = usualAnswerMs(lane.providerId) ?? UHD_FIRST_PACE[lane.providerId];
+      hope({ providerId: lane.providerId, providerName: lane.name, label: lane.name, url: "pending:", kind: "hls", via: "direct" }, this.askedAt.get(lane.providerId) ?? since, pace);
+    }
+    return due;
   }
 
   /** Local library or saved downloads are still scanning or probing on this PC: hold off before locking an online stream. */
@@ -1524,6 +1842,8 @@ export class SourceSession {
     if (isLocalProvider(best.providerId)) return false;
     const pinned = lastPick(this.req);
     if (!pinned?.manual || pinned.providerId === best.providerId) return false;
+    // It was their choice for another episode, and the 4K they ask for is here.
+    if (this.wants4k && is4k(best) && !pickedForThis(this.req, pinned)) return false;
     if (this.lanes.get(pinned.providerId)?.status === "searching") return true;
     for (const key of this.inflight.keys()) if (this.cands.get(key)?.providerId === pinned.providerId) return true;
     return false;
@@ -1558,7 +1878,10 @@ export class SourceSession {
     this.wakeWave();
     this.wakeDeferred();
     if (this.pickKey && (!this.cands.get(this.pickKey)?.probe?.ok || this.pickOutgrown())) this.pickKey = undefined;
-    if (this.pickKey || this.confirming) return;
+    const sharper = this.pickOutgrown4k();
+    if (sharper) this.setPick(candKey(sharper));
+    if (this.pickKey) return this.tend4k();
+    if (this.confirming) return;
     const best = this.bestReady();
     if (!best) {
       const left = this.slowLeft();
@@ -1574,14 +1897,10 @@ export class SourceSession {
       ? LOCAL_GRACE_MS
       : this.chosenPending(best)
         ? CHOICE_GRACE_MS
-        : this.uhdPending(best, UHD_SLOW_PROVIDERS)
-          ? UHD_SLOW_GRACE_MS
-        : this.uhdPending(best)
-          ? UHD_GRACE_MS
-          : this.canBeBeaten(best)
-            ? GRACE_MS
-            : 0;
-    const left = Math.max(grace, this.fullerPending(best) ? FULLER_GRACE_MS : 0) - waited;
+        : this.canBeBeaten(best)
+          ? GRACE_MS
+          : 0;
+    const left = Math.max(Math.max(grace, this.fullerPending(best) ? FULLER_GRACE_MS : 0) - waited, this.uhdDue(best) - performance.now());
     clearTimeout(this.graceTimer);
     if (left > 0) {
       this.graceTimer = setTimeout(() => this.commit(), left);
@@ -1630,12 +1949,7 @@ export class SourceSession {
     this.confirmCtl = ctl;
     this.changed();
     const timer = setTimeout(() => ctl.abort(), CONFIRM_MS);
-    void Promise.race([
-      this.deps
-        .confirm(best, ctl.signal)
-        .catch((e: unknown) => ({ ok: false, error: e instanceof Error ? e.message : "timeout" }) as Awaited<ReturnType<SessionDeps["confirm"]>>),
-      cutShort(ctl.signal).then(() => ({ ok: false, error: "timeout" }) as Awaited<ReturnType<SessionDeps["confirm"]>>),
-    ]).then((res) => {
+    void this.firstPiece(best, ctl.signal).then((res) => {
       clearTimeout(timer);
       cleanup();
       if (this.disposed || gen !== this.commitGen) return;
@@ -1646,7 +1960,7 @@ export class SourceSession {
       const cur = this.cands.get(key);
       if (!cur?.probe?.ok || (isSuspect(cur) && !this.pickAny)) return this.evaluate();
       // Too slow to say is not a no, but it isn't a yes either: proven streams go first.
-      const unsure = !res.ok && (SOFT_CONFIRM_ERRORS.test(res.error ?? "") || ctl.signal.aborted);
+      const unsure = this.isUnsure(res, ctl.signal);
       if (unsure && !this.pickAny) {
         this.slow.add(key);
         this.slowAt ??= performance.now();
@@ -1658,26 +1972,7 @@ export class SourceSession {
       if (res.ok || unsure) {
         if (res.ok) {
           const wasShort = this.isShort(cur);
-          // Its best version turned out dead: it is only as good as the best one that plays.
-          const top = res.worksUpTo;
-          // Or smaller than its list says: the 4K version is one this PC can't show.
-          const cap = top ?? (res.quality && res.quality < (cur.probe.quality ?? cur.quality ?? 0) ? res.quality : undefined);
-          const quality = cap ?? cur.probe.quality ?? res.quality;
-          const working = (list?: number[]) => (cap != null && list ? { qualities: list.filter((q) => q <= cap) } : {});
-          this.put({
-            ...cur,
-            quality: cap ?? cur.quality ?? quality,
-            ...working(cur.qualities),
-            probe: {
-              ...cur.probe,
-              quality,
-              ...working(cur.probe.qualities),
-              thin: res.thin ?? (top != null ? undefined : cur.probe.thin),
-              ...(top != null ? { worksUpTo: top } : {}),
-              ...(res.segTtfbMs != null ? { segTtfbMs: res.segTtfbMs } : {}),
-            },
-          });
-          const now = this.cands.get(key)!;
+          const now = this.proved(cur, res);
           // What it really is only just became known, or it starts slowly: another stream may be better now.
           const doubtful = !this.pickAny && (this.tier(now) === TIER_SD || (res.segTtfbMs ?? 0) > SLOW_SEGMENT_MS || (!wasShort && this.isShort(now)));
           const better = doubtful ? this.bestReady() : undefined;
@@ -1694,13 +1989,57 @@ export class SourceSession {
         }
         return this.setPick(key);
       }
-      const dead = { ...cur, probe: { ok: false, latencyMs: cur.probe.latencyMs, error: res.error ?? "won't play" } };
-      if (!this.checkAgainLater(cur, dead)) this.blameConfirm(dead);
-      this.put(dead);
+      this.fell(cur, res.error);
       this.pump();
       this.evaluate();
       this.changed();
     });
+  }
+
+  /** Fetch a stream's first piece. Never fails, and never outlives the signal. */
+  private firstPiece(c: StreamCandidate, signal: AbortSignal): Promise<Confirmed> {
+    return Promise.race([
+      this.deps.confirm(c, signal).catch((e: unknown): Confirmed => ({ ok: false, error: e instanceof Error ? e.message : "timeout" })),
+      cutShort(signal).then((): Confirmed => ({ ok: false, error: "timeout" })),
+    ]);
+  }
+
+  /** It ran out of time, which says neither yes nor no. */
+  private isUnsure(res: Confirmed, signal: AbortSignal) {
+    return !res.ok && (SOFT_CONFIRM_ERRORS.test(res.error ?? "") || signal.aborted);
+  }
+
+  /** Its first piece arrived: note what the stream really is. */
+  private proved(cur: StreamCandidate, res: Confirmed): StreamCandidate {
+    const probe = cur.probe!;
+    // Its best version turned out dead: it is only as good as the best one that plays.
+    const top = res.worksUpTo;
+    // Or smaller than its list says: the 4K version is one this PC can't show.
+    const cap = top ?? (res.quality && res.quality < (sizeOf(cur) ?? 0) ? res.quality : undefined);
+    const quality = cap ?? probe.quality ?? res.quality;
+    const working = (list?: number[]) => (cap != null && list ? { qualities: list.filter((q) => q <= cap) } : {});
+    const now = this.put({
+      ...cur,
+      quality: cap ?? cur.quality ?? quality,
+      ...working(cur.qualities),
+      probe: {
+        ...probe,
+        quality,
+        ...working(probe.qualities),
+        thin: res.thin ?? (top != null ? undefined : probe.thin),
+        ...(top != null ? { worksUpTo: top } : {}),
+        ...(res.segTtfbMs != null ? { segTtfbMs: res.segTtfbMs } : {}),
+      },
+    });
+    this.vote4k(cur.providerId, (res.quality ?? 0) >= 2160 && is4k(now) ? true : undefined);
+    return now;
+  }
+
+  /** Its first piece can't be had: it doesn't play, whatever its playlist says. */
+  private fell(cur: StreamCandidate, error?: string) {
+    const dead = { ...cur, probe: { ok: false, latencyMs: cur.probe!.latencyMs, error: error ?? "won't play" } };
+    if (!this.checkAgainLater(cur, dead)) this.blameConfirm(dead);
+    this.put(dead);
   }
 
   /** One vote per provider, however many of its mirrors turned out dead. */
@@ -1769,8 +2108,11 @@ export class SourceSession {
         this.changed();
       }, BACKUP_DELAY_MS);
     }
+    this.look4k();
     if (pickedIsLocal) this.cancelSurplus(this.target < 6);
     else if (this.readyCount() >= this.target) this.cancelSurplus();
+    // Nothing else would start the pages when there are enough streams to fall back on.
+    if (this.hunt === "on") queueMicrotask(() => this.pump());
     this.changed();
   }
 
@@ -1947,6 +2289,12 @@ export class SourceSession {
       }
       recordPlayback(this.req, live, true, this.manual.has(key) ? { manual: true } : {});
       recordWin(live.providerId, this.req.media.kind, true);
+      // What was on screen, and what it can be no more than: the surest word on whether it has 4K.
+      this.vote4k(live.providerId, (info.quality ?? 0) >= 2160 ? true : info.onlySize && info.quality ? false : undefined);
+      if (this.wants4k) {
+        this.look4k();
+        this.pump();
+      }
     } else {
       if (this.confirming === key) this.cancelPendingCommit();
       this.put({ ...c, probe: { ok: false, latencyMs: c.probe?.latencyMs ?? 0, error: info.error || "won't play" } });
@@ -1992,11 +2340,15 @@ export class SourceSession {
   /**
    * The stream that was playing died. Returns the next one to play: the best ready stream that
    * plays in AbixCine's own player, checking waiting servers if none is ready. Null when out of options.
+   * `back`: the stream that played well before the dead one took over from it, if that is still there.
    */
-  async failover(deadKey: string, signal?: AbortSignal): Promise<StreamCandidate | null> {
+  async failover(deadKey: string, signal?: AbortSignal, back?: string): Promise<StreamCandidate | null> {
     if (this.disposed || signal?.aborted) return null;
     const token = ++this.failoverToken;
-    const usable = () => this.nextAfter(deadKey);
+    const usable = () => {
+      const c = back ? this.cands.get(back) : undefined;
+      return c && isUsable(c) && !isEmbed(c) && !this.deadStreams.has(streamOf(c)) ? c : this.nextAfter(deadKey);
+    };
     const accept = (winner: StreamCandidate) => {
       this.cancelPendingCommit();
       const winKey = candKey(winner);

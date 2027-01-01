@@ -1,5 +1,5 @@
 import type Hls from "hls.js";
-import type { Fragment } from "hls.js";
+import type { Fragment, Level, MediaPlaylist } from "hls.js";
 import { bufferedAhead } from "../components/player/shared";
 import { checkReachable } from "../lib/connectivity";
 import { normalizeVideoResolution } from "../lib/downloadRank";
@@ -27,22 +27,14 @@ export interface HlsOptions {
   isLocal?: boolean;
   /** Length of the film, when the playlist is still growing and can't say. */
   knownDurationSec?: number;
+  /** Already playing on this element, rehearsed beside the last stream (moveOver.ts). */
+  warm?: { hls: Hls; level: number; initPts: number | null };
 }
 
-const statusOf = (details: unknown) => {
-  const status = details && typeof details === "object" && "status" in details ? Number((details as { status?: number }).status) : NaN;
-  return Number.isFinite(status) && status > 0 ? status : undefined;
-};
-
-/** Plays an HLS stream with hls.js: its own quality ladder, a paced buffer, and repairs before giving up. */
-export function openHls(a: Attach, H: typeof Hls, streamUrl: string, target: StreamCandidate, opts: HlsOptions) {
-  const { pc, video: v } = a;
-  if (opts.knownDurationSec && Number.isFinite(opts.knownDurationSec) && opts.knownDurationSec > 0) pc.setKnownDuration(opts.knownDurationSec);
-  if (!H.isSupported()) return a.loadPlain(streamUrl);
-  a.plain = false;
-  v.crossOrigin = "anonymous";
+/** One set of rules for every HLS stream, also for one that is only rehearsed. */
+export function createHls(H: typeof Hls, opts: Pick<HlsOptions, "startPosition" | "isLocal"> = {}): Hls {
   const isLocal = !!opts.isLocal;
-  const hls = new H({
+  return new H({
     enableWorker: true,
     lowLatencyMode: false,
     startFragPrefetch: true,
@@ -66,6 +58,27 @@ export function openHls(a: Attach, H: typeof Hls, streamUrl: string, target: Str
       xhr.withCredentials = false;
     },
   });
+}
+
+/** The version to begin with, or -1 to leave it to hls.js. Not one the check found dead. */
+export const startLevel = (levels: readonly Level[], target: StreamCandidate) =>
+  pickHlsStart(levels, Math.min(getSettings().preferredQuality, target.probe?.worksUpTo ?? Infinity), decodesHere);
+
+const statusOf = (details: unknown) => {
+  const status = details && typeof details === "object" && "status" in details ? Number((details as { status?: number }).status) : NaN;
+  return Number.isFinite(status) && status > 0 ? status : undefined;
+};
+
+/** Plays an HLS stream with hls.js: its own quality ladder, a paced buffer, and repairs before giving up. */
+export function openHls(a: Attach, H: typeof Hls, streamUrl: string, target: StreamCandidate, opts: HlsOptions) {
+  const { pc, video: v } = a;
+  if (opts.knownDurationSec && Number.isFinite(opts.knownDurationSec) && opts.knownDurationSec > 0) pc.setKnownDuration(opts.knownDurationSec);
+  if (!H.isSupported()) return a.loadPlain(streamUrl);
+  a.plain = false;
+  v.crossOrigin = "anonymous";
+  const isLocal = !!opts.isLocal;
+  const { warm } = opts;
+  const hls = warm?.hls ?? createHls(H, opts);
   a.hls = hls;
   a.initPts = null;
   hls.subtitleDisplay = false;
@@ -78,7 +91,8 @@ export function openHls(a: Attach, H: typeof Hls, streamUrl: string, target: Str
   const ahead = () => (hls.mainForwardBufferInfo?.len ?? 0) / Math.max(v.playbackRate, 0.25);
   let loading: Fragment | null = null;
   let lastLevel = -1;
-  let playedSec = 0;
+  // A stream that took over from another has to hold its own at once: it may load far ahead.
+  let playedSec = warm ? FULL_BUFFER_SEC : 0;
   /** When the request was made that has had no answer yet, 0 when there is none. */
   let askedAt = 0;
   let tickedAt = performance.now();
@@ -141,15 +155,10 @@ export function openHls(a: Attach, H: typeof Hls, streamUrl: string, target: Str
     if (!isLive()) return;
     if (a.initPts == null && d.initPTS != null && d.timescale) a.initPts = d.initPTS / d.timescale;
   });
-  hls.on(H.Events.MANIFEST_PARSED, (_, d) => {
+  const onManifest = (d: { levels: Level[] }) => {
     if (!isLive()) return;
     lastNetErrCode = undefined;
-    const start = pickHlsStart(
-      d.levels,
-      // Not on a version the check found dead.
-      Math.min(getSettings().preferredQuality, target.probe?.worksUpTo ?? Infinity),
-      decodesHere,
-    );
+    const start = warm ? warm.level : startLevel(d.levels, target);
     const rungs = d.levels.map((l, index) => ({
       index,
       quality: decodesHere(l.videoCodec, l.height) ? normalizeVideoResolution(l.width, l.height) ?? l.height : 0,
@@ -157,7 +166,7 @@ export function openHls(a: Attach, H: typeof Hls, streamUrl: string, target: Str
     }));
     const make = () => (start >= 0 ? createLadder(rungs, start, MIN_HD_QUALITY) : null);
     ladder = a.ladder = { make, auto: make() };
-    if (ladder.auto) {
+    if (ladder.auto && !warm) {
       hls.startLevel = start;
       hls.loadLevel = start;
     }
@@ -173,8 +182,10 @@ export function openHls(a: Attach, H: typeof Hls, streamUrl: string, target: Str
       target.probe?.worksUpTo,
     );
     if (pinned >= 0) {
-      hls.startLevel = pinned;
-      hls.loadLevel = pinned;
+      if (!warm) {
+        hls.startLevel = pinned;
+        hls.loadLevel = pinned;
+      }
       ladder.auto = null;
       lastLevel = pinned;
     }
@@ -183,8 +194,9 @@ export function openHls(a: Attach, H: typeof Hls, streamUrl: string, target: Str
       levels: d.levels.map((l) => ({ height: l.height, width: l.width || undefined })),
       ...(pinned >= 0 ? { level: pinned } : {}),
     });
-    a.seekAndPlay();
-  });
+    if (!warm) a.seekAndPlay();
+  };
+  hls.on(H.Events.MANIFEST_PARSED, (_, d) => onManifest(d));
   hls.on(H.Events.FRAG_LOADED, (_, d) => {
     if (!isLive()) return;
     const main = d.frag.type === "main" && d.frag.sn !== "initSegment";
@@ -222,7 +234,7 @@ export function openHls(a: Attach, H: typeof Hls, streamUrl: string, target: Str
 
   /* ------------------------------------------------------------- tracks */
 
-  hls.on(H.Events.AUDIO_TRACKS_UPDATED, (_, d) => {
+  const onAudioTracks = (d: { audioTracks?: MediaPlaylist[] }) => {
     // A converted file carries one track; the list comes from the file itself.
     if (!isLive() || pc.audio.fromFile) return;
     pc.store.set({
@@ -230,12 +242,13 @@ export function openHls(a: Attach, H: typeof Hls, streamUrl: string, target: Str
       audioTrack: hls.audioTrack,
     });
     pc.audio.pick(a);
-  });
+  };
+  hls.on(H.Events.AUDIO_TRACKS_UPDATED, (_, d) => onAudioTracks(d));
   hls.on(H.Events.AUDIO_TRACK_SWITCHED, (_, d) => {
     // The one track of a converted file is number 0, whichever of the file's own tracks it is.
     if (isLive() && !pc.audio.fromFile) pc.store.set({ audioTrack: d.id });
   });
-  hls.on(H.Events.SUBTITLE_TRACKS_UPDATED, (_, d) => {
+  const onTextTracks = (d: { subtitleTracks?: MediaPlaylist[] }) => {
     if (!isLive()) return;
     pc.store.set({
       streamSubs: (d.subtitleTracks ?? []).map((t, i) => ({
@@ -248,7 +261,8 @@ export function openHls(a: Attach, H: typeof Hls, streamUrl: string, target: Str
         hlsIndex: i,
       })),
     });
-  });
+  };
+  hls.on(H.Events.SUBTITLE_TRACKS_UPDATED, (_, d) => onTextTracks(d));
   hls.on(H.Events.SUBTITLE_FRAG_PROCESSED, () => {
     if (isLive()) pc.text.loaded();
   });
@@ -365,6 +379,16 @@ export function openHls(a: Attach, H: typeof Hls, streamUrl: string, target: Str
     a.fail(httpCode ? `${d.details} (${httpCode})` : d.details);
   });
 
+  if (warm) {
+    // All of this was announced while nobody was listening yet.
+    a.initPts = warm.initPts;
+    shownCodec = (hls.levels[hls.currentLevel]?.videoCodec ?? "").split(".")[0];
+    onManifest(hls);
+    onAudioTracks(hls);
+    onTextTracks(hls);
+    pc.store.set({ activeLevel: hls.currentLevel });
+    return;
+  }
   hls.loadSource(streamUrl);
   hls.attachMedia(v);
 }

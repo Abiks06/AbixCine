@@ -38,6 +38,17 @@ export class AudioTracks {
 
   constructor(private pc: PlayerController) {}
 
+  /** The viewer picked the track that plays. */
+  get byHand() {
+    return this.manual;
+  }
+
+  /** The film goes on in another stream: a language picked by hand still holds, a track number doesn't. */
+  carryOver() {
+    this.fromFile = false;
+    this.fileTrack = null;
+  }
+
   reset(sameStream: boolean) {
     this.fromFile = false;
     if (sameStream) return;

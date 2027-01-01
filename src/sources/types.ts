@@ -683,6 +683,8 @@ export interface StreamCandidate {
   score?: number;
   /** The part of `score` lost because the picture may not play here. A download doesn't care. */
   formatPenalty?: number;
+  /** In a language that isn't this title's, or that can't be told: fine to play, but not to change to unasked. */
+  otherAudio?: boolean;
   /** Short reasons the ranker liked it: "played last time", "fastest", "best quality". */
   why?: string[];
   /**
