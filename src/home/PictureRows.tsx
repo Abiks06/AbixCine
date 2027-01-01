@@ -13,7 +13,7 @@ import { prepareForStage, showOnStage, useStagePage } from "../stage/StageHost";
 import { useKnown, wantDetails } from "./details";
 import { useFinger } from "./finger";
 import { carryOver, Info, PersonInfo } from "./Info";
-import { earlyRows, find, headedFor, holdRow, joinBelow, type Place, WheelSteps } from "./place";
+import { earlyRows, find, headedFor, holdRow, joinBelow, onlyOnce, type Place, WheelSteps } from "./place";
 import { Preview, somethingOpen } from "./Preview";
 import { RowLine } from "./Rows";
 
@@ -24,6 +24,11 @@ const IN_SIGHT = 8;
 /** A mouse resting this long on a card chooses it, and one that stops on its way to the buttons only after this much longer. */
 const REST_MS = 170;
 const AIM_MS = 900;
+/** Where a row begins, and the row nearest to where the page is. A row's height is no whole number: far down, counting in rounded ones is off. */
+const topOf = (box: HTMLElement, r: number) => box.querySelector<HTMLElement>(`:scope > [data-r="${r}"]`)?.offsetTop ?? 0;
+const nearest = (box: HTMLElement) => Math.round(box.scrollTop / (box.querySelector(".nh-row")?.getBoundingClientRect().height || 1));
+/** An anime is looked up once they have stayed on it this long. */
+const ANIME_MS = 1200;
 /** Passing over titles with a key held down draws none of them. */
 export const PASSING_MS = 45;
 const NONE: ReadonlySet<string> = new Set();
@@ -67,9 +72,10 @@ function usePlace(scope: string, fresh: TitleRow[], order: readonly string[], ho
     let rows = open ? fresh : earlyRows(fresh);
     if (!holds) return { rows, held: [], all: [] };
     const held: TitleRow[] = [];
-    for (let row of kept.current) {
-      // The rest arrives: it joins right after what can be seen, not behind everything they started.
-      if (open && !wasOpen.current) row = { ...row, items: row.items.slice(0, IN_SIGHT) };
+    // The rest arrives: it joins right after what can be seen, not behind everything they started.
+    const was = open && !wasOpen.current ? kept.current.map((row) => ({ ...row, items: row.items.slice(0, IN_SIGHT) })) : kept.current;
+    rows = onlyOnce(rows, was, offered);
+    for (const row of was) {
       // Turned away on another page while this row was remembered.
       const now = rows.find((r) => r.id === row.id);
       const elsewhere = !offered.has(row.id) ? [] : row.items.filter((it) => !it.entry && turnedAway.has(it.media.key) && !now?.items.some((x) => x.media.key === it.media.key));
@@ -149,8 +155,10 @@ interface Props {
   notice?: ReactNode;
   /** In place of the words when there is nothing to show. */
   none: ReactNode;
-  /** After the last row. */
-  end?: ReactNode;
+  /** Rows that come while they go down: whether there can be more, and who to tell how many are left below. */
+  deeper?: { more: boolean; reach: (left: number) => void };
+  /** After the last row. `toTop` leads back to the first. */
+  end?: ReactNode | ((toTop: () => void) => ReactNode);
   /** No trailers: they are doing something else. */
   quiet?: boolean;
   onOpen?: (item: HomeItem) => void;
@@ -163,7 +171,7 @@ interface Props {
  * keys, a finger or a controller moves through the rows; resting on a title is enough to see what it
  * is. Home, Films, Series, Anime and Search are all this.
  */
-export function PictureRows({ name, scope, rows: fresh, order, loading, ready = true, online, holds, single, offered, over, tools, notice, none, end, quiet, onOpen, onSettled }: Props) {
+export function PictureRows({ name, scope, rows: fresh, order, loading, ready = true, online, holds, single, offered, over, tools, notice, none, deeper, end, quiet, onOpen, onSettled }: Props) {
   useStagePage();
   // Without internet only what plays from this PC may stay, so nothing is held.
   const { rows, r, at, open, placed, go, leave, comeBack } = usePlace(scope, fresh, order, holds && online, offered, ready);
@@ -195,6 +203,12 @@ export function PictureRows({ name, scope, rows: fresh, order, loading, ready = 
   const way = useRef<-1 | 0 | 1>(0);
   const focusNext = useRef(false);
   const finger = useFinger();
+  /** They went down from the last row while the next one was still on its way, with the keys or otherwise. */
+  const reaching = useRef<"keys" | "wheel">();
+  const more = deeper?.more ?? false;
+  /** The row a finger is sliding past, before it stops on one. */
+  const [passing, setPassing] = useState<number>();
+  useEffect(() => setPassing(undefined), [r]);
 
   /** Row and place in it. Anything outside the rows changes nothing. */
   const select = useCallback((nr: number, ni: number, focus = false) => {
@@ -202,10 +216,24 @@ export function PictureRows({ name, scope, rows: fresh, order, loading, ready = 
     if (!target?.items[ni]) return false;
     way.current = nr === r ? (Math.sign(ni - at[r]) as -1 | 0 | 1) : 0;
     focusNext.current = focus;
+    reaching.current = undefined;
     finger.ours();
     go(target, ni);
     return true;
   }, [rows, r, at, go, finger]);
+
+  // Further down is made while they are on their way there.
+  const reach = deeper?.reach;
+  const lowest = Math.max(r, passing ?? 0);
+  useEffect(() => {
+    if (open) reach?.(rows.length - 1 - lowest);
+  }, [open, reach, rows.length, lowest]);
+  useEffect(() => {
+    if (reaching.current) select(r + 1, at[r + 1], reaching.current === "keys");
+  }, [rows.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!more) reaching.current = undefined;
+  }, [more]);
 
   // Once there is something to look at, that is where they are.
   useLayoutEffect(() => {
@@ -215,6 +243,7 @@ export function PictureRows({ name, scope, rows: fresh, order, loading, ready = 
   /* ---------------------------------------------------------- moving to it */
   const cardAt = (nr: number, ni: number) => box.current?.querySelector<HTMLElement>(`[data-r="${nr}"] [data-i="${ni}"]`);
   const lastRow = useRef<string>();
+  const lastPlace = useRef("");
   const still = useRef(false);
   const key = current?.media.key;
   useLayoutEffect(() => {
@@ -222,11 +251,18 @@ export function PictureRows({ name, scope, rows: fresh, order, loading, ready = 
     const card = cardAt(r, at[r]);
     if (!el || !card || !row) return;
     const smooth: ScrollBehavior = calm() ? "instant" : "smooth";
-    const height = el.querySelector<HTMLElement>(".nh-row")!.offsetHeight;
+    const top = topOf(el, r);
     // A row that arrived above the one they are on pushes it down: follow without a movement.
     const moved = lastRow.current !== undefined && lastRow.current !== row.id;
     lastRow.current = row.id;
-    if (Math.abs(el.scrollTop - r * height) > 1) el.scrollTo({ top: r * height, behavior: moved ? smooth : "instant" });
+    // Nothing pulls the page from under a finger: not the row it pauses on, which lines up by itself
+    // when it lets go, and not rows that arrive below.
+    const place = `${r} ${row.id} ${key}`;
+    const slides = finger.isDown() || (place === lastPlace.current && finger.moves());
+    lastPlace.current = place;
+    const way = Math.abs(el.scrollTop - top);
+    // All the way back to the top is no journey past every row.
+    if (way > 1 && !slides && !reaching.current) el.scrollTo({ top, behavior: moved && way < el.clientHeight * 2 ? smooth : "instant" });
 
     const line = card.parentElement!;
     if (!still.current) {
@@ -251,7 +287,7 @@ export function PictureRows({ name, scope, rows: fresh, order, loading, ready = 
   useEffect(() => {
     const el = box.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => el.scrollTo({ top: r * (el.querySelector<HTMLElement>(".nh-row")?.offsetHeight ?? 0), behavior: "instant" }));
+    const ro = new ResizeObserver(() => el.scrollTo({ top: topOf(el, r), behavior: "instant" }));
     ro.observe(el);
     return () => ro.disconnect();
   }, [r]);
@@ -269,7 +305,10 @@ export function PictureRows({ name, scope, rows: fresh, order, loading, ready = 
       from: p ? [clamp((p.left + p.width / 2) / window.innerWidth), clamp((p.top + p.height / 2) / window.innerHeight)] : undefined,
       way: way.current,
     });
-    if (!shown.person) wantDetails([shown.media.key]);
+    // An anime's details are several requests to a catalogue that allows few, and nothing of its name
+    // waits for them: not for one that is only passed.
+    const quickly = shown.media.key.startsWith("tmdb:");
+    if (!shown.person && quickly) wantDetails([shown.media.key]);
     const items = row.items;
     const i = at[r];
     // The rest of the app takes its accent from this title. Reading that off its picture holds up a
@@ -280,10 +319,12 @@ export function PictureRows({ name, scope, rows: fresh, order, loading, ready = 
       // The cards in view get their lettering, and landing on one shows everything at once. Anime has
       // none, and its details take several requests each: only the one they rest on.
       const near = [items[i], items[i + 1], items[i - 1], ...items.slice(i + 2, i + 7), ...(rows[r + 1]?.items.slice(at[r + 1], at[r + 1] + 7) ?? [])];
-      wantDetails([...(shown.person ? [] : [shown.media.key]), ...near.flatMap((x) => (x?.media.key.startsWith("tmdb:") ? [x.media.key] : []))]);
+      wantDetails([...(shown.person || !quickly ? [] : [shown.media.key]), ...near.flatMap((x) => (x?.media.key.startsWith("tmdb:") ? [x.media.key] : []))]);
     }, 260);
+    const slowly = shown.person || quickly ? undefined : setTimeout(() => wantDetails([shown.media.key], true), ANIME_MS);
     return () => {
       clearTimeout(t);
+      clearTimeout(slowly);
       clearTimeout(light);
     };
   }, [shownKey, shown?.media.backdrop, row?.id, walled]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -316,12 +357,25 @@ export function PictureRows({ name, scope, rows: fresh, order, loading, ready = 
   };
 
   /* ------------------------------------------------------------- the hands */
-  const now = useRef({ rows, r, at, select, current, aside, over });
-  now.current = { rows, r, at, select, current, aside, over };
+  const now = useRef({ rows, r, at, select, current, aside, over, more });
+  now.current = { rows, r, at, select, current, aside, over, more };
 
   useEffect(() => {
     const steps = new WheelSteps();
     const el = root.current!;
+    /** Below the last row: the end, or the row that is on its way, which they get when it is there. */
+    const below = (by: "keys" | "wheel") => {
+      reaching.current = now.current.more ? by : undefined;
+      box.current?.scrollTo({ top: 1e6, behavior: calm() ? "instant" : "smooth" });
+    };
+    /** From there back to the row they were on. */
+    const above = () => {
+      const top = box.current ? topOf(box.current, now.current.r) : 0;
+      if (!box.current || box.current.scrollTop < top + 8) return false;
+      reaching.current = undefined;
+      box.current.scrollTo({ top, behavior: calm() ? "instant" : "smooth" });
+      return true;
+    };
     const wheel = (e: WheelEvent) => {
       if (now.current.aside) return;
       if (e.ctrlKey) {
@@ -334,8 +388,8 @@ export function PictureRows({ name, scope, rows: fresh, order, loading, ready = 
       e.preventDefault();
       const by = steps.add(e.deltaMode === 1 ? e.deltaY * 40 : e.deltaY, e.timeStamp);
       const { r, at, select, rows } = now.current;
-      if (!by || select(r + by, at[r + by])) return;
-      if (by > 0 && r === rows.length - 1) box.current?.scrollTo({ top: 1e6, behavior: calm() ? "instant" : "smooth" });
+      if (!by || (by < 0 && r === rows.length - 1 && above()) || select(r + by, at[r + by])) return;
+      if (by > 0 && r === rows.length - 1) below("wheel");
     };
     el.addEventListener("wheel", wheel, { passive: false });
 
@@ -373,6 +427,15 @@ export function PictureRows({ name, scope, rows: fresh, order, loading, ready = 
         return Boolean(first);
       };
       const toCard = () => cardAt(r, at[r])?.focus({ preventScroll: true });
+      const end = el.querySelector<HTMLElement>(".nh-end");
+      if (end?.contains(on)) {
+        const ways = [...end.querySelectorAll<HTMLElement>("a[href], button")];
+        if (x) return ways[ways.indexOf(on!) + x]?.focus();
+        if (y > 0) return;
+        above();
+        return toCard();
+      }
+      if (y < 0 && reaching.current && above()) return;
       const place = [info, acts, tools, bar].find((p) => p?.contains(on));
       if (place) {
         const all = [...place.querySelectorAll<HTMLElement>("input, a[href], button:not(:disabled)")].filter((b) => b.offsetWidth);
@@ -394,7 +457,8 @@ export function PictureRows({ name, scope, rows: fresh, order, loading, ready = 
       if (pick && on !== pick && y < 0) return pick.focus({ preventScroll: true });
       if (select(r + y, at[r + y], true)) return;
       if (y < 0 || !now.current.rows.length) void (enter(info) || enter(tools));
-      else el.querySelector<HTMLElement>(".nh-end button")?.focus();
+      else if (now.current.more) below("keys");
+      else end?.querySelector<HTMLElement>("a[href], button")?.focus();
     };
     window.addEventListener("keydown", keys);
     return () => {
@@ -436,7 +500,7 @@ export function PictureRows({ name, scope, rows: fresh, order, loading, ready = 
       {shown?.person ? (
         <PersonInfo key={shownKey} item={shown} way={way.current} onOpen={onOpen} />
       ) : shown ? (
-        <Info key={shownKey} item={shown} way={way.current} offline={!online} onAway={away ? onAway : undefined} awayLabel={away} onOpen={onOpen} />
+        <Info key={shownKey} item={shown} way={way.current} offline={!online} here={onDisk.has(shown.media.key)} onAway={away ? onAway : undefined} awayLabel={away} onOpen={onOpen} />
       ) : (
         !waiting && <section className="nh-none">{none}</section>
       )}
@@ -507,12 +571,16 @@ export function PictureRows({ name, scope, rows: fresh, order, loading, ready = 
           if (e.target !== e.currentTarget && !(window.matchMedia?.("(pointer: coarse)").matches && (e.target as HTMLElement).classList.contains("nh-line"))) return;
           const el = e.target as HTMLElement;
           const vertical = el === e.currentTarget;
+          if (vertical) {
+            const nr = nearest(el);
+            if (Math.abs(nr - r) > 1 && nr < rows.length) setPassing(nr);
+          }
           finger.rests((byFinger) => {
+            setPassing(undefined);
             if (!byFinger) return;
             const { r, at, rows, select } = now.current;
             if (vertical) {
-              const height = el.querySelector<HTMLElement>(".nh-row")?.offsetHeight || 1;
-              const nr = Math.min(rows.length - 1, Math.round(el.scrollTop / height));
+              const nr = Math.min(rows.length - 1, nearest(el));
               if (nr !== r) select(nr, at[nr]);
               return;
             }
@@ -528,9 +596,15 @@ export function PictureRows({ name, scope, rows: fresh, order, loading, ready = 
         }}
       >
         {rows.map((x, i) => (
-          <RowLine key={x.id} row={x} r={i} at={at[i]} on={i === r} past={i < r} near={Math.abs(i - r) <= 1} onDisk={onDisk} onPage={page} />
+          <RowLine key={x.id} row={x} r={i} at={at[i]} on={i === r} past={i < r} near={Math.abs(i - r) <= 1 || Math.abs(i - (passing ?? r)) <= 1} onDisk={onDisk} onPage={page} />
         ))}
-        {rows.length > 0 && end && <p className="nh-end">{end}</p>}
+        {/* Its tiles breathe, which costs a little on every frame: they are there only once it can be seen. */}
+        {rows.length > 0 && more && (
+          lowest < rows.length - 2
+            ? <div className="nh-more" aria-hidden />
+            : <div className="nh-more" role="status" aria-label="More rows are loading">{Array.from({ length: 7 }, (_, i) => <i key={i} />)}</div>
+        )}
+        {rows.length > 0 && !more && end && <div className="nh-end">{typeof end === "function" ? end(() => select(0, at[0], true)) : end}</div>}
       </div>
     </div>
   );

@@ -27,7 +27,8 @@ const ANILIST_GENRES = new Set([
   "Psychological", "Romance", "Sci-Fi", "Slice of Life", "Sports", "Supernatural", "Thriller",
 ]);
 
-type Lookup =
+/** Someone, a studio or a run of films, to turn into titles. */
+export type Lookup =
   | { kind: "director" | "actor"; source: "tmdb" | "anilist"; id: number; name: string; role?: string; weight: number }
   | { kind: "studio"; id: number; name: string; weight: number }
   | { kind: "collection"; id: number };
@@ -111,7 +112,7 @@ function planDiscovers(profile: TasteProfile, lane: Lane, tmdbOk: boolean): Disc
   return out;
 }
 
-async function runLookup(l: Lookup | undefined): Promise<{ person?: PersonPool; collection?: { name: string; parts: Media[] } } | null> {
+export async function runLookup(l: Lookup | undefined): Promise<{ person?: PersonPool; collection?: { name: string; parts: Media[] } } | null> {
   if (!l) return null;
   if (l.kind === "collection") {
     const c = await tmdbCollection(l.id);

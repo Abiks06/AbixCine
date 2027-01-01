@@ -5,7 +5,8 @@ import type { Media, MediaDetail } from "../lib/types";
 vi.mock("../lib/catalog", async (original) => ({ ...(await original<object>()), getDetail: vi.fn(), peekDetail: vi.fn() }));
 import { getDetail } from "../lib/catalog";
 import { isWaiting, wantDetails } from "./details";
-import { earlyRows, find, headedFor, holdRow, joinBelow, WheelSteps } from "./place";
+import { countRequest } from "../lib/requests";
+import { earlyRows, find, headedFor, holdRow, joinBelow, onlyOnce, WheelSteps } from "./place";
 import { previewSignal, previewUrl } from "./Preview";
 import { isDarkInk } from "../stage/ink";
 import { lengthOf, noteFor, plainReason, playButton } from "./words";
@@ -49,6 +50,19 @@ describe("the row someone is on", () => {
     expect(find([row("new", 5, 6, 3)], place, HOME_ROWS)).toEqual({ r: 0, at: [2] });
     expect(find([row("new", 5, 6, 7)], place, HOME_ROWS)).toEqual({ r: 0, at: [1] });
     expect(find([row("new", 5)], place, HOME_ROWS)).toEqual({ r: 0, at: [0] });
+  });
+});
+
+describe("a title that a row on screen holds on to", () => {
+  const offered = new Set(["new", "hot"]);
+  it("is in no other row of suggestions", () => {
+    const rows = onlyOnce([row("new", 1, 2), row("hot", 2, 3)], [row("new", 1, 2)], offered);
+    expect(rows.map(keys)).toEqual([[1, 2], [3]]);
+    expect(onlyOnce([row("hot", 1)], [row("new", 1)], offered)).toEqual([]);
+  });
+  it("stays in My List, and where they can go on with it", () => {
+    const going = { ...row("hot"), items: [item(1, { entry: started(media(1)) as never })] };
+    expect(onlyOnce([going, row("list", 1)], [row("new", 1)], offered).map(keys)).toEqual([[1], [1]]);
   });
 });
 
@@ -164,5 +178,14 @@ describe("asking for details", () => {
     expect(answers.has("a5")).toBe(false);
     expect([isWaiting("a1"), isWaiting("a2")]).toEqual([false, true]);
     answers.forEach((ok) => ok({} as MediaDetail));
+  });
+
+  it("leaves AniList the requests that a page they open will need, and goes on with the rest", async () => {
+    await new Promise((r) => setTimeout(r));
+    for (let i = 0; i < 20; i++) countRequest("anilist");
+    wantDetails(["anilist:7", "tmdb:movie:7"]);
+    expect([...answers.keys()]).toEqual(["tmdb:movie:7"]);
+    answers.forEach((ok) => ok({} as MediaDetail));
+    wantDetails([]);
   });
 });

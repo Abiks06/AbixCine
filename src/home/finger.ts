@@ -32,6 +32,10 @@ export function useFinger() {
         clearTimeout(timer);
         timer = setTimeout(() => then(moving), REST_MS);
       },
+      /** A finger moved the rows last, and may still be at it. */
+      moves: () => moving,
+      /** A finger is on the rows now. */
+      isDown: () => held,
       stop: () => clearTimeout(timer),
     };
   });

@@ -38,11 +38,13 @@ export function useShadeFor(box: RefObject<HTMLElement>, logo?: string) {
 }
 
 /** What fills the window: its name, a line of facts, a little of the story, and what to do with it. */
-export function Info({ item, way, offline, onAway, awayLabel, onOpen }: {
+export function Info({ item, way, offline, here, onAway, awayLabel, onOpen }: {
   item: HomeItem;
   /** The way the row moved, so the words come in from there. */
   way: number;
   offline: boolean;
+  /** It has a file on this PC. */
+  here: boolean;
   onAway?: () => void;
   awayLabel?: string;
   /** They go to its page, or play it. */
@@ -57,8 +59,8 @@ export function Info({ item, way, offline, onAway, awayLabel, onOpen }: {
   const logo = badLogo ? undefined : known?.logo ?? media.logo;
   const reach = useShadeFor(box, logo);
 
-  const play = playButton(item, offline);
-  const why = noteFor(item);
+  const play = offline && !here ? null : playButton(item, offline);
+  const why = offline && !here ? "Needs internet to play" : noteFor(item);
   const facts = [
     media.year,
     lengthOf(media, known) || kindLabel(media.kind, media.format),

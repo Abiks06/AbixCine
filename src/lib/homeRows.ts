@@ -7,7 +7,7 @@ import { mixByTaste, type Lane, type Taste } from "./taste";
 import { baseTitle } from "./titleBase";
 import { isFilm, type Media } from "./types";
 
-/** Home's rows, in the order they are shown. This list is also the limit: there is no ninth row. */
+/** Home's first rows, in the order they are shown. What follows is made while someone goes down (lib/moreRows.ts). */
 export const HOME_ROWS = ["next", "new", "because", "episodes", "hot", "maker", "gems", "list"] as const;
 export type HomeRowId = (typeof HOME_ROWS)[number];
 
@@ -36,6 +36,8 @@ export interface TitleRow {
 
 export interface HomeRow extends TitleRow {
   id: HomeRowId;
+  /** What it was made from (`RecommendationRow.id`), so that no row further down is made from the same. */
+  reason?: string;
 }
 
 export interface HomeRowsInput {
@@ -133,8 +135,19 @@ export function offlineRows({ going, onDisk }: Pick<HomeRowsInput, "going" | "on
 }
 
 /**
- * The rows of the new Home: at most eight, always in the same order, none of them empty and no title
- * in two of them. A saved title stays under My List, so what someone saves is always where they put
+ * Home without internet: what plays from this PC (`offlineRows`), then what is already known of its
+ * other rows, to look at and save. Nothing in those can play now, so what they started isn't offered.
+ */
+export function rowsWithoutInternet(here: readonly HomeRow[], known: readonly HomeRow[]): HomeRow[] {
+  const on = new Names();
+  for (const r of here) for (const it of r.items) on.add(it.media);
+  const rest = known.filter((r) => r.id !== "next" && r.id !== "episodes").map((r) => ({ ...r, items: r.items.filter((it) => !on.has(it.media)) }));
+  return [...here, ...rest.filter((r) => r.items.length)];
+}
+
+/**
+ * The first rows of the new Home: at most eight, always in the same order, none of them empty and no
+ * title in two of them. A saved title stays under My List, so what someone saves is always where they put
  * it; only starting it, or a new episode, moves it up.
  */
 export function buildHomeRows(input: HomeRowsInput): HomeRow[] {
@@ -145,7 +158,7 @@ export function buildHomeRows(input: HomeRowsInput): HomeRow[] {
   saved.forEach((s) => list.add(s.media));
 
   const rows: Partial<Record<HomeRowId, HomeRow>> = {};
-  const put = (id: HomeRowId, title: string, items: readonly HomeItem[], max = ROW_MAX) => {
+  const put = (id: HomeRowId, title: string, items: readonly HomeItem[], max = ROW_MAX, reason?: string) => {
     const kept: HomeItem[] = [];
     for (const it of items) {
       if (kept.length >= max) break;
@@ -153,7 +166,7 @@ export function buildHomeRows(input: HomeRowsInput): HomeRow[] {
       used.add(it.media);
       kept.push(it);
     }
-    if (kept.length) rows[id] = { id, title, items: kept };
+    if (kept.length) rows[id] = { id, title, items: kept, ...(reason ? { reason } : {}) };
   };
   const offered = (m: Media) => !list.has(m) && !seen(m) && !isUnreleasedMedia(m, new Date(now)) && Boolean(m.poster || m.backdrop);
 
@@ -173,9 +186,9 @@ export function buildHomeRows(input: HomeRowsInput): HomeRow[] {
   const row = (...kinds: RecommendationRow["kind"][]) => personal.find((r) => kinds.includes(r.kind));
   const items = (r: RecommendationRow) => r.items.map((media) => ({ media }));
   const because = row("because");
-  if (because) put("because", `${because.eyebrow} ${because.accentWord}`, items(because));
+  if (because) put("because", `${because.eyebrow} ${because.accentWord}`, items(because), ROW_MAX, because.id);
   const maker = row("director", "studio");
-  if (maker) put("maker", `${maker.title} ${maker.accentWord}`, items(maker));
+  if (maker) put("maker", `${maker.title} ${maker.accentWord}`, items(maker), ROW_MAX, maker.id);
   const gems = row("gems");
   if (gems) put("gems", "Hidden gems", items(gems));
   put("hot", "Hot right now", hot.filter((h) => offered(h.media)).map((h) => ({ media: h.media, note: h.tag })));

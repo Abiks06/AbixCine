@@ -35,6 +35,23 @@ export function holdRow<R extends TitleRow>(was: R, fresh: readonly R[], gone: R
 }
 
 /**
+ * The rows without the suggestions another row on screen is holding on to (`held`), so that no title
+ * is in two of them. What they put somewhere themselves stays there.
+ */
+export function onlyOnce<R extends TitleRow>(rows: readonly R[], held: readonly TitleRow[], offered: ReadonlySet<string>): R[] {
+  const where = new Map<string, string[]>();
+  for (const h of held) for (const it of h.items) where.set(it.media.key, [...(where.get(it.media.key) ?? []), h.id]);
+  return rows.flatMap((row) => {
+    if (!where.size || !offered.has(row.id)) return row;
+    const items = row.items.filter((it) => {
+      const on = where.get(it.media.key);
+      return !on || on.includes(row.id) || it.entry || it.play;
+    });
+    return items.length === row.items.length ? row : items.length ? { ...row, items } : [];
+  });
+}
+
+/**
  * A row that arrives late joins under the ones on screen (`inSight`), never between them: whoever goes
  * down finds it next. The others keep the order they had (`had`), and one that went away its place in it,
  * for when Undo brings it back.
