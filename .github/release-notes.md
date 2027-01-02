@@ -1,16 +1,19 @@
-# 4.0.1
+# 4.1.0
 
-Downloads now save in the resolution and format you pick, and 4K is found far more often.
+4K now turns up by itself while you watch, Home keeps adding rows picked for you, and upscaling makes films sharper instead of redrawing them.
+
+**New**
+- **4K finds you:** with Streaming quality on 4K, the search goes on for a while after the film has started. When a 4K stream turns up, the film moves over to it at the same spot.
+- **A longer Home:** it keeps adding rows as you go down, picked from what you watched, saved and rated. Each row's name says why it is there.
+- **New upscaling:** one mode for films and series, one for anime. It adjusts to what your graphics chip can manage, and your earlier choice carries over.
+- **Know before you update:** from now on, the update notice lists what a new version brings.
 
 **Better**
-- A download looks through every server for your resolution before it offers you a smaller one.
-- The search goes on when you leave the title page, and you can stop it from the download menu.
-- Change the resolution or format of a paused, failed or running download right in its menu. Another format keeps what is already downloaded.
-- A saved title can be downloaded again in another resolution or format.
+- Search puts well-known titles first: a 10 from a single vote no longer comes above an 8.4 from thousands.
+- Search doesn't mind spaces and hyphens: "spiderman" finds "Spider-Man".
+- If you picked the server yourself, the film doesn't move to 4K without asking: a button offers it instead.
+- Without internet, Home offers Play only for titles that are on this PC.
 
 **Fixed**
-- Good video that a server labels wrongly is no longer refused.
-- A server that is busy for a moment no longer costs you what was already saved.
-- Large 4K files no longer fail on a slower connection just for taking long.
-- A server that doesn't answer is left sooner when another one has the same resolution.
-- A file named MP4 that is really something else is converted to the format you picked.
+- Downloaded titles show their own pictures and lettering without internet, instead of a broken picture. Earlier downloads get theirs the next time their details load online.
+- Unmuting a film after a while no longer stops the picture for a second.
