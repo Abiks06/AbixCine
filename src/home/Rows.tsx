@@ -142,7 +142,7 @@ export const RowLine = memo(function RowLine({ row, r, at, on, past, near, onDis
   return (
     <section className={`nh-row ${on ? "on" : ""} ${past ? "past" : ""}`} data-r={r} aria-label={row.title}>
       <h2>
-        {row.pick ? <Pick label={row.pick.label} value={row.title} choices={row.pick.choices} onPick={row.pick.onPick} /> : row.title}
+        {row.pick ? <Pick label={row.pick.label} value={row.title} choices={row.pick.choices} onPick={row.pick.onPick} /> : <span>{row.title}</span>}
       </h2>
       {near && (
         <Line at={at} count={row.items.length} on={on} onPage={onPage}>

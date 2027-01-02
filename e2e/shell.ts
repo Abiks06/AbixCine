@@ -56,6 +56,8 @@ export async function desktopShell(page: Page, seed: Seed = {}) {
         const r = await fetch(a.url, { headers: a.headers, method: a.method, body: a.body });
         return { status: r.status, url: a.url, body: await r.text() };
       },
+      local_media_status: () => ({ ok: true, size: 1000 }),
+      probe_local_audio: () => [],
       download_default_dir: () => root,
       download_init_root: snapshot,
       download_list: snapshot,

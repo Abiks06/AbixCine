@@ -65,6 +65,7 @@ pub(super) fn entry_req_for_organize(entry: &DownloadedEntry) -> DownloadStartRe
         replace_existing: false,
         poster_url: None,
         backdrop_url: None,
+        logo_url: None,
         media_snapshot: serde_json::json!({}),
     }
 }
@@ -223,6 +224,7 @@ pub(crate) fn adopt_found_files(
             subtitle_paths,
             poster_path: None,
             backdrop_path: None,
+            logo_path: None,
             downloaded_at: now,
             media_snapshot: serde_json::json!({}),
             missing: false,

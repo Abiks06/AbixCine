@@ -31,7 +31,7 @@ export function EndCards({
   onBackToShow: () => void;
 }) {
   const { askStill, remaining, ended, dismiss } = ending;
-  const still = media?.backdrop;
+  const still = media?.saved?.backdrop ?? media?.backdrop;
   return (
     <>
       {askStill > 0 && (

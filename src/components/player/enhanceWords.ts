@@ -3,7 +3,7 @@ import type { EnhanceState } from "./useEnhance";
 
 /** What the upscaler is doing, in the words both picture menus show. */
 export interface EnhanceStatus {
-  /** on: as chosen · eased: lighter or late, but running · paused: will come back by itself · no: can't be done here. */
+  /** on: as chosen · eased: late, but running · paused: will come back by itself · no: can't be done here. */
   tone: "on" | "eased" | "paused" | "no";
   title: string;
   detail: string;
@@ -27,21 +27,17 @@ export function enhanceStatus(v: {
     return { tone: "paused", title: "Taking a break", detail: v.enhError ?? "It starts again by itself.", retry: "Try now" };
   }
   if (enhancing === "error") return { tone: "no", title: "Not possible here", detail: `${capital(v.enhError ?? "this video can't be read")}.`, retry: "Try again" };
-  if (enhStats && enhStats.mode !== enhance) {
-    return { tone: "eased", title: `Eased to ${modeName(enhStats.mode)}`, detail: "The graphics chip is behind. It steps back up when there is room." };
-  }
   if (v.strain) {
-    return { tone: "eased", title: "On, but the graphics chip is behind", detail: "The film may stutter. Pick a lighter mode, or let it ease off when the PC is busy." };
+    return { tone: "eased", title: "On, but the graphics chip is behind", detail: "The film may stutter. Let it ease off when the PC is busy to keep the film smooth." };
   }
-  return { tone: "on", title: "On", detail: doing(enhance, enhStats) };
+  if (enhStats?.level === "fit") return { tone: "on", title: "Not needed right now", detail: "The video already fills this window, so it shows as it is." };
+  return { tone: "on", title: "On", detail: doing(enhStats) };
 }
 
-function doing(mode: EnhanceMode, st: EnhancerStats | null): string {
-  if (st?.backend === "webgl2") return "Sharpening lines. This PC's graphics driver allows only that.";
-  if (mode === "clarity") return "Sharpening lines.";
-  if (st?.enlarges) return mode === "c" ? "Enlarging the picture to fit your screen." : "Cleaning up the picture and enlarging it to fit your screen.";
-  if (st && !st.hasRoom) return "Cleaning up the picture. The video already fills this window, so there is nothing to enlarge.";
-  return "Cleaning up the picture. It also enlarges it when the graphics chip has room.";
+function doing(st: EnhancerStats | null): string {
+  if (st?.backend === "webgl2") return "Sharpening the picture. This PC's graphics driver allows only that.";
+  if (st?.level === "full") return "Enlarging the picture to fit your screen, at full quality.";
+  return "Enlarging the picture to fit your screen, the light way that keeps the film smooth.";
 }
 
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);

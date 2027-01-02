@@ -1,4 +1,5 @@
 import { memo, useLayoutEffect, useRef, useState } from "react";
+import { savedPictures } from "../lib/downloads";
 import type { Media } from "../lib/types";
 
 /** sm: thumbnails · md: shelf cards · lg: full-bleed stages (hero, title page, player). */
@@ -60,11 +61,14 @@ export const Art = memo(function Art({
 
   const raw = variant === "poster" || usingPosterFallback ? media.poster : media.backdrop ?? media.poster;
   const kind = variant === "poster" || usingPosterFallback || !media.backdrop ? "poster" : "backdrop";
-  const isAniList = kind === "poster" && ANILIST_COVER.test(raw ?? "");
-  const src = isAniList
+  // The address on the web didn't answer: a downloaded title has the same picture on this PC.
+  const [onDisk, setOnDisk] = useState<{ instead: string; src: string }>();
+  const saved = onDisk && onDisk.instead === raw ? onDisk.src : undefined;
+  const isAniList = !saved && kind === "poster" && ANILIST_COVER.test(raw ?? "");
+  const src = saved ?? (isAniList
     ? anilistCover(raw, effectiveSize === "xs" ? "small" : "medium")
-    : sized(raw, SIZES[kind][effectiveSize]);
-  const isTmdb = TMDB.test(raw ?? "");
+    : sized(raw, SIZES[kind][effectiveSize]));
+  const isTmdb = !saved && TMDB.test(raw ?? "");
 
   let srcSet: string | undefined;
   let sizesAttr: string | undefined;
@@ -130,6 +134,11 @@ export const Art = memo(function Art({
   }, [src, variant, effectiveSize]);
 
   const handleError = () => {
+    const own = raw && !saved ? savedPictures(media.key)?.[kind] : undefined;
+    if (raw && own && own !== raw) {
+      setOnDisk({ instead: raw, src: own });
+      return;
+    }
     if (variant === "backdrop" && !usingPosterFallback && media.poster && media.poster !== raw) {
       setFallbackKey(attemptKey);
       return;

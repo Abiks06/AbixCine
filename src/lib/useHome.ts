@@ -4,7 +4,7 @@ import { ANIME_FEEDS, loadAnimeFeed, loadHotAnime, peekAnimeFeed, peekHotAnime }
 import { useDismissed, useTasteSeeds } from "./dismissed";
 import { groupDownloadedTitles, useDownloadedItems } from "./downloads";
 import { useFreshness } from "./fresh";
-import { buildHomeRows, type HomeRow } from "./homeRows";
+import { buildHomeRows, offlineRows, rowsWithoutInternet } from "./homeRows";
 import { mergeHot, type HotEntry } from "./hot";
 import { useOnlineStatus } from "./online";
 import { useContinueWatching } from "./progress";
@@ -161,9 +161,10 @@ export const showable = (m: Media) => Boolean(m.backdrop || m.poster) && !isUnre
 /**
  * The rows of the new Home (see `buildHomeRows`). `loading` while there is nothing to show yet. `all`
  * is every title loaded to make them, the ones closest to the viewer first, for "See all". `ready`
- * once what the top rows are made from has answered.
+ * once what the top rows are made from has answered. `viewer` is what the rows further down are made
+ * from (home/useMore.ts).
  */
-export function useHomeRows(): { rows: HomeRow[]; all: Media[]; turnedAway: ReadonlySet<string>; loading: boolean; ready: boolean } {
+export function useHomeRows() {
   const online = useOnlineStatus();
   // One row is on screen at a time, so every row has to be ready before it is reached.
   const t = useHomeTitles("all", online);
@@ -176,8 +177,12 @@ export function useHomeRows(): { rows: HomeRow[]; all: Media[]; turnedAway: Read
   const { progress, watchlist, signals, seedDetails } = rec;
   const d = feeds.items;
 
-  const rows = useMemo(() => {
+  const seen = useMemo(() => {
     const watched = watchedFilter(progress, signals);
+    return (m: Media) => dismissedKeys.has(m.key) || watched(m);
+  }, [progress, signals, dismissedKeys]);
+
+  const rows = useMemo(() => {
     const profile = buildTasteProfile(progress, watchlist, seedDetails, new Map(seedDetails.map((x) => [x.key, x])), { seedGenres: tasteSeeds, dismissedGenres, signals });
     const fit = tasteFit(profile);
     // What people are watching leads, and taste moves things up from there.
@@ -186,8 +191,8 @@ export function useHomeRows(): { rows: HomeRow[]; all: Media[]; turnedAway: Read
     const lately = (m: Media) => Boolean(m.releaseDate) && Date.now() - Date.parse(m.releaseDate!) <= 60 * DAY;
     const newFilms = d[4] ?? [];
     const newShows = [...(d[5] ?? []), ...(anime.data ?? []).filter(lately)];
-    return buildHomeRows({
-      offline: !online,
+    const known = buildHomeRows({
+      offline: false,
       newcomer: !hasSignals,
       taste,
       going: cont,
@@ -203,10 +208,11 @@ export function useHomeRows(): { rows: HomeRow[]; all: Media[]; turnedAway: Read
       hot: mergeHot([hotFilm.data, hotSeries.data, hotAnime.data], 40),
       personal: (taken) => personalRows({ skip: taken, maxRows: 3, only: { because: 1, director: 1, studio: 1, gems: 1 } }),
       saved: watchlist,
-      seen: (m) => dismissedKeys.has(m.key) || watched(m),
+      seen,
       onDisk,
     });
-  }, [online, hasSignals, picks, personalRows, shows, onDisk, d, anime.data, hotFilm.data, hotSeries.data, hotAnime.data, cont, taste, progress, watchlist, signals, seedDetails, dismissedKeys, dismissedGenres, tasteSeeds]);
+    return online ? known : rowsWithoutInternet(offlineRows({ going: cont, onDisk }), known);
+  }, [online, hasSignals, picks, personalRows, shows, onDisk, d, anime.data, hotFilm.data, hotSeries.data, hotAnime.data, cont, taste, progress, watchlist, signals, seedDetails, seen, dismissedGenres, tasteSeeds]);
 
   const all = useMemo(() => {
     const own = rows.flatMap((r) => r.items.map((it) => it.media));
@@ -225,5 +231,17 @@ export function useHomeRows(): { rows: HomeRow[]; all: Media[]; turnedAway: Read
 
   const waiting = (hasTmdb() && feeds.settled.some((done) => !done)) || (hotAnime.loading && !hotAnime.data);
   const ready = !online || (feeds.settled.every(Boolean) && [anime, animeTop, hotFilm, hotSeries, hotAnime].every((x) => x.data !== undefined || !x.loading) && rec.picksReady);
-  return { rows, all, turnedAway: dismissedKeys, loading: online && !rows.length && waiting, ready };
+  const viewer = useMemo(
+    () => ({
+      progress, watchlist, signals, seedDetails, tasteSeeds, dismissedGenres, taste, seen,
+      /** The lists loaded for these rows, which hold more than is shown of them. */
+      held: {
+        popularFilms: d[1], popularSeries: d[2], topFilms: d[3], newFilms: d[4], newSeries: d[5],
+        season: anime.data, topAnime: animeTop.data,
+        hotFilms: hotFilm.data?.map((h) => h.media), hotSeries: hotSeries.data?.map((h) => h.media), hotAnime: hotAnime.data?.map((h) => h.media),
+      },
+    }),
+    [progress, watchlist, signals, seedDetails, tasteSeeds, dismissedGenres, taste, seen, d, anime.data, animeTop.data, hotFilm.data, hotSeries.data, hotAnime.data],
+  );
+  return { rows, all, turnedAway: dismissedKeys as ReadonlySet<string>, viewer, loading: online && !rows.length && waiting, ready };
 }

@@ -4,7 +4,8 @@
  * Split out of Player.tsx (PERF-06); behaviour is unchanged.
  */
 import { formatResolution, normalizeVideoResolution } from "../../lib/downloadRank";
-import { ENHANCE_MODES, type EnhanceMode } from "../../lib/enhance";
+import type { SavedPictures } from "../../lib/downloads";
+import { enhanceModeFrom, type EnhanceMode } from "../../lib/enhance";
 import { classifyTextCue, langBase, parseSubtitles, type CueAlign, type SubtitleCue } from "../../lib/subtitles";
 import type { Episode } from "../../lib/types";
 import type { SubtitleFormat } from "../../sources/types";
@@ -26,6 +27,8 @@ export interface PlayerMedia {
   rating?: number;
   backdrop?: string;
   poster?: string;
+  /** Its pictures on this PC, when it was downloaded: the ones that show without a connection. */
+  saved?: SavedPictures;
   /** Colour of the drawn picture a title without artwork gets (Art). */
   hue?: number;
   kind?: string;
@@ -259,8 +262,7 @@ export function readEmbedMessage(raw: unknown): { time?: number; duration?: numb
 
 export function loadEnhance(): EnhanceMode {
   try {
-    const v = localStorage.getItem(ENHANCE_KEY) as EnhanceMode | null;
-    return v && ENHANCE_MODES.some((m) => m.id === v) ? v : "off";
+    return enhanceModeFrom(localStorage.getItem(ENHANCE_KEY));
   } catch {
     return "off";
   }

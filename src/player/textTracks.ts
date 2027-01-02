@@ -37,6 +37,11 @@ export class TextTracks {
   reset() {
     this.chosen = {};
   }
+  /** Subtitles on screen that come out of the stream itself, and go when it goes. */
+  get inStream(): UnifiedSubTrack[] {
+    const { main, second } = this.chosen;
+    return [main, second].filter((t): t is UnifiedSubTrack => !!t && ["hls", "dash", "native", "embedded"].includes(t.origin));
+  }
   isChosen(id: string) {
     return id === this.chosen.main?.id || id === this.chosen.second?.id;
   }

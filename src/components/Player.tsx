@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type WheelEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type WheelEvent } from "react";
 import { useDownloadPace } from "../lib/downloadPace";
 import { normalizeVideoResolution } from "../lib/downloadRank";
 import { useOnlineStatus } from "../lib/online";
@@ -203,6 +203,7 @@ export function Player(props: Props) {
     videoGen: s.videoGen,
     isEmbed,
     preparingLocal: preparing === "local",
+    fit: videoFit,
     statsActive: sheet === "picture" || quick === "picture",
     flash: pc.notify,
   });
@@ -338,19 +339,6 @@ export function Player(props: Props) {
   const embedReports = usePlayhead(pc.playhead, (t) => t > 0);
   const [helpDismissed, setHelpDismissed] = useState("");
 
-  // The 4K server answered after a smaller one had started. Changing by itself would interrupt the film.
-  const late4k = useMemo(() => {
-    if (!cur || !playing || isEmbed || cur.localPath || cur.providerId === "jellyfin" || settings.preferredQuality < 2160) return undefined;
-    if (Math.max(cur.probe?.quality ?? cur.quality ?? 0, quality ?? 0) >= 2160) return undefined;
-    return candidates.find((c) => c.probe?.ok && c.kind !== "embed" && (c.probe.quality ?? 0) >= 2160 && c.identity?.status !== "mismatch")?.providerName;
-  }, [cur, playing, isEmbed, settings.preferredQuality, quality, candidates]);
-  const told4k = useRef(false);
-  useEffect(() => {
-    if (!late4k || told4k.current) return;
-    told4k.current = true;
-    pc.notify(`${late4k} has this in 4K · pick it under Servers`);
-  }, [pc, late4k]);
-
   const classes = [
     "player",
     isEmbed && "is-embed",
@@ -387,11 +375,13 @@ export function Player(props: Props) {
         ) : (
           <>
             {settings.cinemaGlow && <Ambilight video={pc.video} playing={playing} />}
-            <video key={s.videoGen} ref={pc.setVideo} playsInline crossOrigin="anonymous" className={enh.enhancing === "on" ? "under" : ""} />
+            {/* A 4K stream that is tried out unseen. When it takes over it keeps its element: the key says so. */}
+            {s.standby && <video key={s.videoGen + 1} ref={pc.setStandby} playsInline crossOrigin="anonymous" className="standby" aria-hidden />}
+            <video key={s.videoGen} ref={pc.setVideo} playsInline crossOrigin="anonymous" className={enh.showing && !enh.comparing ? "under" : ""} />
             <canvas
-              key={`${enh.enhance}:${enh.attempt}:${cur?.url ?? ""}`}
+              key={enh.canvasKey}
               ref={canvas}
-              className={`enhance-canvas ${enh.enhancing === "on" ? "on" : ""}`}
+              className={`enhance-canvas ${enh.showing ? "on" : ""}`}
               style={enh.comparing ? { clipPath: `inset(0 0 0 ${enh.compareAt}%)` } : undefined}
               aria-hidden
             />
@@ -567,6 +557,12 @@ export function Player(props: Props) {
       {(skip.inIntro || skip.inOutro) && (
         <button className="skip-btn" title="Shortcut: X" onClick={(e) => { e.stopPropagation(); skip.skipActive(); }}>
           {skip.inIntro ? "Skip intro" : "Skip credits"} <Icon name="next" size={16} />
+        </button>
+      )}
+
+      {s.offer4k && !skip.rewatch && !skip.inIntro && !skip.inOutro && !endCard && (
+        <button className="skip-btn" title={`From ${s.offer4k.name}`} onClick={(e) => { e.stopPropagation(); pc.take4k(); }}>
+          4K is ready · Switch
         </button>
       )}
 

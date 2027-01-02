@@ -10,6 +10,7 @@ import { WALL_MAX } from "../wall/layout";
 import { everything, gatherMore } from "./everything";
 import { type Over, PictureRows } from "./PictureRows";
 import { loadWall, reachForWall, useSeeAll } from "./seeAll";
+import { useMoreRows } from "./useMore";
 
 const SeeAll = lazy(() => loadWall().then((m) => ({ default: m.SeeAll })));
 
@@ -22,7 +23,15 @@ const OFFERED = new Set(["next", "new", "because", "hot", "maker", "gems"]);
 export function NewHome() {
   const nav = useNavigate();
   const online = useOnlineStatus();
-  const { rows, all, turnedAway, loading, ready } = useHomeRows();
+  const home = useHomeRows();
+  const { rows: top, turnedAway, loading, ready } = home;
+  const { rows: below, more, reach } = useMoreRows(home, online);
+  const rows = useMemo(() => [...top, ...below], [top, below]);
+  const ids = below.map((r) => r.id).join("|");
+  const order = useMemo(() => [...HOME_ROWS, ...ids.split("|")], [ids]);
+  const offered = useMemo(() => new Set([...OFFERED, ...ids.split("|")]), [ids]);
+  const all = useMemo(() => [...home.all, ...below.flatMap((r) => r.items.map((it) => it.media))], [home.all, below]);
+  const deeper = useMemo(() => ({ more: more && (online || below.length > 0), reach }), [more, reach, online, below.length]);
   const seeAll = useSeeAll();
 
   // The other titles of "See all" come once nothing here is waiting for the network.
@@ -52,12 +61,12 @@ export function NewHome() {
       name="Home"
       scope="home"
       rows={rows}
-      order={HOME_ROWS}
+      order={order}
       loading={loading}
       ready={ready}
       online={online}
       holds
-      offered={OFFERED}
+      offered={offered}
       over={over}
       onSettled={() => setSettled(true)}
       notice={online && !hasTmdb() && <><span>{catalogReason()}</span><CatalogActions /></>}
@@ -66,9 +75,23 @@ export function NewHome() {
         <p>{online ? "The film and series lists didn't load. They come back by themselves when the connection does." : "Films and episodes you download play here without internet. You haven't downloaded any yet."}</p>
         <Link className="nh-side word" to="/library" viewTransition>Open Library</Link>
       </>}
-      end={online
-        ? <>That's everything for now. <button type="button" onClick={show} onPointerEnter={reachForWall} onFocus={reachForWall}>See all titles</button></>
-        : <>That's everything on this PC. <button type="button" onClick={() => nav("/library?tab=offline", { viewTransition: true })}>Open downloads</button></>}
+      deeper={deeper}
+      end={(toTop) => (
+        <>
+          <p>{online ? "That's everything for now." : "That's all there is to see without internet."}</p>
+          {online ? (
+            <>
+              <button type="button" onClick={show} onPointerEnter={reachForWall} onFocus={reachForWall}>See all titles</button>
+              {hasTmdb() && <Link to="/movies?all" viewTransition>All films</Link>}
+              {hasTmdb() && <Link to="/series?all" viewTransition>All series</Link>}
+              <Link to="/anime?all" viewTransition>All anime</Link>
+            </>
+          ) : (
+            <button type="button" onClick={() => nav("/library?tab=offline", { viewTransition: true })}>Open downloads</button>
+          )}
+          {rows.length > 2 && <button type="button" onClick={toTop}>Back to the top</button>}
+        </>
+      )}
     />
   );
 }

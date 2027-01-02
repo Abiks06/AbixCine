@@ -58,7 +58,7 @@ Releases are Authenticode-signed when the signing secrets described at the top o
 
 **If it won't start:** AbixCine logs every launch, startup failure and crash to `%LOCALAPPDATA%\app.abixcine.desktop\startup.log`, and shows a message box instead of vanishing (e.g. when WebView2 is missing). If a launch never reaches the first screen, the next one starts in *safe graphics mode* (WebView2 GPU off) and says so in the app, with a button to go back to the GPU; `abixcine.exe --safe-mode` forces it for one launch.
 
-**Updates:** the app checks the latest GitHub release on launch and every six hours. When a newer signed build exists, a prompt offers *Update and restart*; Settings → About has a manual check. Updates are verified against the public key in `src-tauri/tauri.conf.json`, so only builds signed with the project key install.
+**Updates:** the app checks the latest GitHub release on launch and every six hours. When a newer signed build exists, a prompt says what it brings and offers *Update and restart*; Settings → About has a manual check and says the same. Updates are verified against the public key in `src-tauri/tauri.conf.json`, so only builds signed with the project key install.
 
 **Build locally** (signed, with the updater artifacts):
 
@@ -71,6 +71,22 @@ npm run package        # → src-tauri/target/release/bundle/nsis/AbixCine_<vers
 **Checks:** every push to `main` and every pull request runs the type check and the client, Rust and server tests (`.github/workflows/checks.yml`). A release runs the same checks first and stops if any fail.
 
 **Publish a release** (GitHub Actions builds, signs and uploads it, including `latest.json` for the updater):
+
+First describe it in `.github/release-notes.md`, the only place this is written. Replace the old text, in plain words for viewers:
+
+```markdown
+# 1.0.1
+
+One plain sentence that says what the update is for, 160 characters at most.
+
+**Better**
+- One point a line. The app shows the first three and the rest on request.
+
+**Fixed**
+- Another point.
+```
+
+The text goes on the release page and into `latest.json`, and installed copies show it above their Update button. `version:bump` changes nothing while the first line names another version or the sentence is missing, too long or could be about any update; the release workflow checks the same before it builds (`scripts/release-notes.mjs`). Then:
 
 ```powershell
 npm run version:bump -- 1.0.1
@@ -89,7 +105,7 @@ Tests: `cd server && npm test` (uses the embedded database unless `DATABASE_URL`
 
 ## Picture enhancement
 
-The player's Picture panel runs [Anime4K](https://github.com/bloc97/Anime4K) through its WebGPU port on streams AbixCine decodes itself (local files, Jellyfin, direct links): Clarity for films and series, Modes A/B/C and A+A for anime. Online servers play in their own cross-origin player, so they get a colour/contrast "Vivid" look instead.
+The player's Picture panel upscales streams AbixCine decodes itself (local files, Jellyfin, direct links) with its own WebGPU pipeline (`src/lib/upscale`). There are two modes, "Films and series" and "Anime", which differ in how strongly they sharpen. Each runs at a light level (edge-adaptive enlarging and contrast-adaptive sharpening after [AMD FSR 1](https://github.com/GPUOpen-Effects/FidelityFX-FSR)) or a full one (with the 2× network of [Anime4K](https://github.com/bloc97/Anime4K), without the steps that redraw a picture as line art), depending on what the graphics chip has room for. A video that already fills the window is left as it is. Online servers play in their own cross-origin player, so they get a colour/contrast "Vivid" look instead.
 
 ## Adding a source
 

@@ -33,6 +33,7 @@ import { SubtitleSettings } from "./settings/SubtitleSettings";
 import { PROVIDERS } from "../sources/registry";
 import { ServerTable } from "../components/ServerTable";
 import { SettingsSearch } from "../components/SettingsSearch";
+import { WhatsNew } from "../components/WhatsNew";
 import { settingRow } from "../lib/settingsIndex";
 import { invalidateSessions } from "../sources/session";
 import {
@@ -912,6 +913,7 @@ export function Settings() {
                 : upd.status === "unsupported" ? "Updates install automatically in the desktop app."
                 : "Updates are checked automatically when the app starts."}
             </span>
+            {upd.status === "available" && <WhatsNew notes={upd.notes} />}
           </div>
           {upd.status === "available" ? (
             upd.portable
@@ -923,7 +925,7 @@ export function Settings() {
             </button>
           )}
         </div>
-        <p className="muted">Picture enhancement uses <a href="https://github.com/bloc97/Anime4K" target="_blank" rel="noreferrer">Anime4K</a> by bloc97 (MIT), through its WebGPU port.</p>
+        <p className="muted">Upscaling builds on <a href="https://github.com/GPUOpen-Effects/FidelityFX-FSR" target="_blank" rel="noreferrer">FidelityFX Super Resolution 1</a> by AMD (MIT) and the 2× network of <a href="https://github.com/bloc97/Anime4K" target="_blank" rel="noreferrer">Anime4K</a> by bloc97 (MIT).</p>
       </section>
       </div>
     </div>

@@ -1,6 +1,6 @@
 import { anilistDetail, animeEpisodes, animeFranchiseNodes, fetchAnilistAiringBatch } from "./anilist";
 import { whenAnimeMappingsHydrated } from "./animeMapping";
-import { findOfflineDetail, findOfflineSeasonEpisodes } from "./downloads";
+import { fillSavedArt, findOfflineDetail, findOfflineSeasonEpisodes } from "./downloads";
 import {
   checkEpisodeAvailability,
   clampEpisode,
@@ -354,6 +354,7 @@ export function getDetail(key: string): Promise<MediaDetail> {
   })()
     .then((res) => {
       rememberDetail(cleanKey, res);
+      fillSavedArt(res);
       return res;
     })
     .catch((err) => {

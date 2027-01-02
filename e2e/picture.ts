@@ -10,7 +10,7 @@ export const NAVY: Rgb = [24, 42, 96];
 const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "*" };
 
 /** A picture of one colour. */
-function png(w: number, h: number, colour: Rgb) {
+export function png(w: number, h: number, colour: Rgb) {
   const row = Buffer.concat([Buffer.from([0]), ...Array.from({ length: w }, () => Buffer.from(colour))]);
   const chunk = (type: string, data: Buffer) => {
     const body = Buffer.concat([Buffer.from(type), data]);

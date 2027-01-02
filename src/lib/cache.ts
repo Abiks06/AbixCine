@@ -196,6 +196,13 @@ export function peekCache<T>(key: string, ttlMs: number): T | undefined {
   return hit && Date.now() - hit.at < ttlMs ? (hit.value as T) : undefined;
 }
 
+/** Whether there is an answer to show without internet, however old: `isKept("tmdb:person", 12)` for `tmdb:person:v4:12`. */
+export function isKept(what: string, id: string | number): boolean {
+  const end = `:${id}`;
+  for (const key of mem.keys()) if (key.startsWith(`${what}:v`) && key.endsWith(end) && /^v\d+$/.test(key.slice(what.length + 1, -end.length))) return true;
+  return false;
+}
+
 export function seedCache<T>(key: string, value: T, at = Date.now()): void {
   writeEntry(key, value, at);
 }

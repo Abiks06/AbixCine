@@ -82,7 +82,7 @@
     "copyright": "© 2026 Ayomide Abikoye",
     "category": "Video",
     "shortDescription": "Movies, series and anime in one cinematic player",
-    "longDescription": "AbixCine finds the fastest server for any movie, series or anime, with sub/dub switching, subtitles and Anime4K picture enhancement.",
+    "longDescription": "AbixCine finds the fastest server for any movie, series or anime, with sub/dub switching, subtitles and live upscaling for films and anime.",
     "homepage": "https://github.com/Abiks06/AbixCine"
   },
   "plugins": {

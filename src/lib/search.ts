@@ -42,6 +42,64 @@ function textScore(t: string, nq: string) {
   return 0;
 }
 
+/** The words of a title by their letters and digits alone: "Spider-Man" is spider, man and "M*A*S*H" four of one letter. */
+const bareWords = (s: string) =>
+  s
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f'’`]/g, "")
+    .replace(/&/g, " and ")
+    .split(/\s+/)
+    .filter((w) => !/^(the|a|an)$/.test(w))
+    .flatMap((w) => w.split(/[^\p{L}\p{N}\p{M}]+/u))
+    .filter(Boolean);
+
+/**
+ * The word at which `typed` can be read straight across the gaps between words, or -1. It has to
+ * end where a word does, unless it is long enough not to be chance ("her" isn't in "He Returns").
+ */
+function readAcross(words: readonly string[], typed: string): number {
+  return words.findIndex((_, i) => {
+    let run = "";
+    for (let j = i; j < words.length && run.length < typed.length; j++) run += words[j];
+    return run === typed || (typed.length >= 5 && run.startsWith(typed));
+  });
+}
+
+/** textScore, where spaces, hyphens and other marks make no difference: "spiderman" is "Spider-Man". */
+function titleScore(title: string, query: string) {
+  const t = normTitle(title), nq = normTitle(query);
+  const spelled = textScore(t, nq);
+  const words = bareWords(title), typed = bareWords(query).join("");
+  if (!nq || !typed) return spelled;
+  const whole = words.join("");
+  if (whole === typed) return 100;
+  if (readAcross(words, typed) === 0) return Math.max(spelled, 75 - Math.min(20, (whole.length - typed.length) / 2));
+  if (nq.split(" ").every((w) => t.includes(w) || readAcross(words, w) >= 0)) return Math.max(spelled, 55);
+  return spelled;
+}
+
+/**
+ * How many people it takes, in each catalog's own count: up to `few` a rating says little, from
+ * `many` on everybody knows the title. TMDB counts votes; AniList counts everyone who has it on
+ * their list, which is far more, so the two numbers can't be compared as they are.
+ */
+const TMDB_VOTES = { few: 25, many: 20_000 };
+const ANILIST_MEMBERS = { few: 2_000, many: 300_000 };
+/** The rating a title is taken to have until enough people have voted. */
+const USUAL_RATING = 6;
+/** Less than what an exact title is ahead of one that only starts the same. */
+const FAME_LIFT = 16;
+
+/** What people think of it and how many know it. Without a count: the rating as it is, and a middling lift. */
+function standing(m: Media) {
+  const rating = m.rating ?? USUAL_RATING, n = m.voteCount;
+  if (n == null) return rating * 1.2 + FAME_LIFT / 2;
+  const { few, many } = m.key.startsWith("anilist:") ? ANILIST_MEMBERS : TMDB_VOTES;
+  const fame = Math.min(1, Math.max(0, Math.log(n / few) / Math.log(many / few)));
+  return ((rating * n + USUAL_RATING * few) / (n + few)) * 1.2 + fame * FAME_LIFT;
+}
+
 /**
  * Series and anime get a small nudge over spin-off movies with the same name, so typing
  * "Jujutsu Kaisen" shows the show first and "Jujutsu Kaisen 0" still finds the film.
@@ -49,13 +107,11 @@ function textScore(t: string, nq: string) {
  */
 function relevance(m: Media, q: string, position: number) {
   const { text: stripped, year } = parseQuery(q);
-  const forms = [...new Set([normTitle(q), normTitle(stripped)])];
-  const titles = [m.title, m.originalTitle].filter((t): t is string => Boolean(t)).map((t) => normTitle(t));
   let text = 0;
-  for (const t of titles) for (const f of forms) text = Math.max(text, textScore(t, f));
+  for (const t of [m.title, m.originalTitle]) if (t) for (const f of new Set([q, stripped])) text = Math.max(text, titleScore(t, f));
   const wantsMovie = /\b(movie|film)\b/i.test(q);
   const kind = isFilm(m) ? (wantsMovie ? 8 : 0) : wantsMovie ? 0 : 8;
-  const quality = (m.rating ?? 6) * 1.2 + (m.poster ? 3 : -10);
+  const quality = standing(m) + (m.poster ? 3 : -10);
   const when = year && m.year ? (m.year === year ? 30 : Math.abs(m.year - year) === 1 ? 8 : -6) : 0;
   return text + kind + quality + when - position * 0.8;
 }
@@ -126,8 +182,7 @@ function looserQueries(text: string): string[] {
 }
 
 function resembles(m: Media, text: string) {
-  const nq = normTitle(text);
-  return [m.title, m.originalTitle].some((t) => !!t && textScore(normTitle(t), nq) > 0);
+  return [m.title, m.originalTitle].some((t) => !!t && titleScore(t, text) > 0);
 }
 
 /** Search both catalogs at once and merge by relevance. Anime appears once, from AniList. */

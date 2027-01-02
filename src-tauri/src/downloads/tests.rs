@@ -28,6 +28,7 @@ fn sample_req(kind: &str, is_film: bool) -> DownloadStartReq {
         replace_existing: false,
         poster_url: None,
         backdrop_url: None,
+        logo_url: None,
         media_snapshot: serde_json::json!({}),
     }
 }
@@ -365,6 +366,31 @@ fn deserializes_phase1_index_without_art_fields() {
     assert_eq!(store.items.len(), 1);
     assert_eq!(store.items[0].poster_path, None);
     assert_eq!(store.items[0].backdrop_path, None);
+    assert_eq!(store.items[0].logo_path, None);
+}
+
+#[test]
+fn older_downloads_get_only_the_pictures_they_lack() {
+    let mut items = index_with(&["a", "b", "c"]).items;
+    items[0].poster_path = Some("own.jpg".into());
+    items[2].poster_path = Some("other.jpg".into());
+    let art = SavedArt { poster: Some("p.jpg".into()), backdrop: None, logo: Some("l.png".into()) };
+    let ids = ["a".to_string(), "b".to_string()];
+    assert_eq!(art.fill(&mut items, &ids), 2);
+    let of = |it: &DownloadedEntry| (it.poster_path.clone(), it.backdrop_path.clone(), it.logo_path.clone());
+    assert_eq!(of(&items[0]), (Some("own.jpg".into()), None, Some("l.png".into())));
+    assert_eq!(of(&items[1]), (Some("p.jpg".into()), None, Some("l.png".into())));
+    assert_eq!(of(&items[2]), (Some("other.jpg".into()), None, None), "another title");
+    // Nothing new to say: the list isn't saved again.
+    assert_eq!(art.fill(&mut items, &ids), 0);
+}
+
+#[test]
+fn a_picture_is_saved_as_what_it_is() {
+    assert_eq!(infer_image_ext("https://x/t/p/w500/logo.png", Some("image/png")), "png");
+    assert_eq!(infer_image_ext("https://x/t/p/w500/logo.svg", Some("image/svg+xml")), "svg");
+    assert_eq!(infer_image_ext("https://x/t/p/w500/logo.svg?v=1", None), "svg");
+    assert_eq!(infer_image_ext("https://x/t/p/w500/poster.jpg", Some("image/jpeg")), "jpg");
 }
 
 #[test]
@@ -405,22 +431,27 @@ fn cleans_up_orphaned_artwork_only_when_no_other_entry_references_it() {
         subtitle_paths: Vec::new(),
         poster_path: poster.map(|p| p.to_string_lossy().into_owned()),
         backdrop_path: Some(shared_backdrop.to_string_lossy().into_owned()),
+        logo_path: None,
         downloaded_at: 1,
         media_snapshot: serde_json::json!({}),
         missing: false,
     };
 
-    let ep1 = mk("ep1", Some(&poster_file));
-    let ep2 = mk("ep2", None);
+    let lettering = art.join("show_logo.png");
+    std::fs::write(&lettering, b"logo").unwrap();
+    let mut ep1 = mk("ep1", Some(&poster_file));
+    ep1.logo_path = Some(lettering.to_string_lossy().into_owned());
+    let mut ep2 = mk("ep2", None);
+    ep2.logo_path = ep1.logo_path.clone();
 
     // Removing ep1 deletes unreferenced poster_file, keeps shared_backdrop referenced by ep2.
     remove_orphaned_artwork(&base, std::slice::from_ref(&ep2), &ep1);
     assert!(!poster_file.exists());
-    assert!(shared_backdrop.exists());
+    assert!(shared_backdrop.exists() && lettering.exists());
 
     // Removing ep2 deletes the now-orphaned shared_backdrop.
     remove_orphaned_artwork(&base, &[], &ep2);
-    assert!(!shared_backdrop.exists());
+    assert!(!shared_backdrop.exists() && !lettering.exists());
 
     let _ = std::fs::remove_dir_all(&base);
 }
@@ -588,6 +619,7 @@ fn advance_job_to_next_fallback_skips_same_provider_and_invalid_urls() {
         total_sources: 3,
         poster_url: None,
         backdrop_url: None,
+        logo_url: None,
         status: DownloadStatus::Downloading,
         stage: None,
         bytes_downloaded: 1234,
@@ -747,6 +779,7 @@ fn bulk_pause_and_scoped_cancel_all_clear_matching_jobs() {
             total_sources: 1,
             poster_url: None,
             backdrop_url: None,
+            logo_url: None,
             status,
             stage: None,
             bytes_downloaded: 0,
@@ -860,6 +893,7 @@ fn remove_keeps_the_entry_when_the_file_is_in_use() {
         subtitle_paths: Vec::new(),
         poster_path: None,
         backdrop_path: None,
+        logo_path: None,
         downloaded_at: 1,
         media_snapshot: serde_json::json!({}),
         missing: false,
@@ -930,6 +964,7 @@ fn files_deleted_outside_the_app_are_marked_missing_not_forgotten() {
         subtitle_paths: subs,
         poster_path: None,
         backdrop_path: None,
+        logo_path: None,
         downloaded_at: 1000,
         media_snapshot: serde_json::json!({}),
         missing: false,
@@ -1056,13 +1091,13 @@ fn the_catalogue_names_a_file_and_can_be_overruled() {
     .unwrap();
     let ids = ["found".to_string(), "ours".to_string()];
     // Only files found in the folder: a download already knows what it is.
-    assert_eq!(set_identity(root, &mut items, &ids, Some(&known), (Some("p.jpg".into()), None)), 1);
+    assert_eq!(set_identity(root, &mut items, &ids, Some(&known), SavedArt { poster: Some("p.jpg".into()), ..Default::default() }), 1);
     assert_eq!((items[0].canonical_key.as_str(), items[0].year, items[0].poster_path.as_deref()), ("anilist:154587", Some(2023), Some("p.jpg")));
     assert_eq!(items[1].canonical_key, ours);
     // Opening the folder again doesn't put the made-up name back.
     assert_eq!(normalize_local_vault_entries(root, &mut items), 0);
     // "Not this title": back to what the name says.
-    assert_eq!(set_identity(root, &mut items, &ids, None, (None, None)), 1);
+    assert_eq!(set_identity(root, &mut items, &ids, None, SavedArt::default()), 1);
     assert_eq!((items[0].canonical_key.as_str(), items[0].title.as_str(), items[0].episode), ("local:anime:frieren", "Frieren", Some(5)));
     assert!(items[0].poster_path.is_none());
 }
@@ -1287,6 +1322,7 @@ fn rereads_old_adoptions_and_groups_local_shows_under_one_key() {
         subtitle_paths: vec![],
         poster_path: None,
         backdrop_path: None,
+        logo_path: None,
         downloaded_at: 0,
         media_snapshot: serde_json::json!({}),
         missing: false,

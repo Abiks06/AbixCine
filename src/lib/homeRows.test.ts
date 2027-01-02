@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { buildHomeRows, HOME_ROWS, justOut, type HomeRow, type HomeRowsInput } from "./homeRows";
+import { buildHomeRows, HOME_ROWS, justOut, type HomeRow, type HomeRowsInput, rowsWithoutInternet } from "./homeRows";
 import type { ProgressEntry } from "./progress";
 import type { RecommendationRow, RecommendedPick } from "./recommend";
 import type { Media } from "./types";
@@ -192,6 +192,16 @@ describe("offline", () => {
       buildHomeRows(input({ offline: true, onDisk: [disk(s, [{ mediaKey: s.key, season: 1, episode: 4 }])], going: [going(s, { season: 1, episode })] }))[0].items[0].entry?.episode;
     expect(at(4)).toBe(4);
     expect(at(5)).toBeUndefined();
+  });
+
+  it("shows what is known below that, without what they can't go on with, and no title twice", () => {
+    const [a] = many("Fresh", 1);
+    const known = buildHomeRows(everything());
+    const here = buildHomeRows({ ...everything(), offline: true, onDisk: [disk(a)] });
+    const rows = rowsWithoutInternet(here, known);
+    expect(ids(rows)).toEqual(["next", ...ids(known).filter((id) => id !== "next" && id !== "episodes")]);
+    const titles = rows.flatMap((r) => r.items.map((i) => i.media.title));
+    expect(new Set(titles).size).toBe(titles.length);
   });
 
   it("has no rows when nothing was downloaded", () => {

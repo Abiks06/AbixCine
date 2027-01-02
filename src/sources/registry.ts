@@ -12,6 +12,7 @@ import {
   getHealth,
   isCircuitOpen,
   lastPick,
+  pickedForThis,
   recentFailureFactor,
   recentlyFailed,
   reliability,
@@ -839,8 +840,11 @@ export function score(c: StreamCandidate, preferred: number, priority: number, r
   const shaky = 12 * recentFailureFactor(c.providerId);
   const tripped = circuitOpen ? 25 : 0;
   const pick = lastPick(req);
+  // Chosen by hand for another episode, and smaller than the 4K this viewer asks for: remembered, but
+  // no reason to pass 4K over. For this very film or episode their choice stands.
+  const settledFor = !!pick?.manual && preferred >= 2160 && q < 2160 && !pickedForThis(req, pick);
   // A server the viewer chose by hand for this show outranks anything the picker merely remembers.
-  const memory = pick && pick.providerId === c.providerId && shaky === 0 && !circuitOpen ? (pick.manual ? 32 : 8) : 0;
+  const memory = pick && pick.providerId === c.providerId && shaky === 0 && !circuitOpen ? (pick.manual && !settledFor ? 32 : 8) : 0;
   const own = c.via === "direct" || c.via === "sniffed" || isLocal || c.providerId === "jellyfin" ? 25 : 0;
   const provider = PROVIDERS.find((p) => p.id === c.providerId);
   const originalLanguage = "originalLanguage" in req.media && typeof req.media.originalLanguage === "string"
@@ -896,6 +900,7 @@ export function score(c: StreamCandidate, preferred: number, priority: number, r
     ...c,
     why,
     formatPenalty: cantDecode + mayNotDecode,
+    ...(languageMiss || audioMiss ? { otherAudio: true } : {}),
     score: own + localBonus + uhdFit + qScore * 40 - latency * 20 - slowStart + (rel - 0.5) * 20 + memory - shaky - tripped - belowWanted - thinPicture - languageMiss - audioMiss - broken - cantDecode - mayNotDecode - otherTitle + subtitled + priority * 0.5,
   };
 }

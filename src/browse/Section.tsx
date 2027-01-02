@@ -98,8 +98,8 @@ function Section({ lane }: { lane: Lane }) {
         )
       }
       end={online
-        ? <>That's everything for now. <button type="button" onClick={show}>All {genre ? `${genre} ` : ""}{many}</button></>
-        : <>That's everything on this PC. <Link to="/library?tab=offline" viewTransition>Open downloads</Link></>}
+        ? <><p>That's everything for now.</p> <button type="button" onClick={show}>All {genre ? `${genre} ` : ""}{many}</button></>
+        : <><p>That's everything on this PC.</p> <Link to="/library?tab=offline" viewTransition>Open downloads</Link></>}
     />
   );
 }

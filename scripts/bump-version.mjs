@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // Keep the app version identical in package.json, tauri.conf.json, Cargo.toml and both lock files.
-//   node scripts/bump-version.mjs 1.0.1          set the version everywhere
+//   node scripts/bump-version.mjs 1.0.1          set the version everywhere, once its description is written
 //   node scripts/bump-version.mjs --check 1.0.1  fail unless all of them already say 1.0.1 (used by CI)
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readNotes } from "./release-notes.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
@@ -13,6 +14,15 @@ const version = check ? args[1] : args[0];
 if (!version || !/^\d+\.\d+\.\d+(-[\w.]+)?$/.test(version)) {
   console.error("Usage: bump-version.mjs [--check] <major.minor.patch>");
   process.exit(1);
+}
+
+if (!check) {
+  try {
+    readNotes(version);
+  } catch (e) {
+    console.error(`${e.message}\nNo version was changed.`);
+    process.exit(1);
+  }
 }
 
 const files = {

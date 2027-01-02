@@ -86,6 +86,7 @@ export function identityFrom(media: Media, detail: MediaDetail): TitleIdentity {
     year: detail.year,
     posterUrl: sizeTmdbArt(detail.poster, "w500"),
     backdropUrl: sizeTmdbArt(detail.backdrop, "w1280"),
+    logoUrl: sizeTmdbArt(detail.logo, "w500"),
     mediaSnapshot: compactSnapshot(detail, detail),
     // Season 1 may be numbered through the whole show, so only a later one says anything.
     season: season != null && season > 1 ? season : undefined,

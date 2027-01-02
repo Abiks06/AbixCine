@@ -6,6 +6,7 @@ import { buildTmdbCast, buildTmdbCrew, curatePersonCredits, type TmdbCastRaw, ty
 import { fetchTimed } from "./fetchTimed";
 import { rankHotTmdb, type HotEntry, type TmdbHotSignal } from "./hot";
 import { userRegion } from "./region";
+import { countRequest } from "./requests";
 import { getSettings } from "./settings";
 import type { Episode, Media, MediaDetail, PersonCredit, PersonDetail } from "./types";
 
@@ -16,6 +17,8 @@ const IMG = "https://image.tmdb.org/t/p";
 const HOUR = 3600_000;
 
 const ownKey = () => getSettings().tmdbKey.trim();
+/** Through the AbixCine server, which allows each viewer 120 requests a minute. */
+export const isTmdbShared = () => !ownKey();
 /** Real catalog is available with your own key, or through the AbixCine server when it holds one. */
 export const hasTmdb = () => !!ownKey() || (getAuth().tmdbProxy && !!getAuth().user);
 
@@ -33,6 +36,7 @@ interface TmdbRawMedia {
   release_date?: string;
   first_air_date?: string;
   vote_average?: number;
+  vote_count?: number;
   poster_path?: string | null;
   backdrop_path?: string | null;
   genre_ids?: number[];
@@ -100,7 +104,6 @@ interface TmdbDetailPayload extends TmdbRawMedia {
   imdb_id?: string;
   external_ids?: { imdb_id?: string };
   homepage?: string;
-  vote_count?: number;
   belongs_to_collection?: { id?: number; name?: string; poster_path?: string | null; backdrop_path?: string | null };
   number_of_episodes?: number;
 }
@@ -110,6 +113,7 @@ async function get<T = unknown>(path: string, params: Record<string, string | nu
   const existing = inflightGet.get(sig);
   if (existing) return existing as Promise<T>;
 
+  countRequest("tmdb");
   const req = (async () => {
     const key = ownKey();
     if (!key) {
@@ -160,6 +164,7 @@ function toMedia(r: TmdbRawMedia, fallbackKind?: "movie" | "tv"): Media | null {
     year: date && /^\d{4}/.test(date) ? Number(date.slice(0, 4)) : undefined,
     releaseDate: date || undefined,
     rating: r.vote_average ? Math.round(r.vote_average * 10) / 10 : undefined,
+    voteCount: r.vote_count,
     poster: img(r.poster_path, "w500"),
     backdrop: img(r.backdrop_path, "w1280"),
     // Detail records carry { id, name } objects; lists and search only carry ids.
@@ -275,6 +280,10 @@ export async function loadFeed(f: Feed, _i?: number): Promise<Media[]> {
   });
 }
 
+/** Whether this list is at hand, so that showing it costs no request. */
+export const hasDiscovered = (kind: "movie" | "tv", params: Record<string, string | number>, ttlMin = 360) => Boolean(peekCache(discoverKey(kind, params), ttlMin * 60_000));
+const discoverKey = (kind: "movie" | "tv", params: Record<string, string | number>) => `tmdb:discover:v1:${kind}:${JSON.stringify(params)}`;
+
 /**
  * A cached /discover query for recommendation rows: released titles with artwork only. Params are
  * TMDB's own (with_genres, with_keywords, with_people, sort_by, vote_count.gte…).
@@ -282,8 +291,8 @@ export async function loadFeed(f: Feed, _i?: number): Promise<Media[]> {
 export async function tmdbDiscover(kind: "movie" | "tv", params: Record<string, string | number>, ttlMin = 360): Promise<Media[]> {
   if (!hasTmdb()) return [];
   const dateCap = kind === "movie" ? "primary_release_date.lte" : "first_air_date.lte";
-  const full = { include_adult: "false", ...params, [dateCap]: daysFromNow(0) };
-  return cached(`tmdb:discover:v1:${kind}:${JSON.stringify(params)}`, ttlMin * 60_000, async () => {
+  const full = { include_adult: "false", ...params, [dateCap]: params[dateCap] ?? daysFromNow(0) };
+  return cached(discoverKey(kind, params), ttlMin * 60_000, async () => {
     const r = await get<TmdbListResponse>(`/discover/${kind}`, full);
     return list(r.results, kind).filter((m) => (m.poster || m.backdrop) && !isUnreleasedMedia(m) && Boolean(m.releaseDate || m.year));
   });
@@ -292,7 +301,7 @@ export async function tmdbDiscover(kind: "movie" | "tv", params: Record<string, 
 export async function searchTmdb(q: string): Promise<Media[]> {
   const cleanQ = q.trim().toLowerCase();
   if (!cleanQ || !hasTmdb()) return [];
-  return cached(`tmdb:search:v2:${cleanQ}`, 30 * 60_000, async () => {
+  return cached(`tmdb:search:v3:${cleanQ}`, 30 * 60_000, async () => {
     const r = await get<TmdbListResponse>("/search/multi", { query: q.trim(), include_adult: "false" });
     return list(r.results);
   });
@@ -503,7 +512,6 @@ export async function tmdbDetail(key: string): Promise<MediaDetail> {
         countries: (r.production_countries ?? []).map((c) => c.name).filter((n): n is string => Boolean(n)),
         imdbId: r.imdb_id ?? r.external_ids?.imdb_id ?? undefined,
         homepage: r.homepage || undefined,
-        voteCount: r.vote_count,
         collection: r.belongs_to_collection?.name,
         collectionId: r.belongs_to_collection?.id,
         lastEpisode,

@@ -8,6 +8,7 @@ import {
   findOfflineDetail,
   findOfflineSeasonEpisodes,
   hasDownloadedMatchForWatch,
+  savedPictures,
   startDownload,
   useDownloadedItems,
 } from "../lib/downloads";
@@ -456,6 +457,8 @@ export function Watch() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [start, back]);
+  const saved = useMemo(() => savedPictures(key, dlItems) ?? savedPictures(canonicalKey, dlItems), [key, canonicalKey, dlItems]);
+  const shownMedia = useMemo(() => (d && saved ? { ...d, saved } : d), [d, saved]);
   const epLabel = episode != null && !isFilm(d) ? `${season != null ? `Season ${season} · ` : ""}Episode ${episode}` : undefined;
   // Episode list for the in-player drawer.
   const episodes: EpisodeNav | undefined = useMemo(() => {
@@ -473,14 +476,14 @@ export function Watch() {
         ? () => animeEpisodes(key).catch(() => findOfflineSeasonEpisodes(canonicalKey, season ?? 1))
         : undefined,
       go: goEp,
-      fallbackStill: sized(d.backdrop, "w300"),
+      fallbackStill: saved?.backdrop ?? sized(d.backdrop, "w300"),
       nextLabel,
       mediaKey: canonicalKey,
       aliasKeys: [key, d.key, ...courKeys].filter((k): k is string => Boolean(k)),
       nextAiring: d.nextAiring,
       airedCountVerified: Boolean(activeSeasonObj?.airedCountVerified || d.key.startsWith("anilist:")),
     };
-  }, [d, key, canonicalKey, courKeys, season, episode, next, goEp]);
+  }, [d, key, canonicalKey, courKeys, season, episode, next, goEp, saved]);
 
   if (start && session?.get(start) && d && req) {
     return (
@@ -505,7 +508,7 @@ export function Watch() {
         onAudio={isAnime || audio ? switchAudio : undefined}
         originalLanguage={d.originalLanguage}
         episodes={episodes}
-        media={d}
+        media={shownMedia}
         season={season}
         episode={episode}
         nextAiring={d.nextAiring}

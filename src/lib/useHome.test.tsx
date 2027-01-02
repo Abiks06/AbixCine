@@ -100,16 +100,24 @@ describe("the new Home's rows, from the shared source", () => {
     expect(seen.loading).toBe(false);
   });
 
-  it("offline, hold only what is on this PC and never say they are loading", async () => {
+  it("offline, start with what is on this PC, then show what is already known, and never say they are loading", async () => {
     world.online = false;
-    watched({ position: 900, duration: 7000 });
+    world.down = true;
     await open();
     expect(seen).toMatchObject({ rows: [], all: [], loading: false });
     await act(() => root.unmount());
     vi.resetModules();
+    world.down = false;
+    watched({ position: 900, duration: 7000 });
+    await open();
+    expect(ids()).toContain("new");
+    // What they started can't play.
+    expect(ids()).not.toContain("next");
+    await act(() => root.unmount());
+    vi.resetModules();
     world.items = [{ id: "1", mediaKey: "tmdb:movie:1", canonicalKey: "tmdb:movie:1", title: "Arrival", mediaKind: "movie", isFilm: true, downloadedAt: 1, filePath: "a.mp4", subtitlePaths: [], fileSize: 1 }];
     await open();
-    expect(seen.rows).toHaveLength(1);
+    expect(ids()[0]).toBe("next");
     expect(seen.rows[0].items).toMatchObject([{ media: { title: "Arrival" }, entry: { position: 900 } }]);
   });
 });

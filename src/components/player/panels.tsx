@@ -257,6 +257,7 @@ export function PicturePanel({
   strain,
   retryEnhance,
   enhancing,
+  showing,
   enhError,
   enhStats,
   comparing,
@@ -284,6 +285,7 @@ export function PicturePanel({
   | "strain"
   | "retryEnhance"
   | "enhancing"
+  | "showing"
   | "enhError"
   | "enhStats"
   | "comparing"
@@ -306,7 +308,7 @@ export function PicturePanel({
   return (
     <div className="ps-section">
       <div className="ps-block">
-        <div className="ps-label">{isEmbed ? "Colour" : <>Upscaling <span className="ps-sub">Anime4K</span></>}</div>
+        <div className="ps-label">{isEmbed ? "Colour" : "Upscaling"}</div>
         {isEmbed ? (
           <>
             <button className={`opt big ${vivid ? "on" : ""}`} aria-pressed={vivid} onClick={() => setVivid((x) => !x)}>
@@ -328,7 +330,7 @@ export function PicturePanel({
                 </button>
               ))}
             </div>
-            {enhancing === "on" && (
+            {showing && (
               <button className={`opt big ${comparing ? "on" : ""}`} aria-pressed={comparing} onClick={() => setCompareAt((x) => (x == null ? 50 : null))}>
                 <span>Before and after</span>
                 <small>{comparing ? "Drag the line across the picture. Press again to hide it" : "Original on the left, upscaled on the right"}</small>
@@ -344,7 +346,7 @@ export function PicturePanel({
                 <small>
                   {profile === "adaptive"
                     ? "On. Keeps the film smooth: steps down when the graphics chip is behind, and back up when it has room"
-                    : "Off. Always your chosen mode, even if the film stutters"}
+                    : "Off. Always at full quality, even if the film stutters"}
                 </small>
               </button>
             )}

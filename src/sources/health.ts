@@ -59,6 +59,7 @@ const HKEY = "abx.health.v1";
 const PKEY = "abx.picks.v1";
 const BKEY = "abx.badurls.v1";
 const SKEY = "abx.sizes.v1";
+const UKEY = "abx.uhd.v1";
 /**
  * How long a link that failed to play is passed over: minutes the first time, since most failures
  * are a moment's trouble, and longer only when it fails again after that. Playing clears it.
@@ -141,6 +142,8 @@ let badUrls: Record<string, BadUrl> = Object.fromEntries(
   Object.entries(read<Record<string, number | BadUrl>>(BKEY, {})).map(([u, b]) => [u, typeof b === "number" ? { at: b, n: 1 } : b]),
 );
 let sizes: Record<string, { q: number; at: number }> = read(SKEY, {});
+/** Of the titles a server was asked for: how many, and how many of those it had in 4K. Old ones count for less. */
+let uhd: Record<string, { yes: number; n: number; at: number }> = read(UKEY, {});
 
 // One-time scrub of credentials persisted by builds that stored raw Jellyfin URLs.
 (() => {
@@ -405,6 +408,49 @@ export function rememberedSize(req: PlaybackRequest, c: Pick<StreamCandidate, "p
   return s && Date.now() - s.at < PICK_TTL_MS ? s.q : undefined;
 }
 
+/**
+ * How often a server gives 4K, to begin with: what a month of one viewer's log said (VidFast 6 of 8
+ * plays, VidNest 5 of 8, VidRock 22 of 71), and half the time for those made for it. Real plays soon
+ * outweigh it. Anyone else is not known for 4K, but may surprise.
+ */
+const UHD_AT_FIRST: Record<string, number> = { jellyfin: 0.5, stremio: 0.5, flixnest: 0.5, cinejoy: 0.5, vidfast: 0.75, vidnest: 0.6, vidcore: 0.5, vidrock: 0.3 };
+const UHD_UNKNOWN = 0.03;
+/** Anime is hardly ever made in 4K: only the viewer's own server and addons might have a remux. */
+const UHD_ANIME = 0.01;
+const UHD_OWN = new Set(["jellyfin", "stremio"]);
+/** The first guess counts as this many titles. */
+const UHD_GUESS_WEIGHT = 4;
+const UHD_HALF_LIFE_MS = 30 * 86400_000;
+
+/** How likely this server is to have a title of this kind in 4K, 0 to 1. */
+export function chance4k(providerId: string, kind: string): number {
+  const first = kind === "anime" && !UHD_OWN.has(providerId) ? UHD_ANIME : (UHD_AT_FIRST[providerId] ?? UHD_UNKNOWN);
+  const seen = uhd[`${providerId}|${kind}`];
+  if (!seen) return first;
+  const w = Math.pow(0.5, Math.max(0, Date.now() - seen.at) / UHD_HALF_LIFE_MS);
+  return (first * UHD_GUESS_WEIGHT + seen.yes * w) / (UHD_GUESS_WEIGHT + seen.n * w);
+}
+
+/** A server was asked for a title and had it in 4K, or not. `instead`: this corrects what was noted for the same title before. */
+export function record4k(providerId: string, kind: string, gave: boolean, instead = false) {
+  const key = `${providerId}|${kind}`;
+  const was = uhd[key] ?? { yes: 0, n: 0, at: 0 };
+  const next = instead
+    ? { yes: Math.max(0, Math.min(was.n, was.yes + (gave ? 1 : -1))), n: was.n }
+    : { yes: was.yes * DECAY + (gave ? 1 : 0), n: was.n * DECAY + 1 };
+  uhd = { ...uhd, [key]: { ...next, at: Date.now() } };
+  write(UKEY, uhd);
+}
+
+/** From being asked to a stream that was checked: how long this server usually takes. Undefined when it never answered. */
+export function usualAnswerMs(providerId: string): number | undefined {
+  const { lookupMs, latencyMs } = getHealth(providerId);
+  return lookupMs == null ? undefined : lookupMs + Math.min(latencyMs ?? 600, 2500);
+}
+
+/** Is `pick` from this very film or episode, rather than from another episode of the show? */
+export const pickedForThis = (req: PlaybackRequest, pick: TitlePick) => picks[exactKey(req)] === pick;
+
 export function lastPick(req: PlaybackRequest): TitlePick | undefined {
   const now = Date.now();
   for (const key of [exactKey(req), titleKey(req)]) {
@@ -508,14 +554,19 @@ export function resetHealth(providerId?: string): void {
       picks = nextPicks;
       write(PKEY, picks);
     }
-    sizes = Object.fromEntries(Object.entries(sizes).filter(([k]) => !k.startsWith(`${providerId}|`)));
+    const others = <T,>(all: Record<string, T>) => Object.fromEntries(Object.entries(all).filter(([k]) => !k.startsWith(`${providerId}|`)));
+    sizes = others(sizes);
     write(SKEY, sizes);
+    uhd = others(uhd);
+    write(UKEY, uhd);
     return;
   }
   health = {};
   picks = {};
   badUrls = {};
   sizes = {};
+  uhd = {};
+  write(UKEY, uhd);
   write(SKEY, sizes);
   write(HKEY, health);
   write(PKEY, picks);
