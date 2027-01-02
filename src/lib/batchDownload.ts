@@ -5,6 +5,7 @@ import { isUnairedEpisode, resolvePlaybackRequest } from "./catalog";
 import { checkReachable, isKnownOffline, waitForReachable } from "./connectivity";
 import { bestKnownQuality, formatResolution, rankDownloadOptions } from "./downloadRank";
 import {
+  asksAboutServer,
   downloadsInitialized,
   downloadsReady,
   ensureDownloadFolder,
@@ -212,7 +213,7 @@ function ownedTaskAlreadyCovered(task: QueuedEpisodeTask): boolean {
   if (!task.owner && !task.carriedOver) return false;
   if (hasDownloadedEpisode(task.canonicalKey, task.season, task.episode.number, task.audio)) return true;
   return getDownloadJobs().some((j) => {
-    if (j.isFilm || j.status === "cancelled" || j.status === "completed" || j.status === "failed") return false;
+    if (j.isFilm || j.status === "cancelled" || j.status === "completed" || (j.status === "failed" && !asksAboutServer(j))) return false;
     if (j.canonicalKey !== task.canonicalKey && j.mediaKey !== task.canonicalKey) return false;
     if (j.season != null && j.season !== task.season) return false;
     if (j.episode !== task.episode.number) return false;
@@ -352,7 +353,7 @@ export function selectMissingEpisodes(
       return false;
     }
     const inJobs = opts.jobs.some((j) => {
-      if (j.isFilm || j.status === "cancelled" || j.status === "completed" || j.status === "failed") return false;
+      if (j.isFilm || j.status === "cancelled" || j.status === "completed" || (j.status === "failed" && !asksAboutServer(j))) return false;
       if (j.canonicalKey !== opts.canonicalKey && j.mediaKey !== opts.canonicalKey) return false;
       if (j.season != null ? j.season !== opts.season : opts.season === 0) return false;
       if (j.episode !== ep.number) return false;

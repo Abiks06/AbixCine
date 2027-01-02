@@ -25,6 +25,8 @@ import {
   resumeDownload,
   setDownloadFormat,
   startDownload,
+  asksAboutServer,
+  serverTrouble,
   switchDownloadToNextServer,
   useDownloadsForMedia,
 } from "../lib/downloads";
@@ -151,6 +153,7 @@ export function DownloadMenu({
   const isPaused = activeJob?.status === "paused";
   const isAwaiting = activeJob?.status === "awaitingQuality";
   const isFailed = activeJob?.status === "failed";
+  const asks = !!activeJob && asksAboutServer(activeJob);
   const pct = activeJob ? Math.round(activeJob.percent) : 0;
   const activeQNum = activeJob?.resolvedQuality ?? activeJob?.quality ?? activeJob?.preferredQuality;
   const activeQStr = activeQNum ? (activeQNum >= 2160 ? "4K" : `${activeQNum}p`) : null;
@@ -410,7 +413,7 @@ export function DownloadMenu({
                   <b>{activeJob.providerName}</b>
                   <small>
                     {[
-                      activeJob.error || activeJob.stage || activeJob.status,
+                      asks ? serverTrouble(activeJob) : activeJob.error || activeJob.stage || activeJob.status,
                       activeJob.segmentsDone != null && activeJob.segmentsTotal
                         ? `${activeJob.segmentsDone}/${activeJob.segmentsTotal} segs`
                         : null,
@@ -475,8 +478,8 @@ export function DownloadMenu({
                     <Icon name="pause" size={12} /> Pause
                   </button>
                 ) : (
-                  <button type="button" className="chip" onClick={() => void resumeDownload(activeJob.id)}>
-                    <Icon name="play" size={12} /> {isFailed ? "Retry" : "Resume"}
+                  <button type="button" className="chip" disabled={asks && activeSwitching} onClick={() => void resumeDownload(activeJob.id)}>
+                    <Icon name="play" size={12} /> {asks ? `Try ${activeJob.providerName} again` : isFailed ? "Retry" : "Resume"}
                   </button>
                 )}
                 <button
@@ -611,6 +614,7 @@ export function DownloadMenu({
                             preferredFormat: targetFormat,
                             qualityPolicy: belowTarget ? "best" : dlPrefs.policy,
                             replaceExisting: true,
+                            picked: true,
                           });
                         }}
                       >

@@ -9,6 +9,7 @@ import {
 import { formatResolution } from "../lib/downloadRank";
 import {
   resolveQualityMismatch,
+  switchDownloadToNextServer,
   useAwaitingQualityJobs,
   type DownloadJob,
 } from "../lib/downloads";
@@ -19,6 +20,7 @@ import {
   type DownloadQualityPolicy,
 } from "../lib/settings";
 import { isTopModal, useModalFocusTrap } from "../lib/useModalFocusTrap";
+import { DownloadServerModal } from "./DownloadServerModal";
 import { Icon } from "./Icon";
 import { say } from "../stage/look";
 
@@ -114,7 +116,7 @@ export function DownloadQualityModal() {
     const first = unacknowledged[0];
     const gKey = first.isFilm ? first.id : `${first.canonicalKey}|${first.season ?? 1}`;
     const groupJobs = unacknowledged
-      .filter((j) => (first.isFilm ? j.id === first.id : `${j.canonicalKey}|${j.season ?? 1}` === gKey))
+      .filter((j) => (first.isFilm ? j.id === first.id : `${j.canonicalKey}|${j.season ?? 1}` === gKey && !j.picked === !first.picked))
       .sort((a, b) => (a.episode ?? 0) - (b.episode ?? 0));
     return { first, groupJobs };
   }, [debouncedReady, unacknowledged]);
@@ -226,7 +228,7 @@ export function DownloadQualityModal() {
     );
   }
 
-  if (!activeGroup) return null;
+  if (!activeGroup) return <DownloadServerModal />;
 
   const { first, groupJobs } = activeGroup;
   const ids = groupJobs.map((j) => j.id);
@@ -295,8 +297,12 @@ export function DownloadQualityModal() {
         </div>
 
         <p className="dl-modal-copy">
-          Checked all available servers for {groupJobs.length === 1 ? epLabel(first) : `${groupJobs.length} episodes`},
-          but none had <strong>{targetStr}</strong>. Nothing downloads at another resolution unless you choose it here.
+          {first.picked
+            ? groupJobs.length === 1
+              ? `You picked ${first.providerName}, which doesn't have ${epLabel(first)} in `
+              : `The servers you picked for ${groupJobs.length} episodes don't have `
+            : `Checked all available servers for ${groupJobs.length === 1 ? epLabel(first) : `${groupJobs.length} episodes`}, but none had `}
+          <strong>{targetStr}</strong>. Nothing downloads at another resolution{first.picked ? ", or from another server," : ""} unless you choose it here.
         </p>
 
         <div className="dl-qmodal-list">
@@ -357,6 +363,19 @@ export function DownloadQualityModal() {
               onClick={() => void runAction("accept")}
             >
               Use highest per episode
+            </button>
+          )}
+          {first.picked && (
+            <button
+              type="button"
+              className="btn glass sm"
+              disabled={busy}
+              onClick={() => {
+                dismissGroup();
+                groupJobs.forEach((j) => void switchDownloadToNextServer(j));
+              }}
+            >
+              Use another server
             </button>
           )}
           <button

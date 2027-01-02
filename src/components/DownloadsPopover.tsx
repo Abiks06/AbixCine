@@ -68,7 +68,7 @@ export function DownloadsPopover({
             : batch.active
               ? `Finding servers for ${batch.title ?? "season"}`
               : summary.awaiting > 0
-                ? `${summary.awaiting} download${summary.awaiting === 1 ? "" : "s"} awaiting quality choice`
+                ? `${summary.awaiting} download${summary.awaiting === 1 ? "" : "s"} waiting for your answer`
                 : summary.failed > 0
                   ? `${summary.failed} download${summary.failed === 1 ? "" : "s"} need attention`
                   : `${summary.savedCount} saved offline`

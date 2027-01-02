@@ -5,8 +5,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
   calls: [] as string[],
-  started: [] as { root: string; subtitles: { url: string }[] }[],
-  switched: [] as { preferredQuality: number; source: { quality?: number; subtitles: { url: string }[] } }[],
+  started: [] as { root: string; picked: boolean; subtitles: { url: string }[] }[],
+  switched: [] as { preferredQuality: number; picked: boolean; source: { providerId: string; url: string; quality?: number; subtitles: { url: string }[] } }[],
+  /** The link a server gives when its page is captured again. */
+  renewed: null as null | Record<string, unknown>,
   targets: [] as number[],
   found: [] as { url: string; lang: string; langName: string }[],
   onSearch: undefined as undefined | (() => void),
@@ -74,7 +76,17 @@ vi.mock("../sources/session", () => ({
       probe: { ok: true, quality: 1080, qualities: [1080] },
     });
     const snap = { candidates: [1, 2, 3, 4, 5].map(mk), busy: false, lanes: [] };
-    return { retain() {}, release() {}, start() {}, checkAll() {}, getSnapshot: () => h.snap ?? snap, subscribe: (cb: () => void) => (h.heard.add(cb), () => h.heard.delete(cb)) };
+    /** The server's new link joins the others, checked or not yet. */
+    const put = (more: object) => {
+      const now = h.snap?.candidates ?? [];
+      h.snap = { candidates: [...now.filter((c) => (c as { url: string }).url !== h.renewed!.url), { ...h.renewed, ...more }], busy: false, lanes: [] };
+      [...h.heard].forEach((l) => l());
+    };
+    return {
+      refresh: async () => h.renewed,
+      verify: async (key: string) => (h.calls.push(`check ${key}`), h.renewed && put({ probe: { ok: true, quality: 1080 } })),
+      askServerAgain: async (id: string) => (h.calls.push(`ask ${id}`), h.renewed && put({})),
+      retain() {}, release() {}, start() {}, checkAll() {}, getSnapshot: () => h.snap ?? snap, subscribe: (cb: () => void) => (h.heard.add(cb), () => h.heard.delete(cb)) };
   },
 }));
 
@@ -91,7 +103,7 @@ async function open() {
 describe("downloads that go wrong", () => {
   beforeEach(() => {
     vi.resetModules();
-    Object.assign(h, { calls: [], started: [], switched: [], found: [], onSearch: undefined, moving: undefined, drive: true, listener: undefined, toasts: [], job: {}, snap: undefined });
+    Object.assign(h, { calls: [], started: [], switched: [], found: [], onSearch: undefined, moving: undefined, drive: true, listener: undefined, toasts: [], job: {}, snap: undefined, renewed: null });
   });
 
   describe("another server", () => {
@@ -194,6 +206,146 @@ describe("downloads that go wrong", () => {
       expect(h.switched).toHaveLength(0);
       if (status === "failed") expect(h.toasts.filter((t) => /Download failed/.test(t))).toHaveLength(2);
       else expect(await asked(d)).toEqual(["j"]);
+    });
+  });
+
+  describe("from the server the viewer picked", () => {
+    const mine = { id: "j", title: "Film", canonicalKey: "k", mediaKey: "k", mediaKind: "movie", isFilm: true, providerId: "p1", providerName: "S1", url: "https://x/old.m3u8", requestedQuality: 1080, preferredQuality: 1080, picked: true, bytesDownloaded: 0, percent: 0 };
+    const dropped = "Failed reading playlist: connection dropped mid-response (x): error decoding response body";
+    const asked = async (d: typeof import("./downloads")) => {
+      let ids: string[] = [];
+      const root = createRoot(document.createElement("div"));
+      const Probe = () => ((ids = d.useServerQuestions().map((j) => j.id)), null);
+      flushSync(() => root.render(createElement(Probe)));
+      root.unmount();
+      return ids;
+    };
+    const ends = (more: Record<string, unknown>) => {
+      h.job = { ...mine, ...more };
+      h.listener!({ payload: { ...h.job, status: "downloading", error: undefined } });
+      h.listener!({ payload: h.job });
+    };
+    const soon = () => new Promise((r) => setTimeout(r, 80));
+    /** The server still gives the link that failed. */
+    const sameLink = (via = "direct") => (h.snap = { candidates: [{ providerId: "p1", providerName: "S1", url: mine.url, pageUrl: "https://x/page", via, kind: "hls", probe: { ok: true, quality: 1080 } }, { providerId: "p2", providerName: "S2", url: "https://x/2.m3u8", kind: "hls", probe: { ok: true, quality: 1080 } }], busy: false, lanes: [] });
+
+    it("the engine is told", async () => {
+      const d = await open();
+      const cand = { providerId: "p1", providerName: "S1", url: "https://x/1.m3u8", kind: "hls" };
+      await d.startDownload({ media } as never, cand as never, undefined, undefined, { picked: true });
+      await d.startDownload({ media } as never, cand as never);
+      expect(h.started.map((s) => s.picked)).toEqual([true, false]);
+    });
+
+    it("a new link of the same server is tried before the viewer is asked", async () => {
+      const d = await open();
+      ends({ status: "failed", error: dropped });
+      expect(await asked(d)).toEqual([]);
+      await vi.waitFor(() => expect(h.switched).toHaveLength(1), 3000);
+      expect(h.switched[0]).toMatchObject({ picked: true, source: { providerId: "p1", url: "https://x/1.m3u8" } });
+      await soon();
+      // That failed too: now it is for the viewer to say.
+      ends({ status: "failed", error: dropped, url: "https://x/1.m3u8" });
+      await soon();
+      expect(h.switched).toHaveLength(1);
+      expect(await asked(d)).toEqual(["j"]);
+      expect(h.toasts).toEqual([]);
+    });
+
+    it("its page is captured again when it gives the link that failed", async () => {
+      await open();
+      sameLink("sniffed");
+      h.renewed = { providerId: "p1", providerName: "S1", url: "https://x/new.m3u8", via: "sniffed", kind: "hls" };
+      ends({ status: "failed", error: "Playlist HTTP 403" });
+      await vi.waitFor(() => expect(h.switched).toHaveLength(1), 3000);
+      expect(h.switched[0].source.url).toBe("https://x/new.m3u8");
+    });
+
+    it("a server without a page is asked for its stream again", async () => {
+      await open();
+      sameLink();
+      h.renewed = { providerId: "p1", providerName: "S1", url: "https://x/new.m3u8", via: "direct", kind: "hls" };
+      ends({ status: "failed", error: "Playlist HTTP 403" });
+      await vi.waitFor(() => expect(h.switched).toHaveLength(1), 3000);
+      expect(h.calls.filter((c) => /^(ask|check) /.test(c))).toEqual(["ask p1", "check https://x/new.m3u8"]);
+      expect(h.switched[0].source.url).toBe("https://x/new.m3u8");
+    });
+
+    it("its page is opened ahead of the other servers' when it hasn't been yet", async () => {
+      await open();
+      h.snap = { candidates: [{ providerId: "p2", providerName: "S2", url: "https://x/p2", kind: "embed" }, { providerId: "p1", providerName: "S1", url: "https://x/page", pageUrl: "https://x/page", kind: "embed" }], busy: true, lanes: [] };
+      h.renewed = { providerId: "p1", providerName: "S1", url: "https://x/new.m3u8", via: "sniffed", kind: "hls" };
+      ends({ status: "failed", error: dropped });
+      await vi.waitFor(() => expect(h.switched).toHaveLength(1), 4000);
+      expect(h.calls.filter((c) => c.startsWith("check "))).toEqual(["check https://x/page"]);
+      expect(h.switched[0].source.url).toBe("https://x/new.m3u8");
+    });
+
+    it("without a new link the viewer is asked, and no other server is used", async () => {
+      const d = await open();
+      sameLink();
+      ends({ status: "failed", error: "Playlist HTTP 403" });
+      await vi.waitFor(async () => expect(await asked(d)).toEqual(["j"]), 3000);
+      expect(h.switched).toHaveLength(0);
+      expect(h.calls).not.toContain("download_resume");
+    });
+
+    it.each([
+      ["a part is saved, which a new link would throw away", { status: "failed", error: "Segment stalled", bytesDownloaded: 9e6, percent: 40 }],
+      ["it doesn't have the exact size", { status: "failed", error: "Exact 1080p unavailable (best found: 720p)" }],
+    ])("the viewer is asked at once when %s", async (_, end) => {
+      const d = await open();
+      ends(end);
+      expect(await asked(d)).toEqual(["j"]);
+      await soon();
+      expect(h.switched).toHaveLength(0);
+    });
+
+    it("a smaller size there is no reason to look elsewhere unasked", async () => {
+      await open();
+      ends({ status: "awaitingQuality", availableQuality: 720 });
+      await soon();
+      expect(h.heard.size).toBe(0);
+      expect(h.switched).toHaveLength(0);
+    });
+
+    it("a full disk is not a question about the server", async () => {
+      const d = await open();
+      ends({ status: "failed", error: "Disk full: free some space on the downloads drive, then retry" });
+      expect(await asked(d)).toEqual([]);
+      expect(h.toasts.at(-1)).toContain("Download failed");
+    });
+
+    it("another server is used once the viewer says so, and may then be left like any other", async () => {
+      const d = await open();
+      ends({ status: "failed", error: "Segment stalled", bytesDownloaded: 9e6 });
+      expect(await d.switchDownloadToNextServer(d.getDownloadJobs()[0])).toBe(true);
+      expect(h.switched[0]).toMatchObject({ picked: false, source: { providerId: "p2" } });
+    });
+
+    it.each([
+      ["goes on with what is saved", "Segment stalled", 9e6, 0],
+      ["gets a new link when the old one was refused", "Segment HTTP 403", 9e6, 1],
+      ["gets a new link when nothing came", dropped, 0, 1],
+    ])("trying it again %s", async (_, error, bytesDownloaded, links) => {
+      const d = await open();
+      d.__setDownloadsStateForTest({ jobs: [{ ...mine, status: "failed", error, bytesDownloaded }] as never, items: [] });
+      await d.resumeDownload("j");
+      expect(h.switched).toHaveLength(links);
+      expect(h.calls.filter((c) => c === "download_resume")).toHaveLength(1 - links);
+    });
+
+    it("says what is wrong in plain words", async () => {
+      const { serverTrouble } = await open();
+      const say = (error: string) => serverTrouble({ ...mine, error } as never);
+      expect([dropped, "Playlist HTTP 503", "Playlist HTTP 403", "Exact 1080p unavailable (best found: 720p)", "The server sent a file that isn't a playable video", "App handle unavailable for remux"].map(say)).toEqual([
+        "S1 stopped answering",
+        "S1 is too busy right now",
+        "S1 refused the download",
+        "S1 doesn't have it in 1080p",
+        "S1 sent a file that doesn't play",
+        "S1 couldn't deliver it",
+      ]);
     });
   });
 

@@ -15,6 +15,8 @@ const BACKUP_GRACE_MS = 2_000;
 export interface ServerSearchOptions {
   /** Best first. What it leaves out is never chosen. */
   rank?: (candidates: StreamCandidate[]) => StreamCandidate[];
+  /** When to settle for what there is, if not after `SEARCH_LIMIT_MS`. */
+  limitMs?: number;
   /** Something worth waiting for is still on its way. */
   hold?: (best: StreamCandidate, snap: SessionSnapshot) => boolean;
 }
@@ -77,7 +79,7 @@ export function searchDownloadServers(session: Session, targetQ: number, opts: S
     session.retain();
     session.start(6);
     timers.push(setTimeout(() => !rank(session.getSnapshot().candidates).some(fits) && askAll(), ASK_ALL_AFTER_MS));
-    timers.push(setTimeout(() => finish(false), SEARCH_LIMIT_MS));
+    timers.push(setTimeout(() => finish(false), opts.limitMs ?? SEARCH_LIMIT_MS));
     unsub = session.subscribe(check);
     if (settled) unsub();
     else check();

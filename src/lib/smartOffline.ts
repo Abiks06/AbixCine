@@ -3,6 +3,7 @@ import { useMemo, useSyncExternalStore } from "react";
 import { cancelOwnedBatchTasks, isEpisodeBatchPending, pendingBatchCount, pendingOwnedBatchCount, queueEpisodeDownload, selectMissingEpisodes } from "./batchDownload";
 import { getDetail, getSeasonEpisodes } from "./catalog";
 import {
+  asksAboutServer,
   downloadsFolderSettled,
   downloadsInitialized,
   downloadsReady,
@@ -482,7 +483,7 @@ export function placeSignature(entry: PlaceEntry | undefined, audio?: string): s
 // ---------- running ----------
 
 function hasLiveJob(show: ShowRef, id: string, jobs: DownloadJob[]): boolean {
-  return jobs.some((j) => isShowJob(show, j) && episodeId(j.season, j.episode!) === id && j.status !== "cancelled" && j.status !== "failed");
+  return jobs.some((j) => isShowJob(show, j) && episodeId(j.season, j.episode!) === id && j.status !== "cancelled" && (j.status !== "failed" || asksAboutServer(j)));
 }
 
 /** Room left on the drive holding the downloads folder, or null when it can't be told. */

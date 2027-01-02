@@ -4,7 +4,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useSyncExternalStore } from "react";
 import { PROXY_URL_RX, unwrapProxyUrl, type StreamHeaders } from "../sources/native";
-import { shareKey, type StreamCandidate, type SubtitleTrack } from "../sources/types";
+import { candKey, shareKey, type StreamCandidate, type SubtitleTrack } from "../sources/types";
 import {
   getDownloadQuality,
   getSettings,
@@ -77,6 +77,8 @@ export interface DownloadJob {
   container?: string;
   providerId: string;
   providerName: string;
+  /** The viewer chose this server themself: it is never left for another one without asking them. */
+  picked?: boolean;
   url: string;
   kind: string;
   status: DownloadStatus;
@@ -189,15 +191,19 @@ let unlistenProgress: UnlistenFn | null = null;
 let batchCancelHook: ((scope?: { canonicalKey?: string; season?: number }) => boolean) | null = null;
 /** Automatic server changes since a download last finished or was changed by hand, and the servers they left. */
 const autoRecoveries = new Map<string, { count: number; tried: Set<string>; lookedForExact?: boolean }>();
-/** Out of servers in the wanted size, and being looked for once more before the viewer is asked to take less. */
-const lookingForExact = new Set<string>();
+/** One more try is under way before the viewer is asked anything about these. */
+const beforeAsking = new Set<string>();
+/** Downloads that have had a new link from the server the viewer picked. */
+const relinked = new Set<string>();
 /** The end of an "Exact only" download. */
 const NO_EXACT = /exact\s+\S+\s+unavailable/i;
 /** More than this and the problem isn't the server: each round can cost a whole film's worth of data. */
 const MAX_AUTO_RECOVERIES = 2;
-/** Failures another server can't fix: the disk, its folder, or the exact quality that was asked for. */
-const NOT_THE_SERVER =
-  /no space|not enough space|disk full|permission|access is denied|read-only|outside the downloads|disk write|downloads folder can't be reached|os error (3|5|19|21|28|32|33|39|112|1167)\b|exact\s+\S+\s+unavailable/i;
+/** Failures no server can help with: the disk and its folder. */
+const LOCAL_TROUBLE =
+  /no space|not enough space|disk full|permission|access is denied|read-only|outside the downloads|disk write|downloads folder can't be reached|os error (3|5|19|21|28|32|33|39|112|1167)\b/i;
+/** The link is spent or was refused: only a new one can help. */
+const LINK_GONE = /HTTP (401|403|404|410)\b|link has expired|webpage instead|HTML page/i;
 
 export function registerBatchCancelHook(
   hook: (scope?: { canonicalKey?: string; season?: number }) => boolean,
@@ -362,13 +368,60 @@ export function useAwaitingQualityJobs(): DownloadJob[] {
       return () => listeners.delete(cb);
     },
     () => {
-      const list = state.jobs.filter((j) => j.status === "awaitingQuality" && !lookingForExact.has(j.id));
+      const list = state.jobs.filter((j) => j.status === "awaitingQuality" && !beforeAsking.has(j.id));
       const sig = list
         .map((j) => `${j.id}:${j.preferredQuality ?? ""}:${j.availableQuality ?? ""}:${j.resolvedQuality ?? ""}:${j.providerName}`)
         .join("|");
       if (sig === awaitingSnap.sig) return awaitingSnap.jobs;
       awaitingSnap = { sig, jobs: list };
       return list;
+    },
+  );
+}
+
+/** It stopped at the server the viewer picked, which can't deliver: only they can send it to another one. */
+export const asksAboutServer = (j: DownloadJob): boolean => j.status === "failed" && !!j.picked && !LOCAL_TROUBLE.test(j.error ?? "");
+
+/** It stands still until the viewer says something. */
+export const needsAnswer = (j: DownloadJob): boolean => j.status === "awaitingQuality" || asksAboutServer(j);
+
+/** The server works but doesn't have the one size that was asked for, so asking it again is no use. */
+export const lacksTheSize = (j: DownloadJob): boolean => NO_EXACT.test(j.error ?? "");
+
+/** What is saved came over a link that no longer works: the same server would begin again too. */
+export const startsOver = (j: DownloadJob): boolean => j.bytesDownloaded > 0 && LINK_GONE.test(j.error ?? "");
+
+/** What is wrong with the server, for the viewer: "VidFast stopped answering". */
+export function serverTrouble(j: DownloadJob): string {
+  const msg = j.error ?? "";
+  const what = lacksTheSize(j)
+    ? `doesn't have it in ${fmtRes(j.requestedQuality ?? j.preferredQuality ?? 1080)}`
+    : LINK_GONE.test(msg)
+      ? "refused the download"
+      : /HTTP (408|429|5\d\d)\b/.test(msg)
+        ? "is too busy right now"
+        : /playable video|too small to be video/i.test(msg)
+          ? "sent a file that doesn't play"
+          : /playlist|timed out|stalled|interrupted|stopped early|segment|request failed/i.test(msg)
+            ? "stopped answering"
+            : "couldn't deliver it";
+  return `${j.providerName} ${what}`;
+}
+
+let serverAskSnap: { sig: string; jobs: DownloadJob[] } = { sig: "", jobs: [] };
+
+/** Downloads whose server, picked by the viewer, has failed, once nothing is being tried any more. */
+export function useServerQuestions(): DownloadJob[] {
+  return useSyncExternalStore(
+    (cb) => {
+      listeners.add(cb);
+      return () => listeners.delete(cb);
+    },
+    () => {
+      const list = state.jobs.filter((j) => asksAboutServer(j) && !beforeAsking.has(j.id) && !state.switchingIds.has(j.id));
+      const sig = list.map((j) => `${j.id}:${j.providerName}:${j.error ?? ""}`).join("|");
+      if (sig !== serverAskSnap.sig) serverAskSnap = { sig, jobs: list };
+      return serverAskSnap.jobs;
     },
   );
 }
@@ -446,7 +499,7 @@ function getBadgeSnapshot(): { active: number; awaiting: number } {
   let awaiting = 0;
   for (const j of state.jobs) {
     if (j.status === "queued" || j.status === "downloading" || j.status === "remuxing") active += 1;
-    else if (j.status === "awaitingQuality") awaiting += 1;
+    else if (needsAnswer(j)) awaiting += 1;
   }
   if (badgeSnap.active !== active || badgeSnap.awaiting !== awaiting) {
     badgeSnap = { active, awaiting };
@@ -465,7 +518,7 @@ export function useActiveDownloadCount(): number {
   );
 }
 
-/** Selector returning active download count alongside held quality-choice count for rail alerts. */
+/** Selector returning active download count alongside the count that waits for an answer, for rail alerts. */
 export function useDownloadBadgeState(): { active: number; awaiting: number } {
   return useSyncExternalStore(
     (cb) => {
@@ -510,7 +563,7 @@ function getTopbarSummarySnapshot(): DownloadTopbarSummary {
       speedSum += j.speedBps || 0;
     } else if (j.status === "paused") {
       paused += 1;
-    } else if (j.status === "awaitingQuality") {
+    } else if (needsAnswer(j)) {
       awaiting += 1;
     } else if (j.status === "failed") {
       failed += 1;
@@ -597,13 +650,18 @@ function lookForExact(job: DownloadJob): Promise<boolean> | null {
   if (past.lookedForExact || !(job.requestedQuality ?? job.preferredQuality)) return null;
   past.lookedForExact = true;
   autoRecoveries.set(job.id, past);
-  lookingForExact.add(job.id);
+  return tryBeforeAsking(job, () => switchDownloadToNextServer(job, { auto: true, exact: true }));
+}
+
+/** Nothing is asked about `job` until `look` has had its turn and is over. */
+function tryBeforeAsking(job: DownloadJob, look: () => Promise<boolean>): Promise<boolean> {
+  beforeAsking.add(job.id);
   emit();
   return inRecoveryLane(async () => {
     if (state.jobs.find((j) => j.id === job.id)?.status !== job.status) return true;
-    return switchDownloadToNextServer(job, { auto: true, exact: true });
+    return look();
   }).finally(() => {
-    lookingForExact.delete(job.id);
+    beforeAsking.delete(job.id);
     emit();
   });
 }
@@ -619,6 +677,7 @@ async function attachProgressListener() {
 
       let nextJobs: DownloadJob[];
       if (job.status === "cancelled") {
+        relinked.delete(job.id);
         nextJobs = state.jobs.filter((j) => j.id !== job.id);
       } else {
         const exists = state.jobs.some((j) => j.id === job.id);
@@ -629,6 +688,7 @@ async function attachProgressListener() {
 
       if (job.status === "completed" && prev?.status !== "completed") {
         autoRecoveries.delete(job.id);
+        relinked.delete(job.id);
         const epTag = !job.isFilm && job.episode != null ? ` S${String(job.season ?? 1).padStart(2, "0")}E${String(job.episode).padStart(2, "0")}` : "";
         const qInfo = formatDownloadQuality(job);
         const fmtTag = (job.container || job.preferredFormat || "mp4").toUpperCase();
@@ -636,16 +696,24 @@ async function attachProgressListener() {
         toast(`Saved “${job.title}${epTag}”${qPart} for offline playback`, { icon: "check" });
         void refreshDownloads().then(() => notifyDownloadsChanged());
       } else if (job.status === "awaitingQuality" && prev?.status !== "awaitingQuality") {
-        void lookForExact(job);
+        // The viewer picked this server: whether another one may be used is for them to say.
+        if (!job.picked) void lookForExact(job);
       } else if (job.status === "failed" && prev?.status !== "failed") {
         const msg = job.error || "";
+        if (asksAboutServer(job)) {
+          // The link may be to blame rather than the server. A new one begins at zero, so not with a part saved.
+          if (!job.bytesDownloaded && !lacksTheSize(job) && !relinked.has(job.id)) {
+            void tryBeforeAsking(job, () => newLinkFromSameServer(job));
+          }
+          return;
+        }
         const again = NO_EXACT.test(msg) ? lookForExact(job) : null;
         if (again) {
           void again.then((switched) => !switched && toast(`Download failed: ${plainReason(msg) || job.title}`, { icon: "info" }));
           return;
         }
         const past = autoRecoveries.get(job.id) ?? { count: 0, tried: new Set<string>() };
-        if (!NOT_THE_SERVER.test(msg) && past.count < MAX_AUTO_RECOVERIES) {
+        if (!LOCAL_TROUBLE.test(msg) && !NO_EXACT.test(msg) && past.count < MAX_AUTO_RECOVERIES) {
           past.count++;
           for (const id of [job.providerId, ...(job.triedProviders ?? [])]) past.tried.add(id);
           autoRecoveries.set(job.id, past);
@@ -1395,6 +1463,8 @@ export async function startDownload(
     preferredFormat?: DownloadFormat;
     qualityPolicy?: DownloadQualityPolicy;
     replaceExisting?: boolean;
+    /** The viewer chose this very server: it is never left for a fallback without asking them. */
+    picked?: boolean;
     owner?: string;
     /** Asked right before the download is queued: true when it was called off meanwhile. */
     cancelled?: () => boolean;
@@ -1464,6 +1534,7 @@ export async function startDownload(
     preferredSubLangs: preferredSubLangList(pref),
     fallbacks,
     replaceExisting: opts?.replaceExisting ?? true,
+    picked: opts?.picked ?? false,
     posterUrl,
     backdropUrl,
     logoUrl,
@@ -1482,7 +1553,7 @@ export async function startDownload(
     startedListeners.forEach((l) => l({ id: job.id, isNew, owner: opts?.owner }));
     if (!opts?.silent) {
       const qLabel = targetQuality >= 2160 ? "4K" : `${targetQuality}p`;
-      const backupNote = fallbacks.length > 0 ? ` · ${fallbacks.length} backup${fallbacks.length === 1 ? "" : "s"}` : "";
+      const backupNote = fallbacks.length > 0 && !opts?.picked ? ` · ${fallbacks.length} backup${fallbacks.length === 1 ? "" : "s"}` : "";
       toast(
         `Queued “${req.media.title}” (${candidate.providerName} · up to ${qLabel} ${targetFormat.toUpperCase()}${backupNote})`,
         { icon: "download" },
@@ -1505,6 +1576,8 @@ export async function switchDownloadSource(
   preferredFormat?: DownloadFormat,
   opts?: {
     auto?: boolean;
+    /** Still the server the viewer picked, with another link. */
+    picked?: boolean;
     /** What is being downloaded: with it, subtitles are looked for as they are for a new download. */
     title?: { req: PlaybackRequest; detail?: MediaDetail };
     /** Asked right before the switch: true when it is no longer wanted. */
@@ -1544,6 +1617,7 @@ export async function switchDownloadSource(
       preferredQuality: targetQ,
       preferredFormat: fmt,
       qualityPolicy: existing?.qualityPolicy ?? normalizeDownloadQualityPolicy(getSettings().downloadQualityPolicy),
+      picked: opts?.picked ?? false,
     });
     if (job) {
       // Only a choice by hand earns new automatic ones, or a download that can't work never ends.
@@ -1559,6 +1633,113 @@ export async function switchDownloadSource(
   }
 }
 
+/** Cancelled, paused, finished or started again while a server was being looked for: that stands. */
+function calledOffSince(job: DownloadJob, auto?: boolean): () => boolean {
+  const before = state.jobs.find((j) => j.id === job.id)?.status;
+  return () => {
+    if (!before) return false;
+    const now = state.jobs.find((j) => j.id === job.id)?.status;
+    if (!now || now === "cancelled" || now === "completed" || now === "remuxing") return true;
+    return now !== before && (now === "paused" || !!auto);
+  };
+}
+
+/** What `job` downloads, as it is asked of the servers. */
+async function requestOf(job: DownloadJob): Promise<{ req: PlaybackRequest; detail: MediaDetail | null }> {
+  const { getDetail, resolvePlaybackRequest } = await import("./catalog");
+  const detail = await getDetail(job.canonicalKey || job.mediaKey).catch(() => null);
+  const audioPref = job.audio === "sub" || job.audio === "dub" ? job.audio : undefined;
+  const req = detail && resolvePlaybackRequest(detail, job.season, job.episode, audioPref);
+  if (req) return { req, detail };
+  return {
+    detail,
+    req: {
+      media: {
+        key: job.mediaKey,
+        kind: (job.mediaKind as Media["kind"]) || "movie",
+        title: job.title,
+        overview: "",
+        genres: [],
+        year: job.year,
+      },
+      ...(job.season != null ? { season: job.season } : {}),
+      ...(job.episode != null ? { episode: job.episode } : {}),
+      ...(audioPref ? { audio: audioPref } : {}),
+    },
+  };
+}
+
+const linkOf = (c: StreamCandidate) => unwrapProxyUrl(c.downloadUrl ?? c.url).url.toLowerCase();
+/** One server is waited for, not the whole list: with room for it to be slow. */
+const SAME_SERVER_LIMIT_MS = 25_000;
+
+/**
+ * Starts `job` again at the server the viewer picked, over a new link. False when the server gives
+ * none, which leaves the link there was.
+ */
+async function newLinkFromSameServer(job: DownloadJob): Promise<boolean> {
+  relinked.add(job.id);
+  const calledOff = calledOffSince(job, true);
+  setSwitching(job.id, true);
+  try {
+    const [{ acquireSession }, { rankDownloadOptions }, { searchDownloadServers }, { req }] = await Promise.all([
+      import("../sources/session"),
+      import("./downloadRank"),
+      import("./serverSearch"),
+      requestOf(job),
+    ]);
+    // The size in force, which may be a smaller one the viewer has agreed to.
+    const targetQ = job.preferredQuality ?? job.requestedQuality ?? getDownloadQuality(getSettings());
+    const session = acquireSession(req);
+    session.retain();
+    // Its page is opened first, not in line behind those of the other servers.
+    let opened = false;
+    const openFirst = () => {
+      const page = opened ? undefined : session.getSnapshot().candidates.find((c) => c.providerId === job.providerId && c.kind === "embed");
+      if (!page) return;
+      opened = true;
+      void session.verify(candKey(page));
+    };
+    const stopLooking = session.subscribe(openFirst);
+    try {
+      openFirst();
+      const rank = (all: StreamCandidate[]) => {
+        const own = rankDownloadOptions(all, targetQ).filter((c) => c.providerId === job.providerId);
+        const named = own.filter((c) => c.providerName === job.providerName);
+        // Every add-on goes by the one id, so there only the name tells them apart.
+        return named.length || job.providerId === "stremio" ? named : own;
+      };
+      const found = await searchDownloadServers(session, targetQ, { rank, limitMs: SAME_SERVER_LIMIT_MS }).done;
+      const old = job.url.toLowerCase();
+      const isNew = (c: StreamCandidate) => linkOf(c) !== old;
+      let next: StreamCandidate | null | undefined = found?.find(isNew);
+      const same = found?.[0];
+      if (!next && same && !calledOff()) {
+        // What was found may be minutes old, and the link with it.
+        if (same.via === "sniffed") next = await session.refresh(candKey(same));
+        else {
+          await session.askServerAgain(job.providerId);
+          // Only a stream that has been checked can be downloaded.
+          const fresh = session.getSnapshot().candidates.filter((c) => c.providerId === job.providerId && !c.probe && isNew(c));
+          await Promise.all(fresh.slice(0, 4).map((c) => session.verify(candKey(c))));
+          next = rank(session.getSnapshot().candidates).find(isNew);
+        }
+      }
+      if (calledOff()) return true;
+      if (!next || next.probe?.ok === false || !isNew(next)) return false;
+      const updated = await switchDownloadSource(job.id, next, [], targetQ, job.preferredFormat, { auto: true, picked: true, cancelled: calledOff });
+      return !!updated || calledOff();
+    } finally {
+      stopLooking();
+      session.release();
+    }
+  } catch {
+    return false;
+  } finally {
+    setSwitching(job.id, false);
+  }
+}
+
 export async function switchDownloadToNextServer(
   job: DownloadJob,
   /** `exact`: only a server with the size that was asked for will do. */
@@ -1566,47 +1747,18 @@ export async function switchDownloadToNextServer(
 ): Promise<boolean> {
   if (!isTauri()) return false;
   if (state.switchingIds.has(job.id)) return false;
-  const before = state.jobs.find((j) => j.id === job.id)?.status;
-  /** Cancelled, paused, finished or started again while a server was being looked for: that stands. */
-  const calledOff = () => {
-    if (!before) return false;
-    const now = state.jobs.find((j) => j.id === job.id)?.status;
-    if (!now || now === "cancelled" || now === "completed" || now === "remuxing") return true;
-    return now !== before && (now === "paused" || !!opts?.auto);
-  };
+  const calledOff = calledOffSince(job, opts?.auto);
   setSwitching(job.id, true);
   if (!opts?.auto) {
     toast(`Finding another server for “${job.title}”…`, { icon: "download" });
   }
   try {
-    const [{ acquireSession }, { getDetail, resolvePlaybackRequest }, { candidateMeetsTargetQuality, rankDownloadOptions }, { searchDownloadServers }] = await Promise.all([
+    const [{ acquireSession }, { candidateMeetsTargetQuality, rankDownloadOptions }, { searchDownloadServers }, { req, detail }] = await Promise.all([
       import("../sources/session"),
-      import("./catalog"),
       import("./downloadRank"),
       import("./serverSearch"),
+      requestOf(job),
     ]);
-
-    const detail = await getDetail(job.canonicalKey || job.mediaKey).catch(() => null);
-    const audioPref = job.audio === "sub" || job.audio === "dub" ? job.audio : undefined;
-    let req: PlaybackRequest | null = null;
-    if (detail) {
-      req = resolvePlaybackRequest(detail, job.season, job.episode, audioPref);
-    }
-    if (!req) {
-      req = {
-        media: {
-          key: job.mediaKey,
-          kind: (job.mediaKind as Media["kind"]) || "movie",
-          title: job.title,
-          overview: "",
-          genres: [],
-          year: job.year,
-        },
-        ...(job.season != null ? { season: job.season } : {}),
-        ...(job.episode != null ? { episode: job.episode } : {}),
-        ...(audioPref ? { audio: audioPref } : {}),
-      };
-    }
 
     const tried = new Set<string>([job.providerId, ...(job.triedProviders ?? []), ...(autoRecoveries.get(job.id)?.tried ?? [])]);
     const currentUrlLow = job.url.toLowerCase();
@@ -1615,7 +1767,7 @@ export async function switchDownloadToNextServer(
     const targetFmt = normalizeDownloadFormat(job.preferredFormat ?? getSettings().downloadFormat);
     const found = await searchDownloadServers(acquireSession(req), targetQ, {
       rank: (all) => {
-        const fresh = rankDownloadOptions(all, targetQ).filter((c) => unwrapProxyUrl(c.downloadUrl ?? c.url).url.toLowerCase() !== currentUrlLow);
+        const fresh = rankDownloadOptions(all, targetQ).filter((c) => linkOf(c) !== currentUrlLow);
         const fits = (c: StreamCandidate) => candidateMeetsTargetQuality(c, targetQ);
         const isNew = (c: StreamCandidate) => !tried.has(c.providerId);
         const best = fresh.find((c) => isNew(c) && fits(c)) ?? fresh.find(fits) ?? (opts?.exact ? undefined : (fresh.find(isNew) ?? fresh[0]));
@@ -1654,10 +1806,12 @@ export async function switchDownloadToNextServer(
   }
 }
 
+/** Takes the failed downloads off the list, except those that wait for an answer. */
 export async function clearFailedDownloads(): Promise<void> {
   if (!isTauri()) return;
   try {
-    const snap = await invoke<DownloadSnapshot>("download_clear_failed");
+    const ids = state.jobs.filter((j) => j.status === "failed" && !asksAboutServer(j)).map((j) => j.id);
+    const snap = await invoke<DownloadSnapshot>("download_clear_failed", { ids });
     applySnapshot(snap);
   } catch (e: unknown) {
     toast(couldNot("clear failed downloads", e), { icon: "info" });
@@ -1693,6 +1847,13 @@ export async function setDownloadFormat(id: string, format: DownloadFormat): Pro
 
 export async function resumeDownload(id: string): Promise<void> {
   if (!isTauri()) return;
+  const job = state.jobs.find((j) => j.id === id);
+  if (job && asksAboutServer(job)) {
+    // Already being tried once more.
+    if (beforeAsking.has(id) || state.switchingIds.has(id)) return;
+    // With a part saved and a link that may still work, it goes on from there.
+    if ((!job.bytesDownloaded || startsOver(job)) && (await newLinkFromSameServer(job))) return;
+  }
   try {
     const job = await invoke<DownloadJob | null>("download_resume", { id });
     if (job) {

@@ -230,6 +230,9 @@ pub struct DownloadStartReq {
     pub fallbacks: Vec<DownloadFallbackSource>,
     #[serde(default)]
     pub replace_existing: bool,
+    /// The viewer chose this server themself (see `DownloadJob::picked`).
+    #[serde(default)]
+    pub picked: bool,
     #[serde(default)]
     pub poster_url: Option<String>,
     #[serde(default)]
@@ -295,6 +298,9 @@ pub struct DownloadJob {
     pub subtitles: Vec<DownloadSubtitleReq>,
     #[serde(default)]
     pub preferred_sub_langs: Vec<String>,
+    /// The viewer chose this server themself: it is never left for another one without asking them.
+    #[serde(default)]
+    pub picked: bool,
     #[serde(default)]
     pub fallbacks: Vec<DownloadFallbackSource>,
     #[serde(default)]
@@ -367,6 +373,7 @@ pub struct DownloadJobView {
     pub container: Option<String>,
     pub provider_id: String,
     pub provider_name: String,
+    pub picked: bool,
     pub url: String,
     pub kind: String,
     pub status: DownloadStatus,
@@ -418,6 +425,7 @@ impl From<&DownloadJob> for DownloadJobView {
             container: j.container.clone(),
             provider_id: j.provider_id.clone(),
             provider_name: j.provider_name.clone(),
+            picked: j.picked,
             url: j.url.clone(),
             kind: j.kind.clone(),
             status: j.status,
@@ -748,6 +756,8 @@ struct PendingSourceSwitch {
     quality_policy: Option<String>,
     /// The viewer asked for this title anew: the size is now the one they picked this time.
     new_request: bool,
+    /// See `DownloadJob::picked`.
+    picked: bool,
 }
 
 #[derive(Default)]
@@ -1331,6 +1341,7 @@ impl DownloadManager {
         }
         job.provider_id = sw.source.provider_id;
         job.provider_name = sw.source.provider_name.clone();
+        job.picked = sw.picked;
         job.url = sw.source.url;
         job.kind = sw.source.kind;
         job.headers = sw.source.headers;
@@ -1432,6 +1443,7 @@ impl DownloadManager {
                     req.preferred_format.clone(),
                     req.quality_policy.clone(),
                     true,
+                    req.picked,
                 )? {
                     return Ok(view);
                 }
@@ -1495,6 +1507,7 @@ impl DownloadManager {
             available_quality: None,
             subtitles: req.subtitles,
             preferred_sub_langs: req.preferred_sub_langs,
+            picked: req.picked,
             fallbacks,
             tried_providers: Vec::new(),
             tried_urls: Vec::new(),
@@ -1562,6 +1575,7 @@ impl DownloadManager {
         preferred_format: Option<String>,
         quality_policy: Option<String>,
         new_request: bool,
+        picked: bool,
     ) -> Result<Option<DownloadJobView>, String> {
         self.set_app(app);
         stream::validate_http_url(&source.url)?;
@@ -1576,6 +1590,7 @@ impl DownloadManager {
             preferred_format,
             quality_policy,
             new_request,
+            picked,
         };
 
         let mut cleanup_target: Option<DownloadJob> = None;
@@ -1719,14 +1734,15 @@ impl DownloadManager {
         Ok(())
     }
 
-    fn clear_failed(&self) -> DownloadSnapshot {
+    /// Forget the jobs that failed (`only`: just these).
+    fn clear_failed(&self, only: Option<&[String]>) -> DownloadSnapshot {
         let mut to_clean = Vec::new();
         {
             let mut g = self.state.lock();
             let active_ids: HashSet<String> = g.active.keys().cloned().collect();
             let mut kept = Vec::with_capacity(g.jobs.len());
             for j in g.jobs.drain(..) {
-                if j.status == DownloadStatus::Failed && !active_ids.contains(&j.id) {
+                if j.status == DownloadStatus::Failed && !active_ids.contains(&j.id) && only.is_none_or(|ids| ids.contains(&j.id)) {
                     to_clean.push(j);
                 } else {
                     kept.push(j);
@@ -2239,8 +2255,8 @@ impl DownloadManager {
             // A server that had been sending well and is busy for a moment: going elsewhere would throw
             // away what is saved, up to a whole 4K film.
             // With nothing saved there is nothing to lose: a server that doesn't answer is left at once
-            // for another with the same size.
-            let worth_it = if bytes == 0 {
+            // for another with the same size. Not one the viewer picked: that is never left.
+            let worth_it = if bytes == 0 && !job.picked {
                 is_connection_error(msg) && !has_equal_untried_fallback(job)
             } else {
                 is_connection_error(msg) || is_busy_error(msg)
@@ -2375,6 +2391,7 @@ fn start_req_from_job(job: &DownloadJob) -> DownloadStartReq {
         preferred_sub_langs: job.preferred_sub_langs.clone(),
         fallbacks: job.fallbacks.clone(),
         replace_existing: false,
+        picked: job.picked,
         poster_url: job.poster_url.clone(),
         backdrop_url: job.backdrop_url.clone(),
         logo_url: job.logo_url.clone(),
@@ -2582,23 +2599,26 @@ fn should_purge_hls_segments_on_refresh(
         || strip_url_query(&old_state.video_playlist_url) != strip_url_query(new_video_url)
 }
 
-async fn fetch_text_with_headers(url: &str, headers: &Hdrs, sig: &JobSignals) -> Result<String, JobStop> {
+/// How long a server gets for a playlist, a few kilobytes: as long as the player gives one. Longer
+/// for one the viewer picked, where the alternative is to stop and ask them.
+fn playlist_wait(job: &DownloadJob) -> Duration {
+    Duration::from_secs(if job.picked { 30 } else { 13 })
+}
+
+async fn fetch_playlist(url: &str, job: &DownloadJob, sig: &JobSignals) -> Result<String, JobStop> {
     check_sig(sig)?;
     stream::validate_http_url(url).map_err(JobStop::Failed)?;
-    let req_fut = stream::apply(download_client().get(url), headers)
-        // As long as the player gives one: it is a few kilobytes.
-        .timeout(Duration::from_secs(13))
-        .send();
+    let req_fut = stream::apply(download_client().get(url), &job.headers).timeout(playlist_wait(job)).send();
     let res = tokio::select! {
         stop = wait_interrupt(sig) => return Err(stop),
-        r = req_fut => r.map_err(|e| JobStop::Failed(format!("Failed to fetch playlist: {e}")))?,
+        r = req_fut => r.map_err(|e| JobStop::Failed(format!("Failed to fetch playlist: {}", stream::net_error_text(e))))?,
     };
     if !res.status().is_success() {
         return Err(JobStop::Failed(format!("Playlist HTTP {}", res.status().as_u16())));
     }
     let bytes = tokio::select! {
         stop = wait_interrupt(sig) => return Err(stop),
-        b = res.bytes() => b.map_err(|e| JobStop::Failed(format!("Failed reading playlist: {e}")))?,
+        b = res.bytes() => b.map_err(|e| JobStop::Failed(format!("Failed reading playlist: {}", stream::net_error_text(e))))?,
     };
     let text = String::from_utf8_lossy(&bytes).into_owned();
     let trimmed = text.trim_start().to_ascii_lowercase();
@@ -2974,6 +2994,8 @@ pub async fn download_start(app: tauri::AppHandle, req: DownloadStartReq) -> Res
 }
 
 #[tauri::command]
+// The source as the frontend resolved it, field by field.
+#[allow(clippy::too_many_arguments)]
 pub async fn download_switch_source(
     app: tauri::AppHandle,
     id: String,
@@ -2982,6 +3004,7 @@ pub async fn download_switch_source(
     preferred_quality: Option<u32>,
     preferred_format: Option<String>,
     quality_policy: Option<String>,
+    picked: Option<bool>,
 ) -> Result<Option<DownloadJobView>, String> {
     manager().switch_source(
         &app,
@@ -2992,6 +3015,7 @@ pub async fn download_switch_source(
         preferred_format,
         quality_policy,
         false,
+        picked.unwrap_or(false),
     )
 }
 
@@ -3001,8 +3025,8 @@ pub fn download_set_format(id: String, format: String) -> Option<DownloadJobView
 }
 
 #[tauri::command(async)]
-pub fn download_clear_failed() -> DownloadSnapshot {
-    manager().clear_failed()
+pub fn download_clear_failed(ids: Option<Vec<String>>) -> DownloadSnapshot {
+    manager().clear_failed(ids.as_deref())
 }
 
 #[tauri::command(async)]
