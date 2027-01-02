@@ -59,6 +59,7 @@ export function SmartSource({
                     preferredQuality: dlPrefs.quality,
                     preferredFormat: dlPrefs.format,
                     replaceExisting: true,
+                    picked: true,
                   })
               : undefined
           }

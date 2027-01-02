@@ -48,7 +48,7 @@ pub(super) fn should_reject_quality_mismatch(job: &DownloadJob, actual_h: u32, t
         return false;
     }
     let policy = normalize_quality_policy(job.quality_policy.as_deref());
-    let has_better = has_better_untried_fallback(job, actual_h, target);
+    let has_better = !job.picked && has_better_untried_fallback(job, actual_h, target);
     // Either direction is a substitution. Under "ask" and "strict" a different resolution is
     // never taken silently: better-matching fallbacks are tried first, then the job is held for
     // the user ("ask") or fails ("strict"). Only "best" accepts whatever is closest.
@@ -149,6 +149,7 @@ pub(super) fn is_connection_error(msg: &str) -> bool {
 /// The server answered, but only that it can't right now.
 pub(super) fn is_busy_error(msg: &str) -> bool {
     msg.strip_prefix("Segment HTTP ")
+        .or_else(|| msg.strip_prefix("Playlist HTTP "))
         .and_then(|code| code.trim().parse::<u16>().ok())
         .is_some_and(|code| code == 408 || stream::is_retryable_status(code))
         || (msg.starts_with("Server returned ") && msg.ends_with(" instead of a media segment"))
@@ -289,10 +290,15 @@ pub(crate) fn merge_subtitles_for_failover(
     out
 }
 
+/// Goes on to the next server, if there is one. Never from a server the viewer picked: what happens
+/// then is for them to say (`asksAboutServer` in downloads.ts).
 pub(crate) fn advance_job_to_next_fallback(
     job: &mut DownloadJob,
     failed_reason: &str,
 ) -> Option<(String, String)> {
+    if job.picked {
+        return None;
+    }
     let prev_name = job.provider_name.clone();
     let prev_id = job.provider_id.clone();
     let prev_url_low = job.url.to_ascii_lowercase();

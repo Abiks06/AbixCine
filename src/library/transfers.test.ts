@@ -15,6 +15,14 @@ describe("downloads by what they need", () => {
     expect(Object.fromEntries(Object.entries(a).map(([k, v]) => [k, v.flatMap((t: { jobs: DownloadJob[] }) => t.jobs.map((j) => j.id))]))).toEqual({ active: ["a"], failed: ["b"], answer: ["c"], paused: ["d"] });
   });
 
+  it("asks about each server the viewer picked that failed, but not about a full disk", () => {
+    const stuck = { picked: true, error: "Segment stalled" };
+    const a = arrange([job("a", "failed", { ...stuck, episode: 1 }), job("b", "failed", { ...stuck, episode: 2 }), job("c", "awaitingQuality", { episode: 3 }), job("d", "failed", { picked: true, episode: 4, error: "Disk full: free some space" })], none, []);
+    expect(a.answer.map((t) => t.jobs.map((j) => j.id))).toEqual([["a"], ["b"], ["c"]]);
+    expect(new Set(a.answer.map((t) => t.id)).size).toBe(3);
+    expect(a.failed.map((t) => t.jobs.map((j) => j.id))).toEqual([["d"]]);
+  });
+
   it("counts a season as what is saved, under way and still being looked for", () => {
     const a = arrange([job("a", "downloading", { episode: 3, percent: 50, speedBps: 1024 * 1024 }), job("b", "queued", { episode: 4 })], { seasons: { "tv:1|1": season() } }, [item(1), item(2)]);
     const [t] = a.active;

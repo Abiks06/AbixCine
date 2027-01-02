@@ -7,17 +7,21 @@ import { dismissUnavailable, retryUnavailable, unavailableKey, useBatchDownloads
 import { encodeKey, peekDetail } from "../lib/catalog";
 import { formatResolution } from "../lib/downloadRank";
 import {
+  asksAboutServer,
   cancelAllDownloads,
   cancelDownload,
   clearFailedDownloads,
   ensureDownloadFolder,
   findOfflineDetail,
   formatDownloadQuality,
+  lacksTheSize,
   openDownloadsFolder,
   pauseAllDownloads,
   pauseDownload,
   resolveQualityMismatch,
   resumeDownload,
+  serverTrouble,
+  startsOver,
   switchDownloadToNextServer,
   useDownloads,
   type DownloadedEntry,
@@ -55,7 +59,7 @@ export function Downloads() {
       </div>
 
       <Part label="Needs your answer" list={now.answer} acts={null}>
-        {(t) => <Answer key={t.id} t={t} {...row} />}
+        {(t) => (asksAboutServer(t.jobs[0]) ? <ServerAnswer key={t.id} t={t} {...row} /> : <Answer key={t.id} t={t} {...row} />)}
       </Part>
 
       <Part
@@ -283,6 +287,31 @@ function Answer({ t, items, switching }: RowProps) {
     </li>
   );
 }
+
+/** The server the viewer picked has failed: nothing comes from another one until they say so. */
+function ServerAnswer({ t, items, switching }: RowProps) {
+  const j = t.jobs[0];
+  const name = j.isFilm ? nameOf(t) : `${nameOf(t)}, ${codeOf(j)}`;
+  const looking = switching.has(j.id);
+  const again = !lacksTheSize(j);
+  return (
+    <li className="tf-row ask" aria-label={name}>
+      <Poster id={t.key} title={t.title} poster={t.poster} items={items} />
+      <div className="tf-main">
+        <strong>{name}</strong>
+        <p>{looking ? "Looking for a link that works." : `${serverTrouble(j)}. You picked it, so nothing comes from another server unless you say so.${savedNote(j)}`}</p>
+      </div>
+      <div className="tf-acts">
+        {again && <button type="button" className="btn play sm" disabled={looking} onClick={() => void resumeDownload(j.id)}>Try {j.providerName} again</button>}
+        <button type="button" className={`btn ${again ? "glass" : "play"} sm`} disabled={looking} onClick={() => void switchDownloadToNextServer(j)}>{looking ? "Looking…" : "Another server"}</button>
+        <TwoStep className="icon-btn" label={`Cancel ${name}`} ask="Cancel download" onYes={() => void cancelDownload(j.id)}><Icon name="x" size={16} /></TwoStep>
+      </div>
+    </li>
+  );
+}
+
+const savedNote = (j: DownloadJob) =>
+  j.percent < 1 ? "" : startsOver(j) ? " Its link no longer works, so it begins again either way." : ` The ${Math.round(j.percent)}% it has is kept if you stay with it.`;
 
 /** Each at its own resolution: one answer for a season must not pull its better episodes down. */
 async function acceptAll(jobs: DownloadJob[], has: (j: DownloadJob) => number | undefined) {

@@ -63,6 +63,7 @@ pub(super) fn entry_req_for_organize(entry: &DownloadedEntry) -> DownloadStartRe
         preferred_sub_langs: Vec::new(),
         fallbacks: Vec::new(),
         replace_existing: false,
+        picked: false,
         poster_url: None,
         backdrop_url: None,
         logo_url: None,

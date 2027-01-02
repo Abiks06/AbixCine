@@ -1,5 +1,5 @@
 import type { BatchDownloadState, BatchSeasonSummary, UnavailableEpisode } from "../lib/batchDownload";
-import { fmtEta, fmtSpeed, type DownloadedEntry, type DownloadJob } from "../lib/downloads";
+import { asksAboutServer, fmtEta, fmtSpeed, type DownloadedEntry, type DownloadJob } from "../lib/downloads";
 import { fmtSize } from "../lib/library";
 
 /** Downloads by what they need: an answer, time, a decision to go on, or another try. */
@@ -66,10 +66,12 @@ export function arrange(jobs: readonly DownloadJob[], batch: Pick<BatchDownloadS
     return t;
   };
   for (const j of [...jobs].sort((a, b) => a.createdAt - b.createdAt)) {
-    const part = PART[j.status];
+    const asks = asksAboutServer(j);
+    const part = asks ? "answer" : PART[j.status];
     if (!part) continue;
     const id = groupOf(j);
-    const t = put(part, id, () => ({ key: keyOf(j), title: j.title, isFilm: j.isFilm, season: j.isFilm ? undefined : j.season ?? 1, poster: j.posterUrl }));
+    // Each server is a question of its own, apart from the one about a season's resolution.
+    const t = put(part, asks ? j.id : id, () => ({ key: keyOf(j), title: j.title, isFilm: j.isFilm, season: j.isFilm ? undefined : j.season ?? 1, poster: j.posterUrl }));
     t.poster ??= j.posterUrl;
     t.jobs.push(j);
     all.set(id, (all.get(id) ?? 0) + 1);

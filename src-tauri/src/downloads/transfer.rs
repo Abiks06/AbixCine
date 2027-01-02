@@ -58,6 +58,12 @@ impl DownloadManager {
                         }
                         Ok(false) => {
                             tries = SameServerTries::default();
+                            crate::diagnostics::log(format!(
+                                "download: {} gave up{}: {}",
+                                job.provider_id,
+                                if job.picked { ", picked by the viewer" } else { "" },
+                                crate::diagnostics::redact_secrets(&msg).chars().take(200).collect::<String>()
+                            ));
                             Err(JobStop::Failed(msg))
                         }
                         Err(stop) => Err(stop),
@@ -1742,7 +1748,7 @@ impl DownloadManager {
         sig: &JobSignals,
         force_refresh: bool,
     ) -> Result<HlsWorkState, JobStop> {
-        let master_or_media = fetch_text_with_headers(&job.url, &job.headers, sig).await?;
+        let master_or_media = fetch_playlist(&job.url, job, sig).await?;
 
         let (
             video_url,
@@ -1775,7 +1781,7 @@ impl DownloadManager {
             } else {
                 all_subs
             };
-            let v_txt = fetch_text_with_headers(&picked.uri, &job.headers, sig).await?;
+            let v_txt = fetch_playlist(&picked.uri, job, sig).await?;
             (
                 picked.uri.clone(),
                 audio_rend.map(|a| a.uri.clone()),
@@ -1801,7 +1807,7 @@ impl DownloadManager {
 
         let video = parse_media_playlist(&video_text, &video_url).map_err(JobStop::Failed)?;
         let audio = if let Some(ref au) = audio_url {
-            let a_txt = fetch_text_with_headers(au, &job.headers, sig).await?;
+            let a_txt = fetch_playlist(au, job, sig).await?;
             Some(parse_media_playlist(&a_txt, au).map_err(JobStop::Failed)?)
         } else {
             None

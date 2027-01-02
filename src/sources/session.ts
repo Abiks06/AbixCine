@@ -731,6 +731,12 @@ export class SourceSession {
     return true;
   }
 
+  /** Ask one server for its streams again: the links it gave may be spent. */
+  async askServerAgain(providerId: string) {
+    const p = this.providers.find((x) => x.id === providerId);
+    if (p && this.started && !this.disposed) await this.askAgain(p, false);
+  }
+
   private askAgain(p: SourceProvider, warm: boolean) {
     const lane = this.lanes.get(p.id);
     if (lane) this.lanes.set(p.id, { ...lane, status: "searching", error: undefined });

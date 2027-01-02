@@ -26,6 +26,7 @@ fn sample_req(kind: &str, is_film: bool) -> DownloadStartReq {
         preferred_sub_langs: Vec::new(),
         fallbacks: Vec::new(),
         replace_existing: false,
+        picked: false,
         poster_url: None,
         backdrop_url: None,
         logo_url: None,
@@ -574,6 +575,7 @@ fn advance_job_to_next_fallback_skips_same_provider_and_invalid_urls() {
         available_quality: None,
         subtitles: Vec::new(),
         preferred_sub_langs: Vec::new(),
+        picked: false,
         fallbacks: vec![
             DownloadFallbackSource {
                 provider_id: "p1".into(),
@@ -771,6 +773,7 @@ fn bulk_pause_and_scoped_cancel_all_clear_matching_jobs() {
             available_quality: None,
             subtitles: Vec::new(),
             preferred_sub_langs: Vec::new(),
+            picked: false,
             fallbacks: Vec::new(),
             tried_providers: Vec::new(),
             tried_urls: Vec::new(),
@@ -1493,6 +1496,14 @@ fn a_different_resolution_is_never_taken_silently_unless_policy_is_best() {
     assert!(!should_reject_quality_mismatch(&quality_job("best", 720), 1080, 720));
     // The exact resolution is always accepted.
     assert!(!should_reject_quality_mismatch(&quality_job("ask", 720), 720, 720));
+    // "best" looks at the other servers first, except when the viewer picked this one.
+    let mut job = quality_job("best", 1080);
+    job.fallbacks = vec![DownloadFallbackSource { quality: Some(1080), ..backup("https://cdn.example/b.mp4") }];
+    assert!(should_reject_quality_mismatch(&job, 720, 1080));
+    job.picked = true;
+    assert!(!should_reject_quality_mismatch(&job, 720, 1080));
+    job.quality_policy = Some("ask".into());
+    assert!(should_reject_quality_mismatch(&job, 720, 1080));
 }
 
 #[test]
@@ -2325,6 +2336,7 @@ fn asking_again_in_another_size_replaces_the_size_asked_for() {
             preferred_format: Some("mkv".into()),
             quality_policy: None,
             new_request,
+            picked: false,
         };
         DownloadManager::apply_source_switch_to_job(&mut job, sw);
         assert_eq!((job.requested_quality, job.preferred_quality), (Some(want), Some(720)));
@@ -2372,6 +2384,159 @@ fn a_server_that_never_answers_is_left_at_once_for_one_as_good() {
         assert_eq!(asked.load(Ordering::SeqCst), asked_times, "with a {other_quality}p server left");
         let _ = std::fs::remove_dir_all(&root);
     }
+}
+
+/// A playlist with one piece, and that piece.
+fn one_piece(req: &str, ts: &[u8]) -> Vec<u8> {
+    match req.split(' ').nth(1).unwrap_or("") {
+        "/v.m3u8" => labelled(
+            "application/vnd.apple.mpegurl",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\n0.ts\n#EXT-X-ENDLIST\n",
+        ),
+        _ => labelled("video/mp2t", ts),
+    }
+}
+
+/// The server the viewer picked, and another one that works and has the same size.
+fn picked_job(root: &Path, picked_port: u16, other_port: u16) -> DownloadJob {
+    DownloadJob {
+        kind: "hls".into(),
+        picked: true,
+        quality: Some(1080),
+        preferred_quality: Some(1080),
+        quality_policy: Some("ask".into()),
+        fallbacks: vec![DownloadFallbackSource {
+            kind: "hls".into(),
+            quality: Some(1080),
+            ..backup(&format!("http://127.0.0.1:{other_port}/v.m3u8"))
+        }],
+        ..film_job(root, format!("http://127.0.0.1:{picked_port}/v.m3u8"))
+    }
+}
+
+#[test]
+fn the_server_the_viewer_picked_is_tried_again_and_never_left() {
+    const REFUSED: &[u8] = b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    const CUT_SHORT: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 500\r\nConnection: close\r\n\r\n#EXTM3U";
+    const BUSY: &[u8] = b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    let again = 1 + SAME_SERVER_RETRIES as usize;
+    for (name, answer, tries, why) in [
+        ("silent", &b""[..], again, "Failed to fetch playlist"),
+        ("cut", CUT_SHORT, again, "Failed reading playlist"),
+        ("busy", BUSY, again, "Playlist HTTP 503"),
+        // It said no: asking the same thing again changes nothing.
+        ("refused", REFUSED, 1, "Playlist HTTP 403"),
+    ] {
+        let root = temp_root(&format!("picked-{name}"));
+        let count = |answer: Vec<u8>| {
+            let n = Arc::new(AtomicUsize::new(0));
+            let n_c = n.clone();
+            let server = TestServer::start(0, move |req| {
+                if req.starts_with("GET") {
+                    n_c.fetch_add(1, Ordering::SeqCst);
+                }
+                answer.clone()
+            });
+            (server, n)
+        };
+        // The other one answers, which also says that the internet works.
+        let ((mine, asked), (other, other_asked)) = (count(answer.to_vec()), count(labelled("video/mp2t", b"")));
+        let (_, job) = run_to_end(picked_job(&root, mine.port, other.port));
+        assert_eq!((job.status, job.provider_id.as_str()), (DownloadStatus::Failed, "p1"), "{name}");
+        assert!(job.error.as_deref().unwrap_or("").starts_with(why), "{name}: {:?}", job.error);
+        assert!(!job.error.as_deref().unwrap_or("").contains("v.m3u8"), "no links: {:?}", job.error);
+        assert_eq!(asked.load(Ordering::SeqCst), tries, "{name}");
+        assert_eq!(other_asked.load(Ordering::SeqCst), 0, "{name}: the other server isn't used unasked");
+        assert_eq!(job.fallbacks.len(), 1, "{name}: it is still there to go to");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[test]
+fn a_picked_server_that_comes_back_goes_on() {
+    let root = temp_root("picked-back");
+    let ts = film(50_000);
+    let asked = AtomicUsize::new(0);
+    let mine = TestServer::start(0, move |req| {
+        if req.contains("/v.m3u8") && req.starts_with("GET") && asked.fetch_add(1, Ordering::SeqCst) < SAME_SERVER_RETRIES as usize {
+            return Vec::new();
+        }
+        one_piece(req, &ts)
+    });
+    let other = TestServer::start(0, |_| Vec::new());
+    let (_, job) = run_to_end(picked_job(&root, mine.port, other.port));
+    // Joining the pieces needs the app itself, which a test doesn't have: getting there means all came.
+    assert_eq!(job.error.as_deref(), Some("App handle unavailable for remux"));
+    assert_eq!(job.provider_id, "p1");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_server_chosen_as_the_download_stops_is_still_used() {
+    for (status, used) in [
+        (DownloadStatus::Failed, true),
+        (DownloadStatus::AwaitingQuality, true),
+        (DownloadStatus::Completed, false),
+    ] {
+        let mgr = DownloadManager::new();
+        let job = DownloadJob { picked: true, status, ..quality_job("ask", 1080) };
+        let id = job.id.clone();
+        let sw = PendingSourceSwitch {
+            source: backup("https://cdn.example/c.mp4"),
+            extra_fallbacks: Vec::new(),
+            preferred_quality: None,
+            preferred_format: None,
+            quality_policy: None,
+            new_request: false,
+            picked: false,
+        };
+        let sig = JobSignals::default();
+        {
+            let mut g = mgr.state.lock();
+            g.jobs.push(job);
+            g.active.insert(id.clone(), sig.clone());
+            g.pending_replace.insert(id.clone(), sw);
+        }
+        mgr.end_run(&id, &sig);
+        let g = mgr.state.lock();
+        assert!(g.active.is_empty() && g.pending_replace.is_empty());
+        assert_eq!(g.queue.contains(&id), used);
+        assert_eq!(g.jobs[0].url == "https://cdn.example/c.mp4", used);
+        assert_eq!(g.jobs[0].status, if used { DownloadStatus::Queued } else { status });
+    }
+}
+
+#[test]
+fn clearing_the_failed_downloads_can_leave_some() {
+    let mgr = DownloadManager::new();
+    for id in ["a", "b", "c"] {
+        let status = if id == "c" { DownloadStatus::Paused } else { DownloadStatus::Failed };
+        mgr.state.lock().jobs.push(DownloadJob { id: id.into(), status, ..quality_job("ask", 1080) });
+    }
+    let left = |snap: DownloadSnapshot| snap.jobs.iter().map(|j| j.id.clone()).collect::<Vec<_>>();
+    assert_eq!(left(mgr.clear_failed(Some(&["a".into(), "c".into()]))), ["b", "c"]);
+    assert_eq!(left(mgr.clear_failed(None)), ["c"]);
+}
+
+#[test]
+fn another_server_the_viewer_agreed_to_may_be_left_again() {
+    let mut job = quality_job("ask", 1080);
+    job.picked = true;
+    job.fallbacks = vec![backup("https://cdn.example/b.mp4")];
+    assert_eq!(advance_job_to_next_fallback(&mut job, "Playlist HTTP 403"), None);
+    assert_eq!((job.provider_id.as_str(), job.failover_notes.len()), ("p1", 0));
+    let sw = PendingSourceSwitch {
+        source: backup("https://cdn.example/c.mp4"),
+        extra_fallbacks: vec![DownloadFallbackSource { provider_id: "third".into(), ..backup("https://cdn.example/d.mp4") }],
+        preferred_quality: None,
+        preferred_format: None,
+        quality_policy: None,
+        new_request: false,
+        picked: false,
+    };
+    DownloadManager::apply_source_switch_to_job(&mut job, sw);
+    assert!(advance_job_to_next_fallback(&mut job, "Playlist HTTP 403").is_some());
+    assert_eq!(job.provider_id, "third");
 }
 
 #[test]

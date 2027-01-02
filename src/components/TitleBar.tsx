@@ -217,7 +217,7 @@ export function useVaultBadge() {
     label:
       active > 0
         ? `${active} active download${active === 1 ? "" : "s"}`
-        : `${awaiting} download${awaiting === 1 ? "" : "s"} awaiting quality choice`,
+        : `${awaiting} download${awaiting === 1 ? "" : "s"} waiting for your answer`,
   };
 }
 

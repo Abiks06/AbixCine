@@ -2,16 +2,16 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const h = vi.hoisted(() => ({ started: [] as { providerId: string }[], wanted: [] as unknown[], told: [] as [string, unknown][], snap: { candidates: [] as unknown[], busy: true, lanes: [] as unknown[] }, heard: new Set<() => void>() }));
+const h = vi.hoisted(() => ({ started: [] as { providerId: string }[], picked: [] as unknown[], page: null as unknown, wanted: [] as unknown[], told: [] as [string, unknown][], snap: { candidates: [] as unknown[], busy: true, lanes: [] as unknown[] }, heard: new Set<() => void>() }));
 
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => true, convertFileSrc: (p: string) => p, invoke: async (cmd: string, args: unknown) => (h.told.push([cmd, args]), null) }));
-vi.mock("../sources/useSourceSession", () => ({ useSourceSession: () => ({ session: null, snap: null }) }));
+vi.mock("../sources/useSourceSession", () => ({ useSourceSession: () => ({ session: null, snap: h.page }) }));
 vi.mock("../sources/session", () => ({
   acquireSession: () => ({ retain() {}, release() {}, start() {}, checkAll() {}, getSnapshot: () => h.snap, subscribe: (l: () => void) => (h.heard.add(l), () => h.heard.delete(l)) }),
 }));
 vi.mock("../lib/downloads", async (orig) => ({
   ...(await orig<typeof import("../lib/downloads")>()),
-  startDownload: async (_: unknown, c: { providerId: string }, _d: unknown, _e: unknown, o: { preferredQuality: number; preferredFormat: string }) => (h.started.push(c), h.wanted.push([o.preferredQuality, o.preferredFormat]), null),
+  startDownload: async (_: unknown, c: { providerId: string }, _d: unknown, _e: unknown, o: { preferredQuality: number; preferredFormat: string; picked?: boolean }) => (h.started.push(c), h.picked.push(!!o.picked), h.wanted.push([o.preferredQuality, o.preferredFormat]), null),
 }));
 
 import { __setDownloadsStateForTest } from "../lib/downloads";
@@ -33,6 +33,8 @@ const press = (text: RegExp) => act(async () => [...box.querySelectorAll("button
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   h.started = [];
+  h.picked = [];
+  h.page = null;
   h.wanted = [];
   h.told = [];
   __setDownloadsStateForTest({ jobs: [], items: [] });
@@ -79,6 +81,19 @@ it.each([2160, 1080, 720])("downloads in the size and format that were picked (%
     expect(h.wanted.pop()).toEqual([quality, format]);
     if (format === "mp4") await act(async () => root.unmount());
   }
+});
+
+it("only a server chosen from the list counts as picked by the viewer", async () => {
+  updateSettings({ downloadQuality: 2160, downloadFormat: "mp4" });
+  h.page = h.snap = { candidates: [at(2160), { ...at(2160), providerId: "vidfast", providerName: "VidFast", url: "https://x/2.m3u8" }], busy: false, lanes: [] };
+  await show();
+  await press(/^Download/);
+  expect(h.picked).toEqual([false]);
+  await act(async () => box.querySelector<HTMLElement>(".dl-split-caret")!.click());
+  await press(/^Choose server manually/);
+  await press(/^VidFast/);
+  expect(h.started.at(-1)!.providerId).toBe("vidfast");
+  expect(h.picked).toEqual([false, true]);
 });
 
 it("a choice changed on a paused download is applied to it", async () => {

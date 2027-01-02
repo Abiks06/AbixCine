@@ -848,6 +848,7 @@ export function Watch() {
                         preferredQuality: dlPrefs.quality,
                         preferredFormat: dlPrefs.format,
                         replaceExisting: true,
+                        picked: true,
                       })
                   : undefined
               }

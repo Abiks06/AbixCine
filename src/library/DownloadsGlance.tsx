@@ -3,7 +3,7 @@ import { Icon } from "../components/Icon";
 import { useBatchDownloads, useUnavailableEpisodes } from "../lib/batchDownload";
 import { encodeKey } from "../lib/catalog";
 import { formatResolution } from "../lib/downloadRank";
-import { pauseAllDownloads, pauseDownload, resumeDownload, useDownloads, type DownloadedEntry, type DownloadJob } from "../lib/downloads";
+import { asksAboutServer, pauseAllDownloads, pauseDownload, resumeDownload, serverTrouble, useDownloads, type DownloadedEntry, type DownloadJob } from "../lib/downloads";
 import { fmtSize } from "../lib/library";
 import { Bar, nameOf, percentOfTransfer, Poster } from "./Downloads";
 import { arrange, finished, groupLine, overall, statusLine, type Transfer } from "./transfers";
@@ -71,7 +71,7 @@ function Glance({ t, items, asks, onClose }: { t: Transfer; items: DownloadedEnt
       <Poster id={t.key} title={t.title} poster={t.poster} items={items} />
       <div className="tf-main">
         <strong>{name}</strong>
-        <p>{asks ? "Not in the resolution you asked for" : one && j ? statusLine(j) : failed ? `${t.jobs.length} episodes stopped` : paused ? `${t.jobs.length} episodes paused` : groupLine(t)}</p>
+        <p>{asks ? (j && asksAboutServer(j) ? serverTrouble(j) : "Not in the resolution you asked for") : one && j ? statusLine(j) : failed ? `${t.jobs.length} episodes stopped` : paused ? `${t.jobs.length} episodes paused` : groupLine(t)}</p>
         {!asks && !failed && <Bar percent={percentOfTransfer(t)} />}
       </div>
       {asks ? <Link className="btn glass sm" to="/library?tab=downloads" onClick={onClose} viewTransition>Choose</Link>
