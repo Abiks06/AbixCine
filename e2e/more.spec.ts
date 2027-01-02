@@ -76,6 +76,8 @@ test.describe("someone who has watched a lot", () => {
     await page.keyboard.press("ArrowRight");
     await expect(card(page)).toHaveAttribute("data-i", "2");
     const was = { name: await row(page).getAttribute("aria-label"), key: await card(page).getAttribute("data-media-key"), top: await page.locator(".nh-rows").evaluate((el) => Math.round(el.scrollTop)) };
+    // The window follows the card a moment later, so that holding a key down stays smooth.
+    await expect(hero(page)).toHaveAttribute("data-media-key", was.key!);
     const title = (await hero(page).getAttribute("aria-label"))!;
     await page.keyboard.press("Enter");
     await expect(page.getByRole("heading", { name: title, level: 1 })).toBeVisible();
