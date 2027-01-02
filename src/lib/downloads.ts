@@ -16,6 +16,7 @@ import {
 } from "./settings";
 import { langBase, loadSubPref, type SubPref } from "./subtitles";
 import { createLanes } from "./lanes";
+import { logFrontendError } from "./startup";
 import { toast } from "./toast";
 import { isUnairedEpisode } from "./normalizer";
 import { isFilm, type Episode, type Media, type MediaDetail, type PlaybackRequest } from "./types";
@@ -202,6 +203,9 @@ const MAX_AUTO_RECOVERIES = 2;
 /** Failures no server can help with: the disk and its folder. */
 const LOCAL_TROUBLE =
   /no space|not enough space|disk full|permission|access is denied|read-only|outside the downloads|disk write|downloads folder can't be reached|os error (3|5|19|21|28|32|33|39|112|1167)\b/i;
+/** The server did its part, and this PC couldn't finish: converting or naming the file. */
+const FINISHING_TROUBLE =
+  /could not finalize|app handle unavailable|app unavailable|ffmpeg is required|failed (to start|starting) (dash )?ffmpeg|ffmpeg process wait|ffmpeg stopped responding|local gateway isn't running/i;
 /** The link is spent or was refused: only a new one can help. */
 const LINK_GONE = /HTTP (401|403|404|410)\b|link has expired|webpage instead|HTML page/i;
 
@@ -380,7 +384,8 @@ export function useAwaitingQualityJobs(): DownloadJob[] {
 }
 
 /** It stopped at the server the viewer picked, which can't deliver: only they can send it to another one. */
-export const asksAboutServer = (j: DownloadJob): boolean => j.status === "failed" && !!j.picked && !LOCAL_TROUBLE.test(j.error ?? "");
+export const asksAboutServer = (j: DownloadJob): boolean =>
+  j.status === "failed" && !!j.picked && !LOCAL_TROUBLE.test(j.error ?? "") && !FINISHING_TROUBLE.test(j.error ?? "");
 
 /** It stands still until the viewer says something. */
 export const needsAnswer = (j: DownloadJob): boolean => j.status === "awaitingQuality" || asksAboutServer(j);
@@ -705,6 +710,11 @@ async function attachProgressListener() {
           if (!job.bytesDownloaded && !lacksTheSize(job) && !relinked.has(job.id)) {
             void tryBeforeAsking(job, () => newLinkFromSameServer(job));
           }
+          return;
+        }
+        // Not about the server, so there is nothing to ask, and it isn't left either.
+        if (job.picked) {
+          toast(`Download failed: ${plainReason(msg) || job.title}`, { icon: "info" });
           return;
         }
         const again = NO_EXACT.test(msg) ? lookForExact(job) : null;
@@ -1544,7 +1554,9 @@ export async function startDownload(
   try {
     const before = new Set(state.jobs.map((j) => j.id));
     const job = await invoke<DownloadJob>("download_start", { req: payload });
+    // The engine keeps the id when a title is asked for again, but this is a new request.
     autoRecoveries.delete(job.id);
+    relinked.delete(job.id);
     // The engine announces new jobs too, sometimes before this returns: go by what was here before.
     const isNew = !before.has(job.id);
     const exists = state.jobs.some((j) => j.id === job.id);
@@ -1733,7 +1745,9 @@ async function newLinkFromSameServer(job: DownloadJob): Promise<boolean> {
       stopLooking();
       session.release();
     }
-  } catch {
+  } catch (e: unknown) {
+    // The server had failed before this, so that is still what the viewer is asked about.
+    logFrontendError(`download: no new link from ${job.providerId}`, e);
     return false;
   } finally {
     setSwitching(job.id, false);

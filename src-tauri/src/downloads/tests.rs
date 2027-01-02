@@ -2472,6 +2472,41 @@ fn a_picked_server_that_comes_back_goes_on() {
 }
 
 #[test]
+fn a_server_chosen_as_the_download_stops_is_still_used() {
+    for (status, used) in [
+        (DownloadStatus::Failed, true),
+        (DownloadStatus::AwaitingQuality, true),
+        (DownloadStatus::Completed, false),
+    ] {
+        let mgr = DownloadManager::new();
+        let job = DownloadJob { picked: true, status, ..quality_job("ask", 1080) };
+        let id = job.id.clone();
+        let sw = PendingSourceSwitch {
+            source: backup("https://cdn.example/c.mp4"),
+            extra_fallbacks: Vec::new(),
+            preferred_quality: None,
+            preferred_format: None,
+            quality_policy: None,
+            new_request: false,
+            picked: false,
+        };
+        let sig = JobSignals::default();
+        {
+            let mut g = mgr.state.lock();
+            g.jobs.push(job);
+            g.active.insert(id.clone(), sig.clone());
+            g.pending_replace.insert(id.clone(), sw);
+        }
+        mgr.end_run(&id, &sig);
+        let g = mgr.state.lock();
+        assert!(g.active.is_empty() && g.pending_replace.is_empty());
+        assert_eq!(g.queue.contains(&id), used);
+        assert_eq!(g.jobs[0].url == "https://cdn.example/c.mp4", used);
+        assert_eq!(g.jobs[0].status, if used { DownloadStatus::Queued } else { status });
+    }
+}
+
+#[test]
 fn clearing_the_failed_downloads_can_leave_some() {
     let mgr = DownloadManager::new();
     for id in ["a", "b", "c"] {

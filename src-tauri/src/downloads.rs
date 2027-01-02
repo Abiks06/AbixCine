@@ -2156,21 +2156,42 @@ impl DownloadManager {
             let mgr = self.clone();
             tauri::async_runtime::spawn(async move {
                 mgr.run_job(job, sig.clone()).await;
-                {
-                    let mut g = mgr.state.lock();
-                    g.active.remove(&id);
-                    keep_awake_for(g.active.len());
-                    if sig.resume_requested.swap(false, Ordering::Relaxed) {
-                        if let Some(j) = g.jobs.iter().find(|j| j.id == id) {
-                            if j.status == DownloadStatus::Queued && !g.queue.iter().any(|q| q == &id) {
-                                g.queue.push_back(id.clone());
-                            }
-                        }
-                    }
-                    g.save_on_unlock();
-                }
+                mgr.end_run(&id, &sig);
                 mgr.pump();
             });
+        }
+    }
+
+    /// The worker of `id` is done. What the viewer asked for after it last looked is done now.
+    fn end_run(&self, id: &str, sig: &JobSignals) {
+        let switched = {
+            let mut g = self.state.lock();
+            g.active.remove(id);
+            keep_awake_for(g.active.len());
+            let sw = g.pending_replace.remove(id);
+            let stopped = g
+                .jobs
+                .iter()
+                .position(|j| j.id == id && matches!(j.status, DownloadStatus::Failed | DownloadStatus::AwaitingQuality));
+            let mut out = None;
+            // Another server, chosen between the failure and here: nobody else would take it up.
+            if let (Some(sw), Some(pos)) = (sw, stopped) {
+                let old = g.jobs[pos].clone();
+                Self::apply_source_switch_to_job(&mut g.jobs[pos], sw);
+                g.jobs[pos].updated_at = now_ms();
+                out = Some((old, DownloadJobView::from(&g.jobs[pos])));
+            }
+            let again = sig.resume_requested.swap(false, Ordering::Relaxed)
+                && g.jobs.iter().any(|j| j.id == id && j.status == DownloadStatus::Queued);
+            if (out.is_some() || again) && !g.queue.iter().any(|q| q == id) {
+                g.queue.push_back(id.to_string());
+            }
+            g.save_on_unlock();
+            out
+        };
+        if let Some((old, view)) = switched {
+            cleanup_job_artifacts(&old);
+            self.emit_job(&view);
         }
     }
 

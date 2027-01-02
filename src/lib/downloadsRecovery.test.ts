@@ -309,11 +309,46 @@ describe("downloads that go wrong", () => {
       expect(h.switched).toHaveLength(0);
     });
 
-    it("a full disk is not a question about the server", async () => {
+    it.each([
+      "Disk full: free some space on the downloads drive, then retry",
+      "Could not finalize DASH file: in use",
+      "App handle unavailable for remux",
+      "FFmpeg is required to save this stream as MP4 (source was MKV).",
+      "Failed to start FFmpeg remux: not found",
+    ])("trouble on this PC is not a question about the server, and doesn't change it: %s", async (error) => {
       const d = await open();
-      ends({ status: "failed", error: "Disk full: free some space on the downloads drive, then retry" });
+      ends({ status: "failed", error });
       expect(await asked(d)).toEqual([]);
       expect(h.toasts.at(-1)).toContain("Download failed");
+      await soon();
+      expect(h.switched).toHaveLength(0);
+    });
+
+    it("picking it again earns another new link", async () => {
+      const d = await open();
+      const fails = () => ends({ id: "new", status: "failed", error: dropped });
+      fails();
+      await vi.waitFor(() => expect(h.switched).toHaveLength(1), 3000);
+      await soon();
+      fails();
+      await soon();
+      expect(h.switched).toHaveLength(1);
+      const cand = { providerId: "p1", providerName: "S1", url: mine.url, kind: "hls" };
+      await d.startDownload({ media } as never, cand as never, undefined, undefined, { picked: true });
+      fails();
+      await vi.waitFor(() => expect(h.switched).toHaveLength(2), 3000);
+    });
+
+    it("what went wrong while getting a new link is kept in the log", async () => {
+      const d = await open();
+      h.snap = { get candidates(): unknown[] { throw new Error("boom"); }, busy: false, lanes: [] };
+      const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+      ends({ status: "failed", error: dropped });
+      await vi.waitFor(() => expect(h.calls).toContain("log_frontend_error"), 3000);
+      expect(quiet.mock.calls[0][0]).toContain("no new link from p1: ");
+      quiet.mockRestore();
+      await soon();
+      expect(await asked(d)).toEqual(["j"]);
     });
 
     it("another server is used once the viewer says so, and may then be left like any other", async () => {
@@ -338,7 +373,7 @@ describe("downloads that go wrong", () => {
     it("says what is wrong in plain words", async () => {
       const { serverTrouble } = await open();
       const say = (error: string) => serverTrouble({ ...mine, error } as never);
-      expect([dropped, "Playlist HTTP 503", "Playlist HTTP 403", "Exact 1080p unavailable (best found: 720p)", "The server sent a file that isn't a playable video", "App handle unavailable for remux"].map(say)).toEqual([
+      expect([dropped, "Playlist HTTP 503", "Playlist HTTP 403", "Exact 1080p unavailable (best found: 720p)", "The server sent a file that isn't a playable video", "FFmpeg mp4 remux failed: Invalid data"].map(say)).toEqual([
         "S1 stopped answering",
         "S1 is too busy right now",
         "S1 refused the download",
